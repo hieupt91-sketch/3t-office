@@ -456,6 +456,8 @@ export class WriterAdapter {
     this._isUndoingRedoing = false;
     this._typingDebounceTimer = null;
     this._typingHasUncommittedChanges = false;
+    this._typingBoundaryStates = new WeakMap();
+    this._typingFragmentCountSinceSnapshot = 0;
     this._typingDebounceMs = 600;
     this._inputHandler = null;
     this._beforeInputSelectionHandler = null;
@@ -19971,6 +19973,15 @@ export class WriterAdapter {
       clearTimeout(this._typingDebounceTimer);
       this._typingDebounceTimer = null;
     }
+    if (this._typingFragmentCountSinceSnapshot > 0) {
+      // Word-boundary patches already represent this typing session in the
+      // history stack. Keep the full snapshot only as a baseline for the next
+      // discrete document command.
+      this._lastSnapshot = this._createSnapshot("Typing boundary baseline");
+      this._typingFragmentCountSinceSnapshot = 0;
+      this._typingHasUncommittedChanges = false;
+      return;
+    }
     if (!this._lastSnapshot) {
       this._lastSnapshot = this._createSnapshot("Initial State");
       this._typingHasUncommittedChanges = false;
@@ -20036,16 +20047,155 @@ export class WriterAdapter {
     return true;
   }
 
+  /** Record only the edited paragraph at a Vietnamese word boundary. */
+  recordTypingBoundary(root) {
+    if (!root || this._isUndoingRedoing || typeof window === "undefined") return false;
+    const selection = window.getSelection?.();
+    const anchor = selection?.anchorNode;
+    const anchorElement = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+    const paragraph = anchorElement?.closest?.("p,li,h1,h2,h3,h4,h5,h6")
+      || root.querySelector?.("p,li,h1,h2,h3,h4,h5,h6");
+    if (!paragraph || !root.contains?.(paragraph)) return false;
+    if (!this._isTypingFragmentLightweight(paragraph)) {
+      this._typingBoundaryStates.delete(root);
+      return false;
+    }
+
+    const state = this._typingBoundaryStates.get(root);
+    const currentHtml = paragraph.outerHTML;
+    const currentBookmark = this._captureSelectionBookmark(root);
+    if (!state || state.paragraph !== paragraph) {
+      this._typingBoundaryStates.set(root, { paragraph, html: currentHtml, bookmark: currentBookmark });
+      return false;
+    }
+    if (state.html === currentHtml) return false;
+
+    this._pushTypingFragment(this._makeTypingFragmentAction(
+      root, paragraph, state.html, currentHtml, state.bookmark, currentBookmark
+    ));
+    this._typingBoundaryStates.set(root, { paragraph, html: currentHtml, bookmark: currentBookmark });
+    return true;
+  }
+
+  _pushTypingFragment(action) {
+    this.undoStack.push(action);
+    if (this.undoStack.length > this.maxUndoStack) this.undoStack.shift();
+    this.redoStack = [];
+    this._typingFragmentCountSinceSnapshot++;
+    this.isDirty = true;
+    this._updateUndoRedoUI();
+  }
+
+  _makeTypingFragmentAction(root, paragraph, beforeHtml, afterHtml, beforeBookmark, afterBookmark) {
+    let prefixLength = 0;
+    const limit = Math.min(beforeHtml.length, afterHtml.length);
+    while (prefixLength < limit && beforeHtml[prefixLength] === afterHtml[prefixLength]) prefixLength++;
+    let suffixLength = 0;
+    while (suffixLength < limit - prefixLength
+      && beforeHtml[beforeHtml.length - suffixLength - 1] === afterHtml[afterHtml.length - suffixLength - 1]) {
+      suffixLength++;
+    }
+    const paragraphSelector = "p,li,h1,h2,h3,h4,h5,h6";
+    const paragraphIndex = [...root.querySelectorAll(paragraphSelector)].indexOf(paragraph);
+    return {
+      kind: "writer-typing-fragment",
+      root,
+      paragraph,
+      paragraphIndex,
+      paragraphTag: paragraph.tagName,
+      prefixLength,
+      suffixLength,
+      beforeChanged: beforeHtml.slice(prefixLength, beforeHtml.length - suffixLength),
+      afterChanged: afterHtml.slice(prefixLength, afterHtml.length - suffixLength),
+      beforeBookmark,
+      afterBookmark
+    };
+  }
+
+  _isTypingFragmentLightweight(paragraph) {
+    if ((paragraph.textContent?.length || 0) > 12000) return false;
+    return !paragraph.querySelector?.("img,svg,canvas,object,iframe,video,audio");
+  }
+
+  _commitTypingFragmentAtCaret() {
+    if (!this._typingHasUncommittedChanges || typeof window === "undefined") return false;
+    const selection = window.getSelection?.();
+    const anchor = selection?.anchorNode;
+    const anchorElement = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+    const paragraph = anchorElement?.closest?.("p,li,h1,h2,h3,h4,h5,h6");
+    const root = [this.bodyDom, this.headerDom, this.footerDom].find(candidate => candidate?.contains?.(paragraph));
+    if (!root || !paragraph) return false;
+    if (!this._isTypingFragmentLightweight(paragraph)) {
+      this._typingBoundaryStates.delete(root);
+      return false;
+    }
+    const state = this._typingBoundaryStates.get(root);
+    if (!state || state.paragraph !== paragraph || state.html === paragraph.outerHTML) return false;
+    const bookmark = this._captureSelectionBookmark(root);
+    this._pushTypingFragment(this._makeTypingFragmentAction(
+      root, paragraph, state.html, paragraph.outerHTML, state.bookmark, bookmark
+    ));
+    this._typingBoundaryStates.set(root, { paragraph, html: paragraph.outerHTML, bookmark });
+    return true;
+  }
+
+  _applyTypingFragment(action, side) {
+    const paragraphs = [...action.root.querySelectorAll("p,li,h1,h2,h3,h4,h5,h6")];
+    const paragraph = paragraphs[action.paragraphIndex];
+    if (!paragraph || paragraph.tagName !== action.paragraphTag) return false;
+    action.paragraph = paragraph;
+    const currentHtml = paragraph.outerHTML;
+    const changed = side === "before" ? action.beforeChanged : action.afterChanged;
+    if (action.prefixLength + action.suffixLength > currentHtml.length) return false;
+    const html = currentHtml.slice(0, action.prefixLength)
+      + changed
+      + (action.suffixLength ? currentHtml.slice(currentHtml.length - action.suffixLength) : "");
+    const template = action.root.ownerDocument.createElement("template");
+    template.innerHTML = html;
+    const replacement = template.content.firstElementChild;
+    if (!replacement || !paragraph.parentNode) return false;
+    paragraph.replaceWith(replacement);
+    action.paragraph = replacement;
+    const bookmark = side === "before" ? action.beforeBookmark : action.afterBookmark;
+    this._restoreSelectionBookmark(bookmark, action.root);
+    this._typingBoundaryStates.set(action.root, { paragraph: replacement, html, bookmark });
+    if (action.root.dispatchEvent && typeof Event === "function") {
+      action.root.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    this.isDirty = true;
+    return true;
+  }
+
   /**
    * Thực hiện hoàn tác (Undo - Ctrl+Z)
    * @returns {boolean}
    */
   undo() {
+    this._commitTypingFragmentAtCaret();
     this.flushTyping();
 
     if (this.undoStack.length === 0) {
       this._updateUndoRedoUI();
       return false;
+    }
+
+    const action = this.undoStack[this.undoStack.length - 1];
+    if (action?.kind === "writer-typing-fragment") {
+      this.undoStack.pop();
+      this._isUndoingRedoing = true;
+      try {
+        if (!this._applyTypingFragment(action, "before")) {
+          this.undoStack.push(action);
+          return false;
+        }
+      } finally {
+        this._isUndoingRedoing = false;
+      }
+      this.redoStack.push(action);
+      this._lastSnapshot = this._createSnapshot("Typing fragment undo baseline");
+      this._typingFragmentCountSinceSnapshot = 0;
+      this._updateUndoRedoUI();
+      return true;
     }
 
     // flushTyping has already committed the current DOM and caret bookmark. Reuse
@@ -20081,6 +20231,25 @@ export class WriterAdapter {
       return false;
     }
 
+    const action = this.redoStack[this.redoStack.length - 1];
+    if (action?.kind === "writer-typing-fragment") {
+      this.redoStack.pop();
+      this._isUndoingRedoing = true;
+      try {
+        if (!this._applyTypingFragment(action, "after")) {
+          this.redoStack.push(action);
+          return false;
+        }
+      } finally {
+        this._isUndoingRedoing = false;
+      }
+      this.undoStack.push(action);
+      this._lastSnapshot = this._createSnapshot("Typing fragment redo baseline");
+      this._typingFragmentCountSinceSnapshot = 0;
+      this._updateUndoRedoUI();
+      return true;
+    }
+
     const currentSnapshot = this._lastSnapshot || this._createSnapshot("Current for Undo");
     this.undoStack.push(currentSnapshot);
     if (this.undoStack.length > this.maxUndoStack) {
@@ -20110,6 +20279,8 @@ export class WriterAdapter {
     }
     this.undoStack = [];
     this.redoStack = [];
+    this._typingBoundaryStates = new WeakMap();
+    this._typingFragmentCountSinceSnapshot = 0;
     this._lastSnapshot = this._createSnapshot("Reset State");
     this._updateUndoRedoUI();
   }
@@ -20970,8 +21141,7 @@ export class WriterAdapter {
     }
   }
 
-  _captureSelectionBookmark() {
-    const root = this.bodyDom || this.editorDom;
+  _captureSelectionBookmark(root = this.bodyDom || this.editorDom) {
     if (!root || typeof document === "undefined" || typeof document.createRange !== "function") return null;
     try {
       const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
@@ -20992,8 +21162,7 @@ export class WriterAdapter {
     }
   }
 
-  _restoreSelectionBookmark(bookmark) {
-    const root = this.bodyDom || this.editorDom;
+  _restoreSelectionBookmark(bookmark, root = this.bodyDom || this.editorDom) {
     if (!root || !bookmark || typeof document === "undefined" || typeof document.createRange !== "function") return false;
     try {
       const showText = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4;

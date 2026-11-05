@@ -604,5 +604,25 @@ export async function runWriterUndoRedoTests() {
     results.push({ name: "Writer Undo/Redo: Lỗi Test 11 khôi phục caret", pass: false, error: err.message });
   }
 
+  // TEST 12: Word-boundary paragraph patches share Writer's regular undo/redo stack.
+  try {
+    const env = createMockWriterEnvironment("<p>trước</p>");
+    const adapter = new WriterAdapter(env.editorDom);
+    const applied = [];
+    adapter._updateUndoRedoUI = () => {};
+    adapter._applyTypingFragment = (_action, side) => { applied.push(side); return true; };
+    adapter._pushTypingFragment({ kind: "writer-typing-fragment", beforeHtml: "<p>trước</p>", afterHtml: "<p>sau</p>" });
+    const undo = adapter.undo();
+    const undoState = adapter.undoStack.length === 0 && adapter.redoStack.length === 1;
+    const redo = adapter.redo();
+    const redoState = adapter.undoStack.length === 1 && adapter.redoStack.length === 0;
+    results.push({
+      name: "Writer Undo/Redo: Hoàn tác/làm lại delta đoạn gõ vẫn dùng chung lịch sử",
+      pass: undo && undoState && redo && redoState && applied.join(",") === "before,after"
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 12 delta đoạn gõ", pass: false, error: err.message });
+  }
+
   return results;
 }
