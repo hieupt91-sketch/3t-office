@@ -138,4 +138,29 @@ final class SheetRowReaderTests: XCTestCase {
         let reader = try wb.rowReader(forSheetAt: 0)
         XCTAssertEqual(try reader.cell("Z99")?.value, .string("mới"))
     }
+
+    /// Đọc theo vùng có bỏ ô ngoài cột TRƯỚC khi dựng DOM phải cho đúng kết quả như đọc đủ rồi lọc theo cột, ở mọi cột/hàng,
+    /// kể cả tệp có tiền tố namespace và ô công thức chia sẻ.
+    func testColumnTrimmedReadsMatchFullReadThenFilterOnEveryFixture() throws {
+        let extra = ["xlsx/lazy-prefixed-bom.xlsx", "xlsx/lazy-empty-sst.xlsx"]
+        for path in Self.fixtures + extra {
+            // Fixture bổ sung (tiền tố/BOM, bảng chuỗi rỗng) có thể chưa có ở nhánh này: bỏ qua thay vì lỗi.
+            guard let data = (extra.contains(path) ? try? Fixtures.data(path) : try Fixtures.data(path)) else { continue }
+            let wb = try Workbook(data: data, deferValidation: true, lazyModel: true)
+            for (index, name) in worksheetSheets(try Workbook(data: data)) {
+                let reader = try wb.rowReader(forSheetAt: index)
+                let all = try reader.cells(inRows: 1...CellReference.maxRow).sorted { $0.reference < $1.reference }
+                let maxRow = max(1, all.map(\.reference.row).max() ?? 1)
+                let maxCol = max(1, all.map(\.reference.column).max() ?? 1)
+                for (c0, c1) in [(1, 1), (1, 3), (2, 2), (2, maxCol), (maxCol, maxCol), (1, maxCol + 5), (maxCol + 1, maxCol + 4)] {
+                    for (r0, r1) in [(1, maxRow), (1, 2), (max(1, maxRow / 2), maxRow)] {
+                        let range = CellRange(CellReference(column: c0, row: r0), CellReference(column: c1, row: r1))
+                        let expected = all.filter { range.contains($0.reference) }
+                        let actual = try reader.cells(in: range).sorted { $0.reference < $1.reference }
+                        XCTAssertEqual(actual, expected, "\(path) sheet \(name) vùng \(range)")
+                    }
+                }
+            }
+        }
+    }
 }

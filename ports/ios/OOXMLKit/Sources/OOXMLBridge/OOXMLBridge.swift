@@ -1183,11 +1183,27 @@ public final class OOXMLBridge {
         return ["count": formats.count, "formats": formats]
     }
 
-    private func cellJSON(_ c: Cell, styles: StyleSheet?) -> [String: Any] {
+    /// Định dạng số theo chỉ số style, nhớ trong MỘT lần gọi: `StyleSheet.info(styleIndex:)` tra cả bảng định dạng mỗi lần
+    /// nên gọi cho từng ô tốn ~40 µs/ô (hàng rộng 16.384 ô trống có định dạng: 82.000 ô mất 3,6 s). Số style thường vài chục.
+    private final class StyleInfoCache {
+        let styles: StyleSheet?
+        private var map: [Int: (code: String, isDate: Bool)] = [:]
+        init(_ styles: StyleSheet?) { self.styles = styles }
+        func info(_ index: Int) -> (code: String, isDate: Bool)? {
+            if let hit = map[index] { return hit }
+            guard let styles else { return nil }
+            let i = styles.info(styleIndex: index)
+            let entry = (code: i.numberFormatCode, isDate: i.isDate)
+            map[index] = entry
+            return entry
+        }
+    }
+
+    private func cellJSON(_ c: Cell, styles: StyleInfoCache) -> [String: Any] {
         var o: [String: Any] = ["ref": c.reference.a1, "value": BridgeValue.json(c.value), "style": c.styleIndex]
         if let f = c.formula { o["formula"] = f }
-        if let info = styles?.info(styleIndex: c.styleIndex) {
-            o["numberFormat"] = info.numberFormatCode
+        if let info = styles.info(c.styleIndex) {
+            o["numberFormat"] = info.code
             if info.isDate { o["isDate"] = true }
         }
         return o
@@ -1239,7 +1255,8 @@ public final class OOXMLBridge {
             cells = try reader.cells(inRows: from...(from + count - 1))
         }
         let styles = wb.styles
-        return ["cells": cells.map { cellJSON($0, styles: styles) }, "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
+        let infoCache = StyleInfoCache(styles)
+        return ["cells": cells.map { cellJSON($0, styles: infoCache) }, "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
     }
 
     private func sheetRead(_ args: Args) throws -> [String: Any] {
@@ -1251,7 +1268,8 @@ public final class OOXMLBridge {
         } else {
             cells = ws.cells
         }
-        return ["cells": cells.map { cellJSON($0, styles: styles) }, "used": ws.usedRange?.description ?? ""]
+        let infoCache = StyleInfoCache(styles)
+        return ["cells": cells.map { cellJSON($0, styles: infoCache) }, "used": ws.usedRange?.description ?? ""]
     }
 
     /// Ghi nhiều giá trị một lượt. Thử đường vá (`SheetPatcher`, không dựng DOM cả sheet) trước; nếu sheet

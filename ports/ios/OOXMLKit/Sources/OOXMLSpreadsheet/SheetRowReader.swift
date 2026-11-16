@@ -203,11 +203,16 @@ public final class SheetRowReader {
 
     /// Như `parse(_:)` nhưng cho một khoảng byte bất kỳ nằm trong `sheetData` (rỗng = sheetData không có hàng).
     func parse(bytes: Range<Int>) throws -> (document: XDocument, rows: [XElement]) {
+        try parse(rawRows: data.subdata(in: (data.startIndex + bytes.lowerBound)..<(data.startIndex + bytes.upperBound)))
+    }
+
+    /// Như `parse(bytes:)` nhưng từ các byte hàng đã chuẩn bị sẵn (ví dụ đã bỏ các ô ngoài cột cần đọc).
+    func parse(rawRows: Data) throws -> (document: XDocument, rows: [XElement]) {
         let p = String(decoding: prefix, as: UTF8.self)
-        var doc = Data(capacity: rootOpenTag.count + bytes.count + 64)
+        var doc = Data(capacity: rootOpenTag.count + rawRows.count + 64)
         doc.append(rootOpenTag)
         doc.append(Data("<\(p)sheetData>".utf8))
-        doc.append(data.subdata(in: (data.startIndex + bytes.lowerBound)..<(data.startIndex + bytes.upperBound)))
+        doc.append(rawRows)
         doc.append(Data("</\(p)sheetData>".utf8))
         let rootName = String(decoding: rootOpenTag.dropFirst().prefix { !SheetRowReader.isDelimiter($0) }, as: UTF8.self)
         doc.append(Data("</\(rootName)>".utf8))
@@ -220,8 +225,72 @@ public final class SheetRowReader {
         return (parsed, parsed.root.firstChild(NS.s, "sheetData")?.children(NS.s, "row") ?? [])
     }
 
+    /// Byte của các hàng trong `run` sau khi BỎ các ô nằm ngoài `columns` (không dựng DOM cho chúng). Hàng rộng 16.384 ô trống
+    /// có định dạng mà chỉ cần 26 cột: parse đủ ~1 s cho 60 hàng, sau khi bỏ chỉ còn vài chục ms. Mỗi ô được xét riêng theo
+    /// cột trong thuộc tính `r` (không giả định thứ tự ô trong hàng). Trả nil (người gọi parse đầy đủ) nếu có ô thiếu `r`
+    /// hoặc cấu trúc lạ — kết quả luôn giống đường parse đầy đủ.
+    private func trimmedRowBytes(_ run: Range<Int>, columns: ClosedRange<Int>) -> Data? {
+        let cOpen: [UInt8] = [0x3C] + prefix + [0x63] // "<c"
+        let cClose: [UInt8] = [0x3C, 0x2F] + prefix + [0x63, 0x3E] // "</c>"
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Data? in
+            let b = raw.bindMemory(to: UInt8.self)
+            var out = Data()
+            for i in run {
+                let rs = rowStarts[i]
+                let re = i + 1 < rowStarts.count ? rowStarts[i + 1] : sheetDataEnd
+                guard let te = SheetRowReader.tagEnd(in: b, from: rs, to: re) else { return nil }
+                if b[te - 1] == 0x2F { out.append(b.baseAddress! + rs, count: re - rs); continue } // <row …/>
+                out.append(b.baseAddress! + rs, count: te + 1 - rs)
+                var pos = te + 1
+                var lastEnd = pos
+                while let c = SheetRowReader.find(cOpen, in: b, from: pos, to: re, boundaryAfter: true) {
+                    guard let ct = SheetRowReader.tagEnd(in: b, from: c, to: re) else { return nil }
+                    let cellEnd: Int
+                    if b[ct - 1] == 0x2F {
+                        cellEnd = ct + 1
+                    } else {
+                        guard let close = SheetRowReader.find(cClose, in: b, from: ct, to: re, boundaryAfter: false) else { return nil }
+                        cellEnd = close + cClose.count
+                    }
+                    guard let col = SheetRowReader.cellColumn(in: b, from: c + cOpen.count, to: ct) else { return nil }
+                    if columns.contains(col) { out.append(b.baseAddress! + c, count: cellEnd - c) }
+                    pos = cellEnd
+                    lastEnd = cellEnd
+                }
+                out.append(b.baseAddress! + lastEnd, count: re - lastEnd)
+            }
+            return out
+        }
+    }
+
+    /// Chỉ số cột (A = 1) từ thuộc tính `r="AB12"` trong khoảng thẻ; nil nếu không có `r` hoặc không có chữ cột.
+    private static func cellColumn(in b: UnsafeBufferPointer<UInt8>, from: Int, to: Int) -> Int? {
+        var i = from
+        while i + 3 < to {
+            if b[i + 1] == 0x72, b[i + 2] == 0x3D, b[i] == 0x20 || b[i] == 0x09 || b[i] == 0x0A || b[i] == 0x0D,
+               b[i + 3] == 0x22 || b[i + 3] == 0x27 {
+                var j = i + 4
+                var col = 0
+                var letters = 0
+                while j < to, (b[j] >= 0x41 && b[j] <= 0x5A) || (b[j] >= 0x61 && b[j] <= 0x7A) {
+                    col = col * 26 + Int(b[j] & 0x5F) - 0x40
+                    letters += 1
+                    j += 1
+                }
+                return letters > 0 ? col : nil
+            }
+            i += 1
+        }
+        return nil
+    }
+
     private func decode(_ run: Range<Int>, columns: ClosedRange<Int>?, into out: inout [Cell]) throws {
-        let parsed = try parse(run)
+        let parsed: (document: XDocument, rows: [XElement])
+        if let columns, let trimmed = trimmedRowBytes(run, columns: columns) {
+            parsed = try parse(rawRows: trimmed)
+        } else {
+            parsed = try parse(run)
+        }
         defer { withExtendedLifetime(parsed.document) {} }
         for (offset, row) in parsed.rows.enumerated() where run.lowerBound + offset < run.upperBound {
             let r = rowNumbers[run.lowerBound + offset]
