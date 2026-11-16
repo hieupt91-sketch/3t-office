@@ -16426,6 +16426,14 @@ _P1_GROUP_METADATA_RUNS = os.environ.get("VNO_XLSX_GROUP_METADATA_RUNS") != "0"
 # do kich hoat nhanh "giu them" trong bo toi uu, lam ket qua cuoi khac ban khong gom.
 # Gioi han 64 giu ket qua y het ban cu ma van giam so the XML hang tram lan.
 _P1_GROUP_METADATA_MAX_RUN = 64
+# Chieu cao hang Excel (_excel_row_height_from_cells) chi la phep max tren danh sach
+# `explicit`, nen hai o co cung (xf, descent cot) dong gop y het nhau. Vung o rong
+# chi-co-dinh-dang trai het 16383 cot (lan01 sheet "Nguon le phi": 2.738.367 o) vi the
+# tao ra hang trieu phan tu trung lap. Bo trung ngay trong vong quet o giu nguyen ket
+# qua ma cat phan lon cong viec. Dat VNO_XLSX_DEDUPE_ROW_EXTENTS=0 de quay ve ban cu.
+_XLSX_DEDUPE_ROW_EXTENTS = os.environ.get("VNO_XLSX_DEDUPE_ROW_EXTENTS") != "0"
+
+
 def _p1_default_workers() -> int:
     """Pool size: VNO_P1_WORKERS if set; otherwise 6 on machines with >= 8 logical CPUs (measured on 8: lan14
     chain 34.0 -> 32.0 s, 8 workers 31.1 s), else 4 as before."""
@@ -18610,6 +18618,15 @@ def _column_index(name: str) -> int:
     return number
 
 
+def _column_name_from_index(index: int) -> str:
+    """Nghich dao cua _column_index: 1 -> "A", 27 -> "AA"."""
+    name = ""
+    while index > 0:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
 _COLUMN_INDEX_CACHE: dict[str, int] = {}
 _XLSX_CELL_RE = re.compile(r"<c\b([^>]*?)(?:/>|>(.*?)</c>)", re.S | re.IGNORECASE)
 _XLSX_CELL_S_RE = re.compile(r'\bs="(\d+)"')
@@ -18754,6 +18771,34 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
                 columns[name] = float(width.group(1)) * digit_width
                 # px Excel thật (S30c): trunc(((256·w + trunc(128/MDW))/256)·MDW) — dùng cho bề rộng khả dụng bọc chữ
                 column_excel_px[name] = float(math.floor(((256 * float(width.group(1)) + math.floor(128 / (digit_width or 7.0))) / 256) * (digit_width or 7.0) + 1e-6))
+        # `explicit_cols` chi duoc dung de bo qua cac doan `<col style>` NGAN (< 64 cot) da
+        # co du o tuong minh. Vi vay chi can theo doi cac cot NAM TRONG nhung doan do, va theo
+        # TEN cot nhu trong XML -> khong phai doi ten->so cho tung o (sheet 16383 cot: 2,78
+        # trieu lan doi). `short_span_names[i]` = None khi doan i dai >= 64 cot.
+        short_span_names: list[frozenset | None] = []
+        watch_names: set[str] = set()
+        for _lo, _hi, _cf in column_style_fonts:
+            if _hi - _lo < 64:
+                _names = frozenset(_column_name_from_index(c) for c in range(_lo, _hi + 1))
+                short_span_names.append(_names)
+                watch_names |= _names
+            else:
+                short_span_names.append(None)
+        descent_by_name: dict[str, float] = {}
+
+        def column_own_descent(index: int) -> float:
+            """Descent cua style cot (`<col style>`) phu cot `index`, nho trong cache theo cot."""
+            own = column_descent_cache.get(index)
+            if own is None:
+                own = 0.0
+                for lo, hi, cfont in column_style_fonts:
+                    if lo <= index <= hi:
+                        cmetrics = _excel_font_metrics(cfont["name"], float(cfont["size"]), bool(cfont.get("bold")), bool(cfont.get("italic")))
+                        own = cmetrics[1] if cmetrics else 0.0
+                        break
+                column_descent_cache[index] = own
+            return own
+
         for match in re.finditer(r"<row\b([^>]*?)(?:/>|>(.*?)</row>)", sheet_xml, re.IGNORECASE | re.S):
             attrs, body = match.group(1), match.group(2) or ""
             row = re.search(r'\br="(\d+)"', attrs)
@@ -18771,7 +18816,7 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
             # ht=60 không customHeight + ô 1 dòng/ô rỗng/không ô -> 20px = Normal; lan11 s3 hàng 51 ht 172.8 -> 220 = 10 dòng).
             # S31h: mọi cột đều có ô — ô không ghi trong <row> lấy style hàng (customFormat) hoặc style cột (<col style>)
             # hoặc Normal; cao hàng = max(phần trên) + max(descent) của các ô đó (_excel_row_height_from_cells).
-            explicit_cols: set[int] = set()
+            explicit_cols: set[str] = set()
             extents: list[tuple] = []
             implicit: list[tuple[float, float]] = []
             border_top = border_bottom = 0
@@ -18779,24 +18824,42 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
             row_custom_format = bool(row_style and re.search(r'\bcustomFormat="(?:1|true)"', attrs, re.IGNORECASE))
             candidates: list[dict] = []
             plain_cells: list[tuple] = []
+            # Khoa bo trung cua o thuong: dong gop cua no chi phu thuoc (xf, descent cot).
+            plain_seen: set = set()
             # lan06: 3,5 triệu ô — regex biên dịch sẵn, ô rỗng/không bọc chữ chỉ cần (xf, cột)
             for cell_match in _XLSX_CELL_RE.finditer(body):
-                cell_attrs, cell_body = cell_match.group(1) or "", cell_match.group(2) or ""
+                cell_attrs = cell_match.group(1) or ""
                 style = _XLSX_CELL_S_RE.search(cell_attrs)
                 coord = _XLSX_CELL_R_RE.search(cell_attrs)
                 col_name = coord.group(1) if coord else ""
-                if coord:
-                    explicit_cols.add(_column_index_fast(col_name))
+                if col_name in watch_names:
+                    explicit_cols.add(col_name)
                 xf_index = int(style.group(1)) if style else 0
                 info = xf_info.get(xf_index)
                 if info is None:
                     info = xf_info[xf_index] = _xf_row_info(xfs, fonts, normal_font, xf_index)
+                # Than o chi can khi o bọc chữ; doc tre de khoi dung chuoi cho hang trieu o rong.
+                cell_body = (cell_match.group(2) or "") if info["wrap"] else ""
                 if not info["wrap"] or "<" not in cell_body:
                     # ô không bọc chữ hoặc rỗng: chỉ cần metrics font + viền (không tạo dict)
-                    coord_text = coord.group(0)[3:-1] if coord else ""
-                    if coord_text and coord_text in merge_multi_row:
+                    if merge_multi_row and coord and coord.group(0)[3:-1] in merge_multi_row:
                         continue
                     if info["metrics"]:
+                        if _XLSX_DEDUPE_ROW_EXTENTS:
+                            # row_custom_format -> cell_reference la hang so cua ca hang,
+                            # khong thi no chi phu thuoc descent style cot cua chinh cot nay.
+                            if row_custom_format:
+                                key = (xf_index, None)
+                            else:
+                                own = descent_by_name.get(col_name)
+                                if own is None:
+                                    own = descent_by_name[col_name] = column_own_descent(
+                                        _column_index_fast(col_name) if col_name else 0
+                                    )
+                                key = (xf_index, own)
+                            if key in plain_seen:
+                                continue
+                            plain_seen.add(key)
                         border_top = max(border_top, info["borderTop"])
                         border_bottom = max(border_bottom, info["borderBottom"])
                         plain_cells.append((info["metrics"][0], info["metrics"][1], info["bottom"], col_name))
@@ -18816,8 +18879,9 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
                 if metrics:
                     implicit.append(metrics)
             else:
-                for lo, hi, cfont in column_style_fonts:
-                    if hi - lo < 64 and all(c in explicit_cols for c in range(lo, hi + 1)):
+                for span_index, (lo, hi, cfont) in enumerate(column_style_fonts):
+                    span_names = short_span_names[span_index]
+                    if span_names is not None and span_names <= explicit_cols:
                         continue
                     metrics = _excel_font_metrics(cfont["name"], float(cfont["size"]), bool(cfont.get("bold")), bool(cfont.get("italic")))
                     if metrics:
@@ -18828,16 +18892,7 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
                 """D riêng của ô: descent style hàng (customFormat) hoặc style cột của chính cột đó, và Normal nếu còn cột trống."""
                 if row_custom_format:
                     return implicit[0][1] if implicit else None
-                index = _column_index_fast(col_name) if col_name else 0
-                own = column_descent_cache.get(index)
-                if own is None:
-                    own = 0.0
-                    for lo, hi, cfont in column_style_fonts:
-                        if lo <= index <= hi:
-                            cmetrics = _excel_font_metrics(cfont["name"], float(cfont["size"]), bool(cfont.get("bold")), bool(cfont.get("italic")))
-                            own = cmetrics[1] if cmetrics else 0.0
-                            break
-                    column_descent_cache[index] = own
+                own = column_own_descent(_column_index_fast(col_name) if col_name else 0)
                 return max(own, normal_metrics[1] if (columns_uncovered and normal_metrics) else 0.0)
 
             for total_l, descent_d, bottom_flag, col_name in plain_cells:
