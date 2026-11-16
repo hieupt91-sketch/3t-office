@@ -114,6 +114,26 @@ func formulaScale(rows n: Int, shape: String) {
                  "\(engine.value(sheet: "S", at: "D1"))"))
 }
 
+/// Thăm dò ngăn xếp: tính `=LOOP(1)` với LOOP = LAMBDA(x, LOOP(x+1)) (đệ quy vô hạn, engine phải dừng ở giới hạn độ sâu và
+/// trả `#VALUE!`) trên một `Thread` có ngăn xếp `kb` KB. Sập (tràn ngăn xếp) nghĩa là `kb` không đủ cho giới hạn độ sâu.
+func stackProbe(kb: Int) {
+    final class Box: @unchecked Sendable { var text = "?" }
+    let box = Box()
+    let done = DispatchSemaphore(value: 0)
+    let t = Thread {
+        let engine = FormulaEngine(sheets: [(name: "S", cells: [:])])
+        if let expr = try? FormulaParser.parse("LAMBDA(x, LOOP(x+1))") { engine.defineNameExpression("LOOP", expr: expr) }
+        engine.setFormula("LOOP(1)", sheet: "S", at: "A1")
+        engine.recalculate()
+        box.text = "\(engine.value(sheet: "S", at: "A1"))"
+        done.signal()
+    }
+    t.stackSize = kb * 1024
+    t.start()
+    done.wait()
+    print("stack-probe kb=\(kb) result=\(box.text)")
+}
+
 func run(mode: String, path: String) throws {
     let url = URL(fileURLWithPath: path)
     let size = (try FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
@@ -252,6 +272,7 @@ do {
     if a.count == 4, a[1] == "gen", let n = Int(a[2]) { try generate(targetBytes: n, to: a[3]) }
     else if a.count >= 4, a[1] == "run" { try run(mode: a[2], path: a[3]) }
     else if a.count == 4, a[1] == "formula-scale", let n = Int(a[2]) { formulaScale(rows: n, shape: a[3]) }
+    else if a.count == 3, a[1] == "stack-probe", let kb = Int(a[2]) { stackProbe(kb: kb) }
     else if a.count == 4, a[1] == "eval" { try evalFormulas(path: a[2], sheet: a[3]) }
     else { print("dùng: ooxml-bench gen <bytes> <out.xlsx> | run <mode> <file.xlsx> | eval <file.xlsx> <sheet>"); exit(2) }
 } catch { print("LỖI: \(error)"); exit(1) }
