@@ -4288,3 +4288,19 @@ p.vno-style-list-paragraph {
 .vno-mini-toolbar .vno-btn { min-width: 26px; height: 24px; padding: 0 4px; }
 /* Keep the disabled mail-merge confirmation readable in both themes. */
 .vno-merge-finish-overlay .vno-dialog-submit-btn:disabled { opacity: .7; }
+
+/* Q84: khung xem trước của hộp Đoạn văn là "giấy" nền trắng cố định, nên chữ trong khung không
+   được đổi theo màu chế độ tối (quy tắc đổi màu slate inline của ui-kit làm chữ nhạt trên nền
+   trắng: 2.56:1, và chữ đoạn đang chọn còn 1.36:1). Nền ghi rõ cùng màu chữ để cặp màu tự đủ nghĩa. */
+[data-theme="dark"] .vno-dialog-box #vno-para-preview {
+  background-color: #ffffff;
+  color: #334155 !important;
+}
+[data-theme="dark"] .vno-dialog-box #vno-para-preview #vno-para-preview-sample {
+  background-color: #eff6ff;
+  color: #334155 !important;
+}
+[data-theme="dark"] .vno-dialog-box #vno-para-preview > div[style*="color"] {
+  background-color: #ffffff;
+  color: #64748b !important;
+}
