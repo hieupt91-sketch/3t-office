@@ -40,11 +40,27 @@ jobs:
       - name: swift build -c release --product ooxml-engine
         working-directory: ports/ios/OOXMLKit
         run: swift build -c release --product ooxml-engine
-      # Debug như máy Windows của team (nơi lỗi tràn ngăn xếp lộ ra); ghi nhật ký để xem được kết quả ngay cả khi sập.
+      # Debug như máy Windows của team (nơi lỗi tràn ngăn xếp lộ ra). Không lọc kết quả: ghi mã thoát, số dòng "Executed" và phần
+      # cuối nhật ký vào bản tóm tắt để thấy được cả khi quy trình test CHẾT giữa chừng (không in tổng).
       - name: swift test (debug)
         working-directory: ports/ios/OOXMLKit
         shell: bash
-        run: swift test 2>&1 | tee ../../../swift-test-windows.log | grep -E "error:|Executed [0-9]+ tests|crashed|Stack overflow" || true
+        run: |
+          set +e
+          swift test > ../../../swift-test-windows.log 2>&1
+          rc=$?
+          {
+            echo "### swift test (Windows, debug, Swift ${SWIFT_RELEASE})"
+            echo "- mã thoát: **$rc** (0 = tất cả đạt)"
+            echo "- số dòng 'Executed N tests': $(grep -cE 'Executed [0-9]+ tests' ../../../swift-test-windows.log)"
+            echo "- test lỗi: $(grep -cE 'error:' ../../../swift-test-windows.log)"
+            echo "- dấu hiệu sập: $(grep -ciE 'crashed|stack overflow|c00000fd' ../../../swift-test-windows.log)"
+            echo '```'
+            tail -25 ../../../swift-test-windows.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -25 ../../../swift-test-windows.log
+          exit 0
       - name: Tải nhật ký
         if: always()
         uses: actions/upload-artifact@v4
