@@ -401,6 +401,55 @@ final class OOXMLBridgeTests: XCTestCase {
         XCTAssertEqual(saved.paragraphs.map(\.text), direct.paragraphs.map(\.text))
     }
 
+    /// Hai kiểu tệp thật từng làm đường mở lười thất bại (`<sst/>` tự đóng; tiền tố `x:` + BOM): mở lười, đọc hàng, `xlsx.save`
+    /// (ghi chuỗi mới + xóa ô) đều chạy, và tệp kết quả mở lại được bằng đường đầy đủ với giá trị đúng.
+    func testLazyOpenWorksOnEmptySSTAndPrefixedWorkbooks() throws {
+        for name in ["lazy-empty-sst.xlsx", "lazy-prefixed-bom.xlsx"] {
+            let data = try Fixtures.data("xlsx/" + name)
+            let h = try call("open", ["base64": data.base64EncodedString(), "lazy": true])["handle"] as! String
+            let rows = try call("sheet.readRows", ["handle": h, "sheetIndex": 0, "from": 1, "count": 5])
+            XCTAssertEqual((rows["cells"] as! [[String: Any]]).count, 10, name)
+            XCTAssertEqual(rows["rowCount"] as? Int, 40, name)
+
+            let dir = try Fixtures.scratchDirectory("lazy-edge-" + name)
+            let source = dir.appendingPathComponent("source.xlsx"), target = dir.appendingPathComponent("staging.xlsx")
+            try data.write(to: source)
+            let result = try call("xlsx.save", [
+                "source_document_path": source.path, "target_path": target.path,
+                "delta": ["cells": [["sheet": "Số liệu", "ref": "C2", "type": "string", "value": "chuỗi mới <&>"],
+                                    ["sheet": "Số liệu", "ref": "B3", "type": "number", "value": 99]],
+                          "cleared_cells": [["sheet": "Số liệu", "range": "B5"]]],
+            ])
+            XCTAssertEqual(result["ok"] as? Bool, true, name)
+            XCTAssertEqual(result["path"] as? String, "patch", "\(name): đường vá phải chạy trên tệp loại này")
+            let wb = try Workbook(data: try Data(contentsOf: target))
+            let ws = try wb.worksheet(at: 0)
+            XCTAssertEqual(try ws.value("C2"), .string("chuỗi mới <&>"), name)
+            XCTAssertEqual(try ws.value("B3"), .number(99), name)
+            XCTAssertEqual(try ws.value("B5"), .empty, name)
+        }
+    }
+
+    /// Lỗi mở KHÔNG bị nuốt thành câu chung: tệp có phần tài liệu chính là bảng tính nhưng hỏng báo lỗi của bảng tính;
+    /// tệp không phải OOXML mới báo câu chung.
+    func testOpenReportsOriginalErrorForMatchingKind() throws {
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships"
+        let od = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let package = OPCPackage()
+        package.setData(Data("<broken".utf8), for: PartName("/xl/workbook.xml"),
+                        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
+        package.setData(Data("<?xml version=\"1.0\"?><Relationships xmlns=\"\(rels)\"><Relationship Id=\"rId1\" Type=\"\(od)/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>".utf8),
+                        for: PartName("/_rels/.rels"))
+        let broken = try package.save()
+        for lazy in [false, true] {
+            let error = try callExpectingError("open", ["base64": broken.base64EncodedString(), "lazy": lazy])
+            let message = error["message"] as? String ?? ""
+            XCTAssertTrue(message.contains("không mở được bảng tính"), "lazy=\(lazy): \(message)")
+        }
+        let notOOXML = try callExpectingError("open", ["base64": Data("không phải zip".utf8).base64EncodedString()])
+        XCTAssertTrue((notOOXML["message"] as? String ?? "").contains("không nhận diện được"), "\(notOOXML)")
+    }
+
     /// Bộ nhớ đệm danh sách slide: đọc lại phải thấy trạng thái mới sau sửa tại chỗ, nhân đôi, di chuyển và xóa.
     func testSlideListCacheStaysCoherentAfterStructuralOps() throws {
         let data = try Fixtures.data("pptx/rich-deck.pptx")

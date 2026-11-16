@@ -264,14 +264,39 @@ public final class OOXMLBridge {
         // `lazy: true` (tùy chọn): mở bảng tính bằng đường lười — hoãn kiểm tra toàn gói tới lúc lưu và không
         // dựng bảng chuỗi trong RAM. Dùng với `sheet.readRows` để hiện màn hình đầu của tệp lớn thật nhanh.
         let lazy = args.optBool("lazy") ?? false
-        if let wb = try? (lazy ? Workbook(data: data, deferValidation: true, lazyModel: true) : Workbook(data: data)) {
+        // Giữ LỖI GỐC của từng loại để báo đúng khi tất cả đều không mở được (trước đây `try?` nuốt hết thành một câu
+        // chung, rất khó chẩn đoán). Đường lười là tối ưu: nếu nó lỗi thì thử lại bằng đường đầy đủ trước khi bỏ cuộc.
+        var workbookError: Error?, wordError: Error?, presentationError: Error?
+        var workbook: Workbook?
+        do {
+            workbook = lazy ? try Workbook(data: data, deferValidation: true, lazyModel: true) : try Workbook(data: data)
+        } catch {
+            workbookError = error
+            if lazy { workbook = try? Workbook(data: data) }
+        }
+        if let wb = workbook {
             docs[handle] = .workbook(wb)
-        } else if let doc = try? WordDocument(data: data) {
-            docs[handle] = .word(doc)
-        } else if let deck = try? Presentation(data: data) {
-            docs[handle] = .presentation(deck)
         } else {
-            throw BridgeError("open", "không nhận diện được tệp (không phải DOCX/XLSX/PPTX hợp lệ)")
+            do { docs[handle] = .word(try WordDocument(data: data)) }
+            catch {
+                wordError = error
+                do { docs[handle] = .presentation(try Presentation(data: data)) }
+                catch {
+                    presentationError = error
+                    // Báo lỗi của LOẠI khớp phần tài liệu chính (content-type) thay vì câu chung.
+                    var reported: (kind: String, error: Error)?
+                    if let package = try? OPCPackage(data: data, deferValidation: true),
+                       let main = try? package.mainDocumentPart(), let type = package.contentType(of: main) {
+                        if type.contains("spreadsheetml"), let e = workbookError { reported = ("bảng tính", e) }
+                        else if type.contains("wordprocessingml"), let e = wordError { reported = ("văn bản", e) }
+                        else if type.contains("presentationml"), let e = presentationError { reported = ("trình chiếu", e) }
+                    }
+                    if let reported {
+                        throw BridgeError("open", "không mở được \(reported.kind): \(reported.error)")
+                    }
+                    throw BridgeError("open", "không nhận diện được tệp (không phải DOCX/XLSX/PPTX hợp lệ)")
+                }
+            }
         }
         return try info(handle: handle)
     }
