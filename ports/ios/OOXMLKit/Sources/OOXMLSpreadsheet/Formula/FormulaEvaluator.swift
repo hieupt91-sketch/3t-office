@@ -48,6 +48,20 @@ struct FormulaEvaluator {
     var lambdaDepth: Int = 0
     /// Giới hạn của engine (không phải Excel): đệ quy lambda sâu hơn thì #VALUE!.
     private static let maxLambdaDepth = 512
+    /// Ngân sách ngăn xếp (byte) cho đệ quy lambda, tính từ lần gọi lambda ngoài cùng. Độ sâu 512 cần ~0,4 MB ở bản release nhưng
+    /// 2–4 MB ở bản debug (đo trên Linux; luồng chính Windows chỉ có 1 MB, luồng phụ iOS 512 KB) nên giới hạn độ sâu một mình
+    /// KHÔNG đủ chặn tràn ngăn xếp: dùng hết ngân sách thì #VALUE! như khi quá độ sâu. Mặc định thận trọng cho luồng nhỏ;
+    /// `FormulaEngine.recalculate()` chạy trên luồng riêng có ngăn xếp lớn và nâng ngân sách tương ứng.
+    public static let defaultLambdaStackBudget = 192 * 1024
+    var stackBudget: Int = FormulaEvaluator.defaultLambdaStackBudget
+    var lambdaStackBase: UInt = 0
+
+    /// Địa chỉ gần đỉnh ngăn xếp hiện tại (ngăn xếp mọc xuống trên mọi nền tảng được hỗ trợ: x86-64, arm64).
+    @inline(never)
+    static func stackAddress() -> UInt {
+        var marker: UInt8 = 0
+        return withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
+    }
 
     func evaluate(_ expr: FormulaExpr) -> CellValue {
         scalar(eval(expr))
@@ -1479,10 +1493,15 @@ struct FormulaEvaluator {
     private func applyLambdaValues(params: [String], body: FormulaExpr, captured: [String: EvalValue], values: [EvalValue]) -> EvalValue {
         guard params.count == values.count else { return .scalar(.error(FormulaErrors.value)) }
         guard lambdaDepth < Self.maxLambdaDepth else { return .scalar(.error(FormulaErrors.value)) }
+        let sp = Self.stackAddress()
+        if lambdaDepth > 0, lambdaStackBase > sp, Int(lambdaStackBase - sp) > stackBudget {
+            return .scalar(.error(FormulaErrors.value)) // hết ngân sách ngăn xếp: dừng thay vì tràn
+        }
         for v in values {
             if case .scalar(let cv) = v, case .error = cv { return v }
         }
         var sub = self
+        if lambdaDepth == 0 { sub.lambdaStackBase = sp }
         sub.lambdaDepth += 1
         sub.env = captured
         for (p, v) in zip(params, values) { sub.env[p] = v }
