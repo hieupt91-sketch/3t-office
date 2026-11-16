@@ -163,4 +163,45 @@ final class SheetRowReaderTests: XCTestCase {
             }
         }
     }
+
+    /// `contentBounds`: hàng/cột cuối có NỘI DUNG (bỏ qua ô chỉ có định dạng) khớp đường DOM trên mọi fixture; và với sheet có
+    /// vùng ô trống có định dạng trải hết 16.384 cột thì chỉ cột thật sự có dữ liệu được tính.
+    func testContentBoundsMatchDOMAndIgnoreStyleOnlyCells() throws {
+        for path in Self.fixtures {
+            let data = try Fixtures.data(path)
+            let eager = try Workbook(data: data)
+            let lazy = try Workbook(data: data, deferValidation: true, lazyModel: true)
+            for (index, name) in worksheetSheets(eager) {
+                let withContent = try eager.worksheet(at: index).cells.filter { $0.value != .empty || $0.formula != nil }
+                let expected = (withContent.map(\.reference.row).max() ?? 0, withContent.map(\.reference.column).max() ?? 0)
+                let actual = try lazy.rowReader(forSheetAt: index).contentBounds()
+                XCTAssertEqual(actual.lastRow, expected.0, "\(path) sheet \(name): hàng cuối")
+                XCTAssertEqual(actual.lastColumn, expected.1, "\(path) sheet \(name): cột cuối")
+            }
+        }
+        // Hàng có ô số ở A, B rồi 16.382 ô trống có định dạng đến XFD; thêm một hàng chỉ có định dạng.
+        let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        func col(_ n: Int) -> String { var n = n, s = ""; while n > 0 { let r = (n - 1) % 26; s = String(UnicodeScalar(65 + r)!) + s; n = (n - 1) / 26 }; return s }
+        var rows = ""
+        for r in 1...3 {
+            var cells = "<c r=\"A\(r)\"><v>\(r)</v></c><c r=\"B\(r)\" t=\"inlineStr\"><is><t>x</t></is></c>"
+            for c in 3...16384 { cells += "<c r=\"\(col(c))\(r)\" s=\"1\"/>" }
+            rows += "<row r=\"\(r)\">\(cells)</row>"
+        }
+        rows += "<row r=\"9\"><c r=\"D9\" s=\"1\"/><c r=\"E9\" s=\"1\"></c></row>"
+        let xml = "<?xml version=\"1.0\"?><worksheet xmlns=\"\(ns)\"><sheetData>\(rows)</sheetData></worksheet>"
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships"
+        let od = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let package = OPCPackage()
+        package.setData(Data("<?xml version=\"1.0\"?><workbook xmlns=\"\(ns)\" xmlns:r=\"\(od)\"><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>".utf8),
+                        for: PartName("/xl/workbook.xml"), contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
+        package.setData(Data(xml.utf8), for: PartName("/xl/worksheets/sheet1.xml"),
+                        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+        package.setData(Data("<?xml version=\"1.0\"?><Relationships xmlns=\"\(rels)\"><Relationship Id=\"rId1\" Type=\"\(od)/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>".utf8), for: PartName("/_rels/.rels"))
+        package.setData(Data("<?xml version=\"1.0\"?><Relationships xmlns=\"\(rels)\"><Relationship Id=\"rId1\" Type=\"\(od)/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>".utf8), for: PartName("/xl/_rels/workbook.xml.rels"))
+        let wb = try Workbook(data: try package.save(), deferValidation: true, lazyModel: true)
+        let bounds = try wb.rowReader(forSheetAt: 0).contentBounds()
+        XCTAssertEqual(bounds.lastRow, 3, "hàng 9 chỉ có định dạng không tính")
+        XCTAssertEqual(bounds.lastColumn, 2, "16.382 ô trống có định dạng sau cột B không tính")
+    }
 }
