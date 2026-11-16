@@ -201,9 +201,37 @@ public final class FormulaEngine {
         var deps: Set<CellAddress> = []   // các ô công thức mà nó phụ thuộc
     }
 
+    /// Ngân sách ngăn xếp cho đệ quy lambda của lần tính hiện tại (xem `FormulaEvaluator.defaultLambdaStackBudget`).
+    private var lambdaStackBudget = FormulaEvaluator.defaultLambdaStackBudget
+
+    /// Kích thước ngăn xếp của luồng tính (đủ cho độ sâu lambda 512 kể cả bản debug: ~4 MB) và phần dành cho đệ quy lambda.
+    private static let calcStackSize = 32 << 20
+    private static let calcLambdaBudget = 24 << 20
+
+    private final class ResultBox: @unchecked Sendable { var value: [CellAddress: CellValue] = [:] }
+
     /// Tính lại toàn bộ theo thứ tự topo (thuật toán Kahn).
+    ///
+    /// Chạy trên một `Thread` riêng có ngăn xếp lớn: kích thước ngăn xếp luồng gọi khác nhau theo nền tảng (luồng chính Windows
+    /// 1 MB, luồng phụ iOS 512 KB) nên công thức đệ quy sâu (lambda đệ quy qua tên, tên lồng nhau) có thể làm SẬP tiến trình.
+    /// Độc lập với luồng gọi; chi phí tạo luồng ~vài chục µs mỗi lần tính lại.
     @discardableResult
     public func recalculate() -> [CellAddress: CellValue] {
+        let box = ResultBox()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread { [self] in
+            lambdaStackBudget = FormulaEngine.calcLambdaBudget
+            box.value = recalculateOnCurrentThread()
+            lambdaStackBudget = FormulaEvaluator.defaultLambdaStackBudget
+            done.signal()
+        }
+        thread.stackSize = FormulaEngine.calcStackSize
+        thread.start()
+        done.wait()
+        return box.value
+    }
+
+    private func recalculateOnCurrentThread() -> [CellAddress: CellValue] {
         computed.removeAll()
         circularCells = []
         evaluationOrder = []
@@ -365,6 +393,7 @@ public final class FormulaEngine {
     private func evaluate(_ addr: CellAddress, node: Node) -> CellValue {
         guard let expr = node.expr else { return .error(FormulaErrors.name) }
         var ev = FormulaEvaluator(context: Context(engine: self, current: addr.sheet))
+        ev.stackBudget = lambdaStackBudget
         if let arr = arrayMembership[addr] { ev.position = addr.ref; ev.arrayOrigin = arr.start }
         return ev.evaluate(expr)
     }
