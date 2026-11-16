@@ -19,3 +19,9 @@ Windows đo 28 tệp LAN (#27): `lan09` màn đầu 842 ms / cuộn 1,6 s dù m�
 
 ## Kiểm chứng
 `testColumnTrimmedReadsMatchFullReadThenFilterOnEveryFixture`: vùng cột/hàng đủ kiểu (1 cột, nhiều cột, ngoài biên, cuối tệp) trên mọi fixture bằng đúng kết quả đọc đủ rồi lọc; `swift test -c release` từ build sạch xem PR.
+
+## Bổ sung: `contentBounds` (16/11)
+Windows xác nhận `lan01` đúng dạng này (sheet "Nguồn lệ phí": 2.738.367 mục định dạng trải hết 16.383 cột; LibreOffice gộp thành ô lặp, phía app bung ra 149,5 MB rồi cắt) và đã sửa phía FODS (55,8 → 35,5 s trong app thật). Để UI/S3 chọn bề rộng `range` mà không phải đọc cả sheet, `sheet.layout` có thêm tùy chọn `contentBounds` (hàng/cột cuối thật sự có nội dung, bỏ qua ô chỉ có định dạng).
+- Đo (Linux, `ooxml-engine`, lần gọi đầu / lần sau nhờ nhớ): tệp hàng rộng 4,9 triệu ô trống: 103 ms → cột cuối đúng là 1; XLSX 9,7 MB: 35 ms; 38 MB (407.365 hàng): 131 ms; lần sau ~0 ms.
+- Test: khớp đường DOM (cell có giá trị/công thức) trên 12 fixture; tệp tổng hợp 16.384 cột với 16.382 ô trống có định dạng và một hàng chỉ có định dạng: chỉ tính cột/hàng có nội dung.
+- Giới hạn: ô `<c …></c>` không phần tử con coi là trống; ô thiếu `r` đọc lại bằng DOM đúng hàng đó (đường chậm hơn, hiếm).
