@@ -1326,6 +1326,17 @@ body.vno-macro-is-recording #vno-ribbon-tab-view::after {
   color: #ffffff;
 }
 
+/* Q84: nhãn phím tắt và mũi tên trên nền xanh khi hover phải đủ sáng (trước là 2.61:1). */
+[data-theme="dark"] .vno-context-menu-item:hover .vno-context-menu-shortcut,
+[data-theme="dark"] .vno-context-menu-item:focus .vno-context-menu-shortcut,
+[data-theme="dark"] .vno-context-menu-item:focus-visible .vno-context-menu-shortcut,
+[data-theme="dark"] .vno-context-menu-item.vno-submenu-open .vno-context-menu-shortcut,
+[data-theme="dark"] .vno-context-menu-item:hover .vno-context-menu-arrow,
+[data-theme="dark"] .vno-context-menu-item:focus .vno-context-menu-arrow,
+[data-theme="dark"] .vno-context-menu-item.vno-submenu-open .vno-context-menu-arrow {
+  color: #ffffff;
+}
+
 [data-theme="dark"] .vno-context-menu-sep {
   background-color: var(--vno-border-default, #334155);
 }

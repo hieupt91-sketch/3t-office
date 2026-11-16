@@ -817,9 +817,10 @@ export const SHEET_RIBBON_TABS = [
         items: [
           { type: "button", commandId: "sheet.data.sortAsc", isLarge: true },
           { type: "button", commandId: "sheet.data.sortDesc", isLarge: true },
+          // Q84: như Excel 2016, "Sắp xếp" (tùy chỉnh) là nút lớn; cột nhỏ chỉ còn 3 nút nên không tràn mép trên ribbon.
+          { type: "button", commandId: "sheet.data.customSort", isLarge: true },
           { type: "button", commandId: "sheet.data.filter", isLarge: true },
           { type: "column", items: [
-            { type: "button", commandId: "sheet.data.customSort" },
             { type: "button", commandId: "sheet.data.clearFilter" },
             { type: "button", commandId: "sheet.data.reapplyFilter" },
             { type: "button", commandId: "sheet.data.advancedFilter" }
