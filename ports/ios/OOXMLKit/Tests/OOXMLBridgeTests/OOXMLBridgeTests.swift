@@ -450,6 +450,17 @@ final class OOXMLBridgeTests: XCTestCase {
         XCTAssertTrue((notOOXML["message"] as? String ?? "").contains("không nhận diện được"), "\(notOOXML)")
     }
 
+    /// `sheet.layout` với `contentBounds`: có khi được hỏi, không có khi không hỏi.
+    func testSheetLayoutContentBoundsIsOptIn() throws {
+        let h = try openFixture("xlsx/rich-excel.xlsx")
+        let plain = try call("sheet.layout", ["handle": h, "sheetIndex": 1])
+        XCTAssertNil(plain["contentBounds"])
+        let withBounds = try call("sheet.layout", ["handle": h, "sheetIndex": 1, "contentBounds": true])
+        let b = try XCTUnwrap(withBounds["contentBounds"] as? [String: Int])
+        XCTAssertGreaterThan(b["lastRow"] ?? 0, 0)
+        XCTAssertGreaterThan(b["lastColumn"] ?? 0, 0)
+    }
+
     /// Bộ nhớ đệm danh sách slide: đọc lại phải thấy trạng thái mới sau sửa tại chỗ, nhân đôi, di chuyển và xóa.
     func testSlideListCacheStaysCoherentAfterStructuralOps() throws {
         let data = try Fixtures.data("pptx/rich-deck.pptx")

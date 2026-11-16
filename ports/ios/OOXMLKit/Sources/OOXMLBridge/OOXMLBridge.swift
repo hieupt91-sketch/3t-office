@@ -1171,6 +1171,11 @@ public final class OOXMLBridge {
         if let w = l.defaultColumnWidth { out["defaultColumnWidth"] = w }
         if let h = l.defaultRowHeight { out["defaultRowHeight"] = h }
         if let f = l.autoFilter { out["autoFilter"] = f.description }
+        // Tùy chọn (quét byte cả sheet, nhớ theo bộ đọc): hàng/cột cuối thật sự có nội dung, bỏ qua ô chỉ có định dạng.
+        if args.optBool("contentBounds") == true {
+            let bounds = try reader.contentBounds()
+            out["contentBounds"] = ["lastRow": bounds.lastRow, "lastColumn": bounds.lastColumn]
+        }
         return out
     }
 

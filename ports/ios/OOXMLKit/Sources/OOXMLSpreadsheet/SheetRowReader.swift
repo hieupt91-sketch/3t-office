@@ -34,6 +34,7 @@ public final class SheetRowReader {
     /// Có hàng không ghi thuộc tính `r` (số hàng ngầm định theo vị trí).
     private(set) var hasImplicitRowNumbers = false
     private var sharedMasters: [String: (ref: CellReference, formula: String)]?
+    private var boundsCache: (lastRow: Int, lastColumn: Int)?
 
     init(workbook: Workbook, part: PartName) throws {
         self.workbook = workbook
@@ -282,6 +283,62 @@ public final class SheetRowReader {
             i += 1
         }
         return nil
+    }
+
+    /// Hàng và cột CUỐI thực sự có nội dung (giá trị, công thức hoặc chuỗi) — bỏ qua ô chỉ có định dạng (`<c r="…" s="…"/>`).
+    /// `dimension` và hàng cuối của tệp còn tính cả vùng ô trống có định dạng (nhiều công cụ tô cả hàng tới cột XFD: `lan01`
+    /// có 2,7 triệu ô như vậy), nên không dùng được để chọn bề rộng cần đọc. Một lượt quét byte (không dựng DOM), nhớ kết quả.
+    /// Trả (0, 0) nếu sheet không có ô nội dung. Cần mọi ô có thuộc tính `r`; thiếu `r` thì đọc đủ bằng DOM từng hàng.
+    public func contentBounds() throws -> (lastRow: Int, lastColumn: Int) {
+        if let boundsCache { return boundsCache }
+        let cOpen: [UInt8] = [0x3C] + prefix + [0x63]
+        let cClose: [UInt8] = [0x3C, 0x2F] + prefix + [0x63, 0x3E]
+        var lastRow = 0, lastColumn = 0
+        var fallbackRows: [Int] = []
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let b = raw.bindMemory(to: UInt8.self)
+            for i in 0..<rowStarts.count {
+                let rs = rowStarts[i]
+                let re = i + 1 < rowStarts.count ? rowStarts[i + 1] : sheetDataEnd
+                guard let te = SheetRowReader.tagEnd(in: b, from: rs, to: re) else { fallbackRows.append(i); continue }
+                if b[te - 1] == 0x2F { continue } // <row …/>
+                var pos = te + 1
+                var rowHasContent = false
+                var rowMaxColumn = 0
+                var needsFallback = false
+                while let c = SheetRowReader.find(cOpen, in: b, from: pos, to: re, boundaryAfter: true) {
+                    guard let ct = SheetRowReader.tagEnd(in: b, from: c, to: re) else { needsFallback = true; break }
+                    var cellEnd = ct + 1
+                    var hasContent = false
+                    if b[ct - 1] != 0x2F {
+                        guard let close = SheetRowReader.find(cClose, in: b, from: ct, to: re, boundaryAfter: false) else { needsFallback = true; break }
+                        cellEnd = close + cClose.count
+                        // Nội dung thật = có phần tử con (`<v>`, `<f>`, `<is>`); `<c …></c>` rỗng thì không.
+                        hasContent = SheetRowReader.indexOf(0x3C, in: b, from: ct + 1, to: close) != nil
+                    }
+                    if hasContent {
+                        guard let col = SheetRowReader.cellColumn(in: b, from: c + cOpen.count, to: ct) else { needsFallback = true; break }
+                        rowHasContent = true
+                        rowMaxColumn = max(rowMaxColumn, col)
+                    }
+                    pos = cellEnd
+                }
+                if needsFallback { fallbackRows.append(i); continue }
+                if rowHasContent {
+                    lastRow = max(lastRow, rowNumbers[i])
+                    lastColumn = max(lastColumn, rowMaxColumn)
+                }
+            }
+        }
+        // Hàng cấu trúc lạ hoặc ô thiếu `r`: đọc bằng DOM đúng hàng đó.
+        for i in fallbackRows {
+            for cell in try cells(inRows: rowNumbers[i]...rowNumbers[i]) where cell.value != .empty || cell.formula != nil {
+                lastRow = max(lastRow, cell.reference.row)
+                lastColumn = max(lastColumn, cell.reference.column)
+            }
+        }
+        boundsCache = (lastRow, lastColumn)
+        return (lastRow, lastColumn)
     }
 
     private func decode(_ run: Range<Int>, columns: ClosedRange<Int>?, into out: inout [Cell]) throws {
