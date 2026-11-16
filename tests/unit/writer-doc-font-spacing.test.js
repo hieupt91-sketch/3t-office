@@ -358,6 +358,16 @@ export async function runWriterDocFontSpacingTests() {
     check(/<li\b[^>]*list-style-type:\s*none[^>]*><p>Phần sau cùng đoạn đó/.test(outDecimal), `phần sau cùng đoạn không có số riêng: ${outDecimal}`);
     check(/<li value="2"[^>]*><p>Mục một riêng/.test(outDecimal), `mục kế tiếp là 2: ${outDecimal}`);
     check(/<li value="9"[^>]*><p>Mục tám riêng/.test(outDecimal), `mục cuối là 9: ${outDecimal}`);
+
+    // Thụt dòng đầu chỉ áp cho dòng đầu THẬT của đoạn; phần sau ngắt dòng không thụt lại (Word làm vậy).
+    const docInd = doc.replace(/<w:numPr>/g, '<w:ind w:left="720" w:firstLine="567"/><w:numPr>');
+    const outInd = adapter._applyOoxmlListIndents(html, docInd, "", numXml);
+    const lis = outInd.match(/<li\b[^>]*>/g) || [];
+    check(lis.length === 10, `phải còn đủ 10 <li>: ${outInd}`);
+    check(/text-indent/.test(lis[0]), `dòng đầu thật của đoạn vẫn thụt: ${lis[0]}`);
+    check(!/text-indent/.test(lis[1]), `phần sau ngắt dòng KHÔNG được thụt lại: ${lis[1]}`);
+    check(/margin-left/.test(lis[1]), `phần sau vẫn giữ lề trái của đoạn: ${lis[1]}`);
+    check(/text-indent/.test(lis[2]), `đoạn kế tiếp vẫn thụt bình thường: ${lis[2]}`);
   });
 
   test("W21b: _applyOoxmlListBullets leaves decimal/ordered lists and standard disc bullets untouched", () => {

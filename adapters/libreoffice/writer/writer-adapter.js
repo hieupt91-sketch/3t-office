@@ -6441,7 +6441,9 @@ export class WriterAdapter {
         const relLeft = Math.max(0, left - parentLeft);
         if (relLeft > 0) decls.push(`margin-left: ${twipsToCm(relLeft)}`);
         if (Number.isFinite(ind.right) && ind.right > 0) decls.push(`margin-right: ${twipsToCm(ind.right)}`);
-        if (Number.isFinite(ind.firstLine) && ind.firstLine > 0) decls.push(`text-indent: ${twipsToCm(ind.firstLine)}`);
+        // Q85: `<li>` là PHẦN SAU của cùng một đoạn (LibreOffice tách ở `w:br`) thì không thụt dòng đầu lần nữa —
+        // trong Word, thụt dòng đầu chỉ áp cho dòng đầu thật của đoạn, nằm ở `<li>` trước. Lề trái/phải vẫn giữ.
+        if (Number.isFinite(ind.firstLine) && ind.firstLine > 0 && !item?.continuation) decls.push(`text-indent: ${twipsToCm(ind.firstLine)}`);
       }
       if (!decls.length) return tag;
       // Giá trị style có thể chứa dấu nháy đơn (list-style-type: '- ' của W21b) nên bắt theo đúng loại nháy mở.
