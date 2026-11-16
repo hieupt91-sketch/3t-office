@@ -1,0 +1,70 @@
+# THỬ NGHIỆM (không phải cổng bắt buộc): build + test OOXMLKit trên Windows (Swift-on-Windows).
+# Engine `ooxml-engine.exe` sẽ chạy trong ứng dụng Windows, và lỗi chỉ lộ trên Windows từng xảy ra (16/11: tràn ngăn xếp debug ở
+# test lambda đệ quy). Job `continue-on-error: true` nên KHÔNG làm đỏ PR và KHÔNG là check bắt buộc; tên job khác `linux`/`ios`.
+# Lần thử năm ngoái bị chặn bởi xung đột modulemap `ucrt` giữa Swift 6.0.3 và Windows SDK; máy Windows của team build được
+# bằng bản Swift mới hơn nên thử lại với bản mới (đặt qua input `swift_release` khi chạy tay).
+# Khi ổn định nhiều lần thì gỡ `continue-on-error` và đưa vào danh sách check bắt buộc.
+name: Windows OOXMLKit (thử nghiệm)
+
+on:
+  pull_request:
+    paths: ["ports/ios/**", ".github/workflows/windows-ooxmlkit.yml"]
+  push:
+    branches: [vn-main]
+    paths: ["ports/ios/**", ".github/workflows/windows-ooxmlkit.yml"]
+  workflow_dispatch:
+    inputs:
+      swift_release:
+        description: "Bản Swift, ví dụ 6.1.3 (branch swift-6.1.3-release, tag 6.1.3-RELEASE)"
+        default: "6.1.3"
+
+concurrency:
+  group: windows-ooxmlkit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-experimental:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    env:
+      SWIFT_RELEASE: ${{ github.event.inputs.swift_release || '6.1.3' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-${{ env.SWIFT_RELEASE }}-release
+          tag: ${{ env.SWIFT_RELEASE }}-RELEASE
+      - name: Phiên bản Swift (Windows)
+        run: swift --version
+      - name: swift build -c release --product ooxml-engine
+        working-directory: ports/ios/OOXMLKit
+        run: swift build -c release --product ooxml-engine
+      # Debug như máy Windows của team (nơi lỗi tràn ngăn xếp lộ ra). Không lọc kết quả: ghi mã thoát, số dòng "Executed" và phần
+      # cuối nhật ký vào bản tóm tắt để thấy được cả khi quy trình test CHẾT giữa chừng (không in tổng).
+      - name: swift test (debug)
+        working-directory: ports/ios/OOXMLKit
+        shell: bash
+        run: |
+          set +e
+          swift test > ../../../swift-test-windows.log 2>&1
+          rc=$?
+          {
+            echo "### swift test (Windows, debug, Swift ${SWIFT_RELEASE})"
+            echo "- mã thoát: **$rc** (0 = tất cả đạt)"
+            echo "- số dòng 'Executed N tests': $(grep -cE 'Executed [0-9]+ tests' ../../../swift-test-windows.log)"
+            echo "- test lỗi: $(grep -cE 'error:' ../../../swift-test-windows.log)"
+            echo "- dấu hiệu sập: $(grep -ciE 'crashed|stack overflow|c00000fd' ../../../swift-test-windows.log)"
+            echo '```'
+            tail -25 ../../../swift-test-windows.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -25 ../../../swift-test-windows.log
+          exit 0
+      - name: Tải nhật ký
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-test-windows-log
+          path: swift-test-windows.log
+          if-no-files-found: ignore
