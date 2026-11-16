@@ -328,6 +328,38 @@ export async function runWriterDocFontSpacingTests() {
     check(out.includes('<li style="list-style-type: \'- \';"><p>Bullet item via style</p></li>'), `style-inherited bullet must have list-style-type: '- ': ${out}`);
   });
 
+  test("Q85: một đoạn Word có ngắt bị LibreOffice tách thành hai <li> không làm lệch các mục phía sau", () => {
+    // Mô phỏng d20: đoạn đầu có <w:br/> ở giữa → HTML có hai <li> cho MỘT đoạn; theo sau là 8 đoạn numFmt none.
+    // Trước khi sửa: <li> thứ hai "ăn" mất một đoạn, mọi mục sau lệch một vị trí và mục cuối không còn đoạn để
+    // khớp nên giữ số mặc định của LibreOffice (Word không hiện số nào).
+    const adapter = new WriterAdapter(null);
+    const names = ["Mục một riêng", "Mục hai riêng", "Mục ba riêng", "Mục bốn riêng", "Mục năm riêng", "Mục sáu riêng", "Mục bảy riêng", "Mục tám riêng"];
+    const para = (inner) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr>${inner}</w:p>`;
+    const doc = '<w:document><w:body>'
+      + para('<w:r><w:t>Phần đầu của đoạn</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Phần sau cùng đoạn đó</w:t></w:r>')
+      + names.map(n => para(`<w:r><w:t>${n}</w:t></w:r>`)).join("")
+      + '</w:body></w:document>';
+    const numXml = '<w:numbering>'
+      + '<w:abstractNum w:abstractNumId="3"><w:lvl w:ilvl="0"><w:numFmt w:val="none"/><w:lvlText w:val=""/></w:lvl></w:abstractNum>'
+      + '<w:num w:numId="7"><w:abstractNumId w:val="3"/></w:num>'
+      + '</w:numbering>';
+    const html = '<ol><li><p>Phần đầu của đoạn</p></li><li><p>Phần sau cùng đoạn đó</p></li>'
+      + names.map(n => `<li><p>${n}</p></li>`).join("") + '</ol>';
+    const out = adapter._applyOoxmlListBullets(html, doc, "", numXml);
+    const total = (out.match(/<li\b/g) || []).length;
+    const none = (out.match(/<li\b[^>]*list-style-type:\s*none/g) || []).length;
+    check(total === 10, `phải còn đủ 10 <li>: ${out}`);
+    check(none === 10, `cả 10 <li> phải là list-style none như Word, chỉ có ${none}: ${out}`);
+
+    // Mục đánh số: phần sau của cùng đoạn không nhận số riêng và không làm nhảy số của mục kế.
+    const numDecimal = numXml.replace('w:val="none"', 'w:val="decimal"').replace('<w:lvlText w:val=""/>', '<w:lvlText w:val="%1."/>');
+    const outDecimal = adapter._applyOoxmlListBullets(html, doc, "", numDecimal);
+    check(/<li value="1"[^>]*><p>Phần đầu của đoạn/.test(outDecimal), `đoạn đầu là mục 1: ${outDecimal}`);
+    check(/<li\b[^>]*list-style-type:\s*none[^>]*><p>Phần sau cùng đoạn đó/.test(outDecimal), `phần sau cùng đoạn không có số riêng: ${outDecimal}`);
+    check(/<li value="2"[^>]*><p>Mục một riêng/.test(outDecimal), `mục kế tiếp là 2: ${outDecimal}`);
+    check(/<li value="9"[^>]*><p>Mục tám riêng/.test(outDecimal), `mục cuối là 9: ${outDecimal}`);
+  });
+
   test("W21b: _applyOoxmlListBullets leaves decimal/ordered lists and standard disc bullets untouched", () => {
     const adapter = new WriterAdapter(null);
     const html = '<ol><li><p>Item 1</p></li></ol><ul><li><p>Standard bullet</p></li></ul>';
