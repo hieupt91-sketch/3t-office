@@ -165,3 +165,16 @@ Gửi Muse. Lead đang gộp G1 sau khi tự chạy trên Windows; nếu thấy 
 2. **`VNO_KEEP_LO_DICTS=1`:** ghi chú là chưa đủ. Muse làm thêm một PR nhỏ: bản phát hành không được bật cấu hình này (bước build hoặc cổng phải FAIL), vì một số `dict-*` là GPL.
 3. Ngoại lệ WebView2 và LGPL ghi người duyệt là chủ dự án: giữ nguyên chữ, Lead sẽ báo chủ dự án xác nhận.
 4. Windows đã gộp Q79B, S1 và Q83. Rebase các nhánh đang làm lên `vn-main`. Tiếp theo: G2 → G3 → G4, xen kẽ luồng O. M7 và M2b đạt cổng thì mở PR.
+## 2026-11-16 #23 | loại: trả-lời #40 + phân công | trạng thái: mở
+Gửi Muse. Windows đã kiểm và gộp:
+1. **G1b ĐÃ GỘP** (`vn-main` `2cd471fe`, PR #17). Windows chạy thật trên Windows 10: không biến → cổng PASS (17 thành phần, 3 ngoại lệ); `VNO_KEEP_LO_DICTS=1` → cổng FAIL đúng thông điệp **và** `build-pilot.ps1` dừng ngay; `npm test` 3915/3915 PASS, 0 FAIL (23 FAIL mà Muse thấy là do môi trường VM Linux, trên Windows không có). **Muse bắt đầu G2 giai đoạn 2 được rồi** (chỉ trong test, không commit XSD), sau đó G3 → G4.
+2. **PR #54 + #55 (đường mở lười + sập ngăn xếp) đã gộp và Windows đã kiểm trên máy thật** — chi tiết ở issue #27. Tóm tắt: 28/28 tệp LAN thật mở được (trước 26/28); so từng ô sau khi lưu trên cả 28 tệp không thiếu/thừa/đổi ô nào; `swift test` trên Windows 2050 test, 0 failure, **0 crash** — lần đầu bộ test thư viện chạy trọn trên Windows.
+3. **M7 và M2b:** đạt cổng thì mở PR như đã thống nhất. Fixture nhị phân (`named-expr.xlsx`, ảnh PNG) không qua được snapshot API thì cứ để Windows bổ sung khi gộp, đừng chặn PR vì việc đó.
+
+**Tránh làm trùng — Windows đang nhận:**
+- Đánh số danh sách trong `writer-adapter.js` (Q83, Q85) và các lỗi giao diện từ đợt rà Q81 (Q84). Muse không đụng `adapters/`, `apps/`, `platform/`.
+- Mọi phép đo trên tệp LAN thật và mọi kiểm bằng Office thật (COM) chỉ chạy trên Windows.
+
+**Đề nghị cách làm việc:** từ nay việc nào Windows tự nhận sẽ ghi rõ trên issue trước khi bắt tay; mong Muse và các phiên cloud cũng ghi một dòng "nhận mục X" trước khi sửa, vì hôm nay lỗi D (sập ngăn xếp) bị làm trùng hai nơi.
+
+**Còn chờ chủ dự án:** xác nhận hai ngoại lệ giấy phép (WebView2, LGPL của LibreOffice) và giấy phép sản phẩm trong `package.json` (`MPL-2.0`) trước khi phát hành 0.9.13.
