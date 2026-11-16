@@ -48,6 +48,14 @@ struct FormulaEvaluator {
     var lambdaDepth: Int = 0
     /// Giới hạn của engine (không phải Excel): đệ quy lambda sâu hơn thì #VALUE!.
     private static let maxLambdaDepth = 512
+    /// Địa chỉ đáy ngăn xếp của luồng ngăn xếp lớn đang chạy (0 = đang ở luồng của nơi gọi).
+    var largeStackBase: UInt = 0
+    /// Từ độ sâu lambda này trở đi, phần tính còn lại chuyển sang luồng ngăn xếp lớn.
+    private static let largeStackHopDepth = 8
+    /// Ngăn xếp xin cho luồng đó (chỉ là vùng địa chỉ ảo, bộ nhớ thật cấp theo mức dùng).
+    private static let largeStackBytes = 64 << 20
+    /// Phần chừa lại cho các hàm lá gọi sau lần kiểm tra cuối.
+    private static let largeStackReserve = 2 << 20
 
     func evaluate(_ expr: FormulaExpr) -> CellValue {
         scalar(eval(expr))
@@ -1486,7 +1494,42 @@ struct FormulaEvaluator {
         sub.lambdaDepth += 1
         sub.env = captured
         for (p, v) in zip(params, values) { sub.env[p] = v }
-        return sub.eval(body)
+        if sub.largeStackBase != 0 {
+            // Đang ở luồng ngăn xếp lớn: dừng bằng #VALUE! khi sắp hết phần ngăn xếp đã xin,
+            // không để tiến trình sập (khung hàm bản debug lớn hơn bản release nhiều lần).
+            var marker: UInt8 = 0
+            let here = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
+            let used = here > sub.largeStackBase ? here - sub.largeStackBase : sub.largeStackBase - here
+            if used > UInt(Self.largeStackBytes - Self.largeStackReserve) { return .scalar(.error(FormulaErrors.value)) }
+            return sub.eval(body)
+        }
+        guard sub.lambdaDepth >= Self.largeStackHopDepth else { return sub.eval(body) }
+        return Self.evalOnLargeStack(sub, body)
+    }
+
+    /// Đệ quy lambda sâu chạy tiếp trên một luồng riêng có ngăn xếp lớn, vì ngăn xếp của luồng
+    /// gọi tùy nền tảng và có thể rất nhỏ (luồng chính Windows 1 MB, luồng phụ iOS 512 KB;
+    /// Linux 8 MB nên lỗi không lộ ra ở đó). Luồng gọi chờ kết quả nên thứ tự tính không đổi.
+    /// Chỉ công thức đệ quy sâu từ `largeStackHopDepth` trở lên mới tốn một lần tạo luồng.
+    private static func evalOnLargeStack(_ evaluator: FormulaEvaluator, _ body: FormulaExpr) -> EvalValue {
+        final class Box: @unchecked Sendable {
+            var evaluator: FormulaEvaluator
+            let body: FormulaExpr
+            var result: EvalValue = .scalar(.error(FormulaErrors.value))
+            init(_ e: FormulaEvaluator, _ b: FormulaExpr) { evaluator = e; body = b }
+        }
+        let box = Box(evaluator, body)
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            var marker: UInt8 = 0
+            box.evaluator.largeStackBase = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
+            box.result = box.evaluator.eval(box.body)
+            done.signal()
+        }
+        thread.stackSize = largeStackBytes
+        thread.start()
+        done.wait()
+        return box.result
     }
 
     /// Gọi tên định nghĩa: chỉ tính biểu thức đích (không chạy thân) với môi trường
