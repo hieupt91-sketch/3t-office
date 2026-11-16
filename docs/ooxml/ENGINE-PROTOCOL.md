@@ -244,6 +244,7 @@ sequenceDiagram
   - `from` (hàng đầu, mặc định 1) và `count` (số hàng, mặc định 200).
 - **Trả về:** `{"cells": [...], "rowCount": <số hàng có trong tệp>, "lastRow": <số hàng lớn nhất>}`. Mỗi ô có cùng định dạng với `sheet.read`.
 - **Ngữ nghĩa:** kết quả giống hệt `sheet.read` cho cùng vùng (có test so khớp trên mọi fixture). Sau khi sheet bị sửa trong phiên, lệnh đọc từ bản đã sửa (lập lại ảnh chụp mỗi lần gọi, chậm hơn); khi chưa sửa, chỉ mục được dùng lại giữa các lần gọi.
+- **Hàng rộng — LUÔN truyền `range` có giới hạn cột khi vẽ màn hình:** `sheet.readRows` không có `range` trả MỌI ô của các hàng (kể cả ô trống có định dạng). Tệp có hàng 16.384 ô trống (nhiều công cụ ghi như vậy khi tô cả hàng): 60 hàng = ~983.000 ô, ~68 MB JSON, ~28 s (đo Linux, tệp tổng hợp 12,5 MB nén). Với `range` ("A1:AZ60") các ô ngoài cột bị bỏ TRƯỚC khi dựng DOM nên 60 hàng chỉ ~70 ms. Lấy bề rộng cần vẽ từ cột nhìn thấy (cộng lề), không từ `dimension`.
 - **Mở nhanh:** kết hợp với `open` có `"lazy": true` (hoãn kiểm tra toàn gói tới lúc lưu, không dựng bảng chuỗi trong RAM). Mặc định của `open` không đổi.
 
 ```json
