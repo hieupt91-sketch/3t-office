@@ -1453,6 +1453,30 @@ final class FormulaDynamicArrayTests: XCTestCase {
                        "đệ quy vô hạn dừng ở giới hạn của engine (512), không tràn ngăn xếp")
     }
 
+    /// Đệ quy lambda sâu không được phụ thuộc ngăn xếp của luồng gọi: chạy trên luồng 512 KB
+    /// (cỡ luồng phụ iOS; luồng chính Windows cũng chỉ 1 MB). Trước khi sửa, ca này làm sập cả
+    /// tiến trình trên Windows (stack overflow) thay vì trả kết quả.
+    func testLambdaDeepRecursionOnSmallStackThread() throws {
+        let e = engine()
+        e.defineNameExpression("DOWN", expr: try FormulaParser.parse("LAMBDA(n, IF(n<=0, 0, n+DOWN(n-1)))"))
+        e.defineNameExpression("LOOP", expr: try FormulaParser.parse("LAMBDA(x, LOOP(x+1))"))
+        final class Out: @unchecked Sendable { var down: CellValue?; var deep: CellValue?; var loop: CellValue? }
+        let out = Out()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            out.down = self.calc(e, "=DOWN(100)")
+            out.deep = self.calc(e, "=DOWN(400)")
+            out.loop = self.calc(e, "=LOOP(1)")
+            done.signal()
+        }
+        thread.stackSize = 512 * 1024
+        thread.start()
+        XCTAssertEqual(done.wait(timeout: .now() + 120), .success)
+        XCTAssertEqual(out.down, .number(5050))
+        XCTAssertEqual(out.deep, .number(80200), "đệ quy sâu 400 vẫn tính đúng")
+        XCTAssertEqual(out.loop, .error("#VALUE!"), "đệ quy vô hạn trả lỗi, không sập")
+    }
+
     func testLambdaDefinedNameNotFunction() throws {
         let e = engine()
         e.defineNameExpression("K", expr: try FormulaParser.parse("5+1"))
