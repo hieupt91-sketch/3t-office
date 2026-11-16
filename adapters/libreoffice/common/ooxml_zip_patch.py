@@ -16417,6 +16417,15 @@ _P1_COL_REPEAT_WITH_WS_RE = re.compile(
 _P1_PARALLEL_FODS_CHARS = 20 * 1024 * 1024
 # Inside a big document, tables from this size on are split across the pool too (the smaller ones used to run serially in the parent).
 _P1_TABLE_PARALLEL_MIN_CHARS = int(os.environ.get("VNO_P1_TABLE_MIN_CHARS", "").strip() or 0) or 2 * 1024 * 1024
+# Gom cac cot lien tiep co metadata giong het nhau thanh mot o lap thay vi bung ra
+# tung o mot (xem _p1_apply_metadata_row). Dat VNO_XLSX_GROUP_METADATA_RUNS=0 de quay
+# ve hanh vi cu neu can doi chung.
+_P1_GROUP_METADATA_RUNS = os.environ.get("VNO_XLSX_GROUP_METADATA_RUNS") != "0"
+# Do dai toi da cua mot doan gom. Phai <= max_style_only_col_repeat cua
+# optimize_fods_streaming (mac dinh 64): o chi-co-dinh-dang voi repeat LON HON nguong
+# do kich hoat nhanh "giu them" trong bo toi uu, lam ket qua cuoi khac ban khong gom.
+# Gioi han 64 giu ket qua y het ban cu ma van giam so the XML hang tram lan.
+_P1_GROUP_METADATA_MAX_RUN = 64
 def _p1_default_workers() -> int:
     """Pool size: VNO_P1_WORKERS if set; otherwise 6 on machines with >= 8 logical CPUs (measured on 8: lan14
     chain 34.0 -> 32.0 s, 8 workers 31.1 s), else 4 as before."""
@@ -16769,8 +16778,27 @@ def _p1_apply_metadata_row(
             pieces.append(cell)
         else:
             at = column
-            for col in hits:
+            index = 0
+            while index < len(hits):
+                col = hits[index]
                 meta = columns[col]
+                # Gom cac cot LIEN TIEP co metadata GIONG HET nhau thanh MOT o lap.
+                # Khong gom thi mot hang o rong nhung co dinh dang trai het chieu
+                # ngang (xlsx that ghi chi so style cho ca 16383 cot) bi bung thanh
+                # 16383 the <table:table-cell> rieng le: chuoi FODS cua lan01.xlsx
+                # phinh 6,1 -> 222 trieu ky tu roi bi _optimize_fods_for_sheet cat
+                # bo ngay sau do. Gom lai cho ket qua tuong duong ve ngu nghia ODF
+                # (cell lap k lan == k cell giong het nhau) ma khong dung chuoi rac.
+                run_end = index + 1
+                if _P1_GROUP_METADATA_RUNS:
+                    limit = index + _P1_GROUP_METADATA_MAX_RUN
+                    while (
+                        run_end < len(hits)
+                        and run_end < limit
+                        and hits[run_end] == hits[run_end - 1] + 1
+                        and columns[hits[run_end]] == meta
+                    ):
+                        run_end += 1
                 if col > at:
                     pieces.append(
                         _p1_stamp_cell_metadata(cell, col - at, None, None, None)
@@ -16778,14 +16806,15 @@ def _p1_apply_metadata_row(
                 pieces.append(
                     _p1_stamp_cell_metadata(
                         cell,
-                        1,
+                        run_end - index,
                         meta.get("format"),
                         meta.get("string"),
                         meta.get("xf"),
                         meta.get("native_format"),
                     )
                 )
-                at = col + 1
+                at = hits[run_end - 1] + 1
+                index = run_end
             if at < column + repeat:
                 pieces.append(
                     _p1_stamp_cell_metadata(
