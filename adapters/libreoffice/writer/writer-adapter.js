@@ -6387,6 +6387,8 @@ export class WriterAdapter {
         font: lvl?.font || null,
         ind,
         text,
+        // Q85: khoá chữ của cả đoạn, chỉ tính cho đoạn có ngắt ở giữa (nơi LibreOffice có thể tách thành hai `<li>`).
+        fullText: /<w:br\b/.test(m[0]) ? this._normalizeOoxmlParagraphText(m[0], 4000) : "",
         value: nextValue(numId, ilvl, lvl)
       });
     }
@@ -6439,7 +6441,9 @@ export class WriterAdapter {
         const relLeft = Math.max(0, left - parentLeft);
         if (relLeft > 0) decls.push(`margin-left: ${twipsToCm(relLeft)}`);
         if (Number.isFinite(ind.right) && ind.right > 0) decls.push(`margin-right: ${twipsToCm(ind.right)}`);
-        if (Number.isFinite(ind.firstLine) && ind.firstLine > 0) decls.push(`text-indent: ${twipsToCm(ind.firstLine)}`);
+        // Q85: `<li>` là PHẦN SAU của cùng một đoạn (LibreOffice tách ở `w:br`) thì không thụt dòng đầu lần nữa —
+        // trong Word, thụt dòng đầu chỉ áp cho dòng đầu thật của đoạn, nằm ở `<li>` trước. Lề trái/phải vẫn giữ.
+        if (Number.isFinite(ind.firstLine) && ind.firstLine > 0 && !item?.continuation) decls.push(`text-indent: ${twipsToCm(ind.firstLine)}`);
       }
       if (!decls.length) return tag;
       // Giá trị style có thể chứa dấu nháy đơn (list-style-type: '- ' của W21b) nên bắt theo đúng loại nháy mở.
@@ -6479,7 +6483,7 @@ export class WriterAdapter {
   }
 
   /** Khoá chữ đầu (24 ký tự chữ/số, thường) để đối chiếu đoạn OOXML ↔ mục HTML (như W27a). */
-  _textKeyFromMarkup(markup) {
+  _textKeyFromMarkup(markup, limit = 24) {
     return String(markup || "")
       .replace(/<[^>]+>/g, "")
       .replace(/&#(\d+);/g, (all, code) => String.fromCodePoint(Number(code)))
@@ -6487,12 +6491,12 @@ export class WriterAdapter {
       .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, "")
-      .slice(0, 24);
+      .slice(0, limit);
   }
 
-  _normalizeOoxmlParagraphText(paragraphXml) {
+  _normalizeOoxmlParagraphText(paragraphXml, limit = 24) {
     const texts = [...String(paragraphXml || "").matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join("");
-    return this._textKeyFromMarkup(texts);
+    return this._textKeyFromMarkup(texts, limit);
   }
 
   /**
@@ -6506,11 +6510,21 @@ export class WriterAdapter {
       const candidate = docListItems[liIndexRef.value + look];
       if (!key || !candidate.text || candidate.text === key || candidate.text.startsWith(key) || key.startsWith(candidate.text)) {
         liIndexRef.value += look + 1;
+        liIndexRef.last = candidate;
         return candidate;
       }
     }
+    // Q85: LibreOffice tách MỘT đoạn Word có ngắt (w:br) ở giữa thành hai `<li>`; `<li>` thứ hai là phần sau của
+    // đoạn vừa khớp chứ không phải đoạn danh sách mới. Nếu coi nó là đoạn mới thì mọi mục phía sau lệch một vị trí,
+    // các mục cuối hết đoạn để khớp và hiện số mặc định của LibreOffice (d20: "2." … "6." trước các ô đánh dấu,
+    // Word không có số). Phần sau của cùng một đoạn không có ký hiệu riêng trong Word → list-style none.
+    const last = liIndexRef.last;
+    if (key && last && last.fullText && last.fullText.length > key.length && last.fullText.indexOf(key) > 0) {
+      return { ...last, numFmt: "none", lvlText: "", continuation: true };
+    }
     const item = docListItems[liIndexRef.value] || null;
     liIndexRef.value += 1;
+    liIndexRef.last = item;
     return item;
   }
 
