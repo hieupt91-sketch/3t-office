@@ -498,7 +498,6 @@ public final class Worksheet {
         element.setAttribute("gridLines", options.gridLines ? "1" : "0")
         element.setAttribute("gridLinesSet", "1")
         element.setAttribute("headings", options.headings ? "1" : "0")
-        element.setAttribute("headingsSet", "1")
         element.setAttribute("horizontalCentered", options.horizontalCentered ? "1" : "0")
         element.setAttribute("verticalCentered", options.verticalCentered ? "1" : "0")
         workbook.package.markModified(part)
