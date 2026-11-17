@@ -1,4 +1,23 @@
 # Agent Handoff
+TASK: GROK-S6 — overlay đọc 3,5 triệu ô XLSX chỉ-có-định-dạng (lan06)
+AGENT/ROLE: Grok / Sheet open path
+BRANCH: grok/s5-fods-trim
+WORKTREE: E:\VNOffice-grok-s5
+OBJECTIVE: Trong overlay_sheet_xlsx_fods_p1, bỏ duyệt ô XLSX chỉ-có-định-dạng ngoài cột nội dung cuối. Từng ô logic 28/28 phải khớp đường duyệt đủ. Cờ VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY mặc định bật; =0 khôi phục đường cũ. Đo mỗi đường một tiến trình riêng.
+FINDINGS: Profile riêng tiến trình trên FODS đã cắt (1,86 MB): nghẽn không phải FODS. `_xlsx_cells_with_metadata_p1` 17,763 s (3.526.847 ô xf); `_compute_xlsx_sheet_layouts` 9,647 s. cProfile: `_p1_cell_attributes` 3.526.847 lần. lan06 VAT Nhập 3.522.756 ô / 2.203 có nội dung, cột nội dung cuối = 10 (J3); lan01 Nguồn lệ phí cột cuối = 26. `_xlsx_metadata_row_maps` 1,14 s. Ô nội dung = có `<v>`/`<f>`/`<is>`; `<c r="…" s="…"/>` và `<c …></c>` là chỉ-có-định-dạng. Dimension > 64 mới cắt (lan14 AW=49 không quét thêm).
+IMPLEMENTATION SUMMARY: Cột cắt = max(cột nội dung cuối, 64) — 64 khớp keep_limit optimize_fods nên ô logic sau cắt trùng đường cũ. Thiếu r trên ô nội dung → đường đầy đủ. Iterator nhảy tới `</row>` (Excel ghi trái-sang-phải). Layout cắt thân hàng cùng cửa sổ. Cờ VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY mặc định bật. Không sửa writer hay OOXMLKit.
+FILES CHANGED: adapters/libreoffice/common/ooxml_zip_patch.py; tests/test_sheet_xlsx_overlay_skip_style_only.py; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: cProfile + VNO_PERF_DEBUG overlay lan06 (tiến trình riêng); time_s6.py 28 tệp (mỗi đường một tiến trình, hai thứ tự, lấy min); verify_s6.py so ô logic streaming 28 tệp; pytest tests/test_sheet_xlsx_overlay_skip_style_only.py; năm phép đột biến rồi hoàn tác; npm test; python -m pytest tests -q -k "sheet or fods or overlay or open"; node scripts/audit-0610/i18n_parity.mjs.
+BUILD RESULT: NOT RUN — không đổi build.
+TEST RESULTS: PASS — ô logic 28/28 GIONG HET, TONG SO O LECH=0 (lan06 19.518.307 ô logic sau bung). Đo mỗi đường một tiến trình riêng, hai thứ tự, min: lan06 đắp 30,71 s → 2,90 s (cắt 4,93 + đắp 2,90 + tối ưu 0,17; tổng 35,80 → 8,45). lan01 đắp 23,59 s → 2,84 s (tổng 24,20 → 3,20). Cả 28 tệp đắp 97,91 → 49,87 s; tổng 115,71 → 67,78 s. Không tệp nào chậm >5% và >0,05 s (gần nhất lan09 8,37 → 8,74, +4,4%). npm test 3921/3921 PASS, 0 FAIL, exit 0. pytest lọc: 462 passed, 3 skipped, 869 deselected, 0 failed, exit 0. i18n VI=3234 EN=3234 missingVI=0 missingEN=0, exit 0. Test tập trung 12 passed. Đột biến (đều đã hoàn tác): (1) xlsx_overlay_skip_style_only_enabled luôn False — 6 FAIL gồm test_flag_defaults_on_and_zero_restores_full_walk. (2) clip_col = last_content không max(64) — 3 FAIL gồm test_keep_window_matches_fods_optimize_default, test_wide_dimension_clips KeyError (1, 10). (3) ô nội dung thiếu r không fallback — test_missing_r_on_content_cell_falls_back_to_full_walk FAIL. (4) bỏ cắt thân hàng layout — test_layout_ignores_style_only_font_beyond_keep_window FAIL 39.0 != 20.0. (5) nhảy `</sheetData>` thay `</row>` — LỌT 11/11 (mọi fixture một hàng); thêm test_second_row_content_survives_first_row_style_tail thì FAIL KeyError (2, 1).
+KNOWN FAILURES: Không. i18n còn 21 khóa emptyOrIdentical (tên font/tên riêng), không phải khóa thiếu.
+RISKS: Tệp dimension rộng mà mọi cột đều có nội dung sẽ hunt `<v>`/`<f>`/`<is>` rồi vẫn duyệt đủ; corpus 28 tệp không có dạng đó. Layout bỏ font chỉ xuất hiện sau cột 64 trên sheet dimension rộng — cùng quy tắc Swift contentBounds; test layout bắt font TNR 23 ở cột 100.
+DEPENDENCIES/BLOCKERS: None. S5 chưa gộp; S6 nối tiếp trên cùng nhánh.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Review rồi merge grok/s5-fods-trim (S5+S6). Không push từ phiếu này.
+
+---
+# Agent Handoff
 TASK: GROK-S5 — cắt FODS trước khi đắp metadata (lan06)
 AGENT/ROLE: Grok / Sheet open path
 BRANCH: grok/s5-fods-trim

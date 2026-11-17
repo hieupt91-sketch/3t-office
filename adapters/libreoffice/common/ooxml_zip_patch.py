@@ -16533,6 +16533,10 @@ _P1_GROUP_METADATA_RUNS = os.environ.get("VNO_XLSX_GROUP_METADATA_RUNS") != "0"
 # do kich hoat nhanh "giu them" trong bo toi uu, lam ket qua cuoi khac ban khong gom.
 # Gioi han 64 giu ket qua y het ban cu ma van giam so the XML hang tram lan.
 _P1_GROUP_METADATA_MAX_RUN = 64
+# Cột giữ ô chỉ-có-định-dạng khi bỏ đuôi XLSX: khớp max_style_only_col_repeat mặc định
+# của optimize_fods_streaming. FODS còn style tới cột 64 nên overlay phải còn xf tương
+# ứng; ngoài cửa sổ đó optimize cắt, không còn là ô logic.
+_XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS = 64
 # Chieu cao hang Excel (_excel_row_height_from_cells) chi la phep max tren danh sach
 # `explicit`, nen hai o co cung (xf, descent cot) dong gop y het nhau. Vung o rong
 # chi-co-dinh-dang trai het 16383 cot (lan01 sheet "Nguon le phi": 2.738.367 o) vi the
@@ -16678,8 +16682,190 @@ def _p1_coordinate_key(coordinate: str) -> tuple[int, int] | None:
     return int(row_text), column
 
 
-def _iter_xlsx_cell_parts_p1(sheet_xml: str, *, body_as_span: bool = False):
-    """Yield XLSX cell attributes and either body text or body offsets."""
+def xlsx_overlay_skip_style_only_enabled() -> bool:
+    """Mặc định bật. VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY=0 duyệt đủ mọi ô XLSX."""
+    return os.environ.get("VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY", "1").strip() != "0"
+
+
+def _p1_cell_r_column(attrs_text: str) -> int | None:
+    """Cột từ r=\"A1\" trong chuỗi thuộc tính ô (sau `<c`). None nếu thiếu r."""
+    idx = attrs_text.find('r="')
+    quote = '"'
+    if idx < 0:
+        idx = attrs_text.find("r='")
+        quote = "'"
+        if idx < 0:
+            return None
+    if idx > 0 and _is_xml_name_char(attrs_text[idx - 1]):
+        idx = 0
+        length = len(attrs_text)
+        while True:
+            found = attrs_text.find("r=", idx)
+            if found < 0:
+                return None
+            if found > 0 and _is_xml_name_char(attrs_text[found - 1]):
+                idx = found + 1
+                continue
+            k = found + 2
+            while k < length and attrs_text[k] in " \t":
+                k += 1
+            if k >= length or attrs_text[k] not in "\"'":
+                idx = found + 1
+                continue
+            quote = attrs_text[k]
+            start = k + 1
+            end = attrs_text.find(quote, start)
+            if end < 0:
+                return None
+            key = _p1_coordinate_key(attrs_text[start:end])
+            return None if key is None else key[1]
+    start = idx + 3
+    end = attrs_text.find(quote, start)
+    if end < 0:
+        return None
+    key = _p1_coordinate_key(attrs_text[start:end])
+    return None if key is None else key[1]
+
+
+def _xlsx_dimension_last_column(sheet_xml: str) -> int | None:
+    """Cột phải của `<dimension ref>` trước sheetData. None nếu không có."""
+    data_at = sheet_xml.find("<sheetData")
+    head = sheet_xml if data_at < 0 else sheet_xml[:data_at]
+    match = re.search(r'<dimension\b[^>]*\bref="([^"]+)"', head, re.IGNORECASE)
+    if not match:
+        return None
+    key = _p1_coordinate_key(match.group(1).split(":")[-1])
+    return None if key is None else key[1]
+
+
+_CONTENT_CHILD_NEXT = frozenset(" \t\r\n/>")
+
+
+def _xlsx_cell_open_containing(sheet_xml: str, inner_pos: int) -> int:
+    """Vị trí `<c` của ô chứa inner_pos, hoặc -1."""
+    search = inner_pos
+    length = len(sheet_xml)
+    while search > 0:
+        start = sheet_xml.rfind("<c", 0, search)
+        if start < 0:
+            return -1
+        boundary = start + 2
+        if boundary < length and sheet_xml[boundary] in " \t\r\n>/":
+            opening_end = sheet_xml.find(">", boundary)
+            if 0 <= opening_end < inner_pos:
+                attrs_end = opening_end
+                while attrs_end > boundary and sheet_xml[attrs_end - 1] in " \t\r\n":
+                    attrs_end -= 1
+                if not (attrs_end > boundary and sheet_xml[attrs_end - 1] == "/"):
+                    close = sheet_xml.find("</c>", opening_end + 1)
+                    if close >= inner_pos:
+                        return start
+        search = start
+    return -1
+
+
+def _xlsx_last_content_column(sheet_xml: str) -> tuple[int, bool]:
+    """Cột nội dung cuối (ô có phần tử con `<v>`/`<f>`/`<is>`). fallback=True khi ô nội dung thiếu r.
+
+    `<c r="…" s="…"/>` và `<c …></c>` là chỉ-có-định-dạng, không tính. Một lượt find
+    từng kim, không dựng DOM, không đi qua từng ô tự đóng.
+    """
+    last_col = 0
+    fallback = False
+    length = len(sheet_xml)
+    for needle in ("<v", "<f", "<is"):
+        pos = 0
+        nlen = len(needle)
+        while True:
+            hit = sheet_xml.find(needle, pos)
+            if hit < 0:
+                break
+            pos = hit + nlen
+            if pos >= length or sheet_xml[pos] not in _CONTENT_CHILD_NEXT:
+                continue
+            start = _xlsx_cell_open_containing(sheet_xml, hit)
+            if start < 0:
+                continue
+            opening_end = sheet_xml.find(">", start + 2)
+            if opening_end < 0:
+                continue
+            col = _p1_cell_r_column(sheet_xml[start + 2 : opening_end])
+            if col is None:
+                fallback = True
+                continue
+            if col > last_col:
+                last_col = col
+    return last_col, fallback
+
+
+def _xlsx_style_only_clip_column(sheet_xml: str) -> int | None:
+    """Cột cắt đuôi chỉ-có-định-dạng, hoặc None = duyệt đủ.
+
+    Chỉ cắt khi dimension trải rộng hơn cửa sổ giữ (64) — lưới dày như lan14
+    (AW = 49) không bị quét thêm. Ô nội dung thiếu r -> đường đầy đủ, không đoán cột.
+    """
+    if not xlsx_overlay_skip_style_only_enabled():
+        return None
+    dim_col = _xlsx_dimension_last_column(sheet_xml)
+    if dim_col is None or dim_col <= _XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS:
+        return None
+    last_content, fallback = _xlsx_last_content_column(sheet_xml)
+    if fallback:
+        return None
+    return max(last_content, _XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS)
+
+
+def _xlsx_clip_row_body_style_only_tail(body: str, clip_col: int) -> str:
+    """Bỏ đuôi chỉ-có-định-dạng sau clip_col. Excel ghi ô trái-sang-phải nên cắt tại ô đầu tiên vượt cửa sổ."""
+    if not body:
+        return body
+    pos = 0
+    length = len(body)
+    while pos < length:
+        start = body.find("<c", pos)
+        if start < 0:
+            return body
+        boundary = start + 2
+        if boundary < length and body[boundary] not in " \t\r\n>/":
+            pos = boundary
+            continue
+        opening_end = body.find(">", boundary)
+        if opening_end < 0:
+            return body
+        attrs_end = opening_end
+        while attrs_end > boundary and body[attrs_end - 1] in " \t\r\n":
+            attrs_end -= 1
+        self_close = attrs_end > boundary and body[attrs_end - 1] == "/"
+        attrs = body[boundary : attrs_end - 1] if self_close else body[boundary:opening_end]
+        col = _p1_cell_r_column(attrs)
+        if col is not None and col > clip_col:
+            if self_close:
+                return body[:start]
+            close = body.find("</c>", opening_end + 1)
+            if close < 0:
+                return body[:start]
+            if "<" not in body[opening_end + 1 : close]:
+                return body[:start]
+            pos = close + 4
+            continue
+        if self_close:
+            pos = opening_end + 1
+            continue
+        close = body.find("</c>", opening_end + 1)
+        if close < 0:
+            return body
+        pos = close + 4
+    return body
+
+
+def _iter_xlsx_cell_parts_p1(
+    sheet_xml: str, *, body_as_span: bool = False, clip_col: int | None = None
+):
+    """Yield XLSX cell attributes and either body text or body offsets.
+
+    clip_col: bỏ ô chỉ-có-định-dạng sau cột này (nhảy tới `</row>`). Ô thiếu r
+    không nhảy — không đoán cột.
+    """
     cursor = 0
     length = len(sheet_xml)
     while cursor < length:
@@ -16696,26 +16882,45 @@ def _iter_xlsx_cell_parts_p1(sheet_xml: str, *, body_as_span: bool = False):
         attrs_end = opening_end
         while attrs_end > boundary and sheet_xml[attrs_end - 1] in " \t\r\n":
             attrs_end -= 1
-        if attrs_end > boundary and sheet_xml[attrs_end - 1] == "/":
+        self_close = attrs_end > boundary and sheet_xml[attrs_end - 1] == "/"
+        if self_close:
+            attrs = sheet_xml[boundary : attrs_end - 1]
+            if clip_col is not None:
+                col = _p1_cell_r_column(attrs)
+                if col is not None and col > clip_col:
+                    row_close = sheet_xml.find("</row>", opening_end)
+                    if row_close < 0:
+                        return
+                    cursor = row_close + 6
+                    continue
             if body_as_span:
-                yield sheet_xml[boundary : attrs_end - 1], opening_end + 1, opening_end + 1
+                yield attrs, opening_end + 1, opening_end + 1
             else:
-                yield sheet_xml[boundary : attrs_end - 1], ""
+                yield attrs, ""
             cursor = opening_end + 1
             continue
         close = sheet_xml.find("</c>", opening_end + 1)
         if close < 0:
             return
+        attrs = sheet_xml[boundary:opening_end]
+        if clip_col is not None:
+            col = _p1_cell_r_column(attrs)
+            if col is not None and col > clip_col and "<" not in sheet_xml[opening_end + 1 : close]:
+                row_close = sheet_xml.find("</row>", close)
+                if row_close < 0:
+                    return
+                cursor = row_close + 6
+                continue
         if body_as_span:
-            yield sheet_xml[boundary:opening_end], opening_end + 1, close
+            yield attrs, opening_end + 1, close
         else:
-            yield sheet_xml[boundary:opening_end], sheet_xml[opening_end + 1 : close]
+            yield attrs, sheet_xml[opening_end + 1 : close]
         cursor = close + 4
 
 
-def _iter_xlsx_cell_spans_p1(sheet_xml: str):
+def _iter_xlsx_cell_spans_p1(sheet_xml: str, clip_col: int | None = None):
     """Yield cell attribute text plus source offsets without copying cell bodies."""
-    yield from _iter_xlsx_cell_parts_p1(sheet_xml, body_as_span=True)
+    yield from _iter_xlsx_cell_parts_p1(sheet_xml, body_as_span=True, clip_col=clip_col)
 
 
 def _p1_split_xlsx_cell_chunks(sheet_xml: str, count: int) -> list[str]:
@@ -16745,16 +16950,19 @@ def _p1_split_xlsx_cell_chunks(sheet_xml: str, count: int) -> list[str]:
 
 
 def _p1_parse_metadata_chunk(args):
-    sheet_xml, format_by_xf, include_xf = args
+    sheet_xml, format_by_xf, include_xf, clip_col = args
     formats: dict[tuple[int, int], str] = {}
     shared_refs: dict[tuple[int, int], int] = {}
     direct_strings: dict[tuple[int, int], str] = {}
     xfs: dict[tuple[int, int], int] = {}
     lazy_body = os.environ.get("VNO_XLSX_LAZY_METADATA_CELL_BODY") != "0"
     cell_parts = (
-        _iter_xlsx_cell_spans_p1(sheet_xml)
+        _iter_xlsx_cell_spans_p1(sheet_xml, clip_col=clip_col)
         if lazy_body
-        else ((attrs, body, None) for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml))
+        else (
+            (attrs, body, None)
+            for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml, clip_col=clip_col)
+        )
     )
     for attrs_text, body_start, body_end in cell_parts:
         body = None if lazy_body else body_start
@@ -17076,11 +17284,12 @@ def _xlsx_cells_with_metadata_p1(
             continue
         sheet_formats, sheet_strings, sheet_xfs = {}, {}, {}
         sheet_xml = entry.decode("utf-8", errors="replace")
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         chunks = _p1_split_xlsx_cell_chunks(
             sheet_xml,
             _P1_MAX_WORKERS if parallel and len(sheet_xml) > _P1_PARALLEL_FODS_CHARS else 1,
         )
-        tasks = [(chunk, format_by_xf, include_xf) for chunk in chunks]
+        tasks = [(chunk, format_by_xf, include_xf, clip_col) for chunk in chunks]
         if len(tasks) > 1:
             parsed_chunks = _p1_process_pool().map(_p1_parse_metadata_chunk, tasks)
             for parsed_formats, shared_refs, direct_strings, parsed_xfs in parsed_chunks:
@@ -17132,11 +17341,15 @@ def _xlsx_cells_with_xf_indices_p1(
             continue
         cells = {}
         sheet_xml = entry.decode("utf-8", errors="replace")
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         lazy_body = os.environ.get("VNO_XLSX_LAZY_METADATA_CELL_BODY") != "0"
         cell_parts = (
-            _iter_xlsx_cell_spans_p1(sheet_xml)
+            _iter_xlsx_cell_spans_p1(sheet_xml, clip_col=clip_col)
             if lazy_body
-            else ((attrs, body, None) for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml))
+            else (
+                (attrs, body, None)
+                for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml, clip_col=clip_col)
+            )
         )
         for attrs_text, _body_start, _body_end in cell_parts:
             coordinate_text, style_index, _kind = _p1_cell_attributes(attrs_text)
@@ -18846,6 +19059,7 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
         if not entry:
             continue
         sheet_xml = _unprefix_spreadsheetml(entry.decode("utf-8", errors="replace"))
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         columns: dict[str, float] = {}
         column_excel_px: dict[str, float] = {}
         rows: dict[str, float] = {}
@@ -18950,6 +19164,8 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
 
         for match in re.finditer(r"<row\b([^>]*?)(?:/>|>(.*?)</row>)", sheet_xml, re.IGNORECASE | re.S):
             attrs, body = match.group(1), match.group(2) or ""
+            if clip_col is not None:
+                body = _xlsx_clip_row_body_style_only_tail(body, clip_col)
             row = re.search(r'\br="(\d+)"', attrs)
             height = re.search(r'\bht="([\d.]+)"', attrs)
             if not row:
