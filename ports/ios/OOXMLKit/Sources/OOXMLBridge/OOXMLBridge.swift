@@ -1273,20 +1273,67 @@ public final class OOXMLBridge {
         return (wb, reader)
     }
 
+    /// Khi KHÔNG hỏi `range` cụ thể: cắt theo CỘT NỘI DUNG CUỐI và trả định dạng vùng ngoài theo DẢI.
+    ///
+    /// Nhiều tệp tô định dạng cả hàng tới cột XFD. Đo trên tệp khách thật (`lan01` 6,9 MB chỉ 3.341 hàng): đọc đủ bề
+    /// rộng mất **202 giây** vì phải sinh 2.738.367 ô JSON cho 4.649 ô có nội dung — còn `lan14` 56.401 hàng chỉ mất
+    /// 1,37 giây. Cắt cột đưa 20 hàng của sheet đó từ 19,91 s xuống 0,05 s mà không mất định dạng, vì toàn bộ vùng
+    /// rỗng gộp lại chỉ còn vài trăm dải.
+    ///
+    /// `fullWidth: true` quay về đường đọc đủ bề rộng (dùng để chứng minh hai đường cho cùng dữ liệu ô).
+    /// `styleToColumn` là biên CỘT của phần định dạng vùng rỗng (mặc định `clippedAtColumn` + 64, đủ hơn một bề
+    /// rộng màn hình; `0` = không cần). Vùng rỗng của `lan06` là khối 10 cột lặp tới XFD nên không gộp được, phải
+    /// có biên này; ai cần xa hơn thì hỏi lại với `styleToColumn` lớn hơn và đọc `styleRunsThroughColumn`.
     private func sheetReadRows(_ args: Args) throws -> [String: Any] {
         let (wb, reader) = try rowReader(for: args)
         let cells: [Cell]
+        var clippedAtColumn: Int?
+        var styleRuns: [SheetRowReader.StyleRun] = []
+        var styleThroughColumn: Int?
         if let r = args.optString("range") {
             guard let range = CellRange(r) else { throw SpreadsheetError.invalidReference(r) }
             cells = try reader.cells(in: range)
         } else {
             let from = max(1, args.optInt("from") ?? 1)
             let count = max(1, args.optInt("count") ?? 200)
-            cells = try reader.cells(inRows: from...(from + count - 1))
+            let window = from...(from + count - 1)
+            // Cột nội dung cuối TRONG CỬA SỔ (không phải cả sheet): `contentBounds()` quét cả sheet, trên `lan14`
+            // 56.401 hàng tốn 0,069 s cho một thứ không dùng tới ở đây. Cắt theo con số của cửa sổ vẫn không mất
+            // dữ liệu — ô bị cắt luôn rỗng, định dạng của chúng đi theo `styleRuns`.
+            let lastColumn = args.optBool("fullWidth") == true ? nil : reader.contentLastColumn(inRows: window)
+            let through = min(16384, max(0, args.optInt("styleToColumn") ?? ((lastColumn ?? 0) + 64)))
+            // `styleOnlyRuns` trả nil khi không gộp được an toàn (ô thiếu `r`, hàng cấu trúc lạ) -> đọc đủ bề rộng.
+            if let lastColumn,
+               let runs = reader.styleOnlyRuns(inRows: window, beyondColumn: lastColumn, throughColumn: through) {
+                cells = lastColumn >= 1 ? try reader.cells(inRows: window, inColumns: 1...lastColumn) : []
+                clippedAtColumn = lastColumn
+                styleRuns = runs
+                styleThroughColumn = through
+            } else {
+                cells = try reader.cells(inRows: window)
+            }
         }
         let styles = wb.styles
         let infoCache = StyleInfoCache(styles)
-        return ["cells": cells.map { cellJSON($0, styles: infoCache) }, "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
+        var out: [String: Any] = ["cells": cells.map { cellJSON($0, styles: infoCache) },
+                                  "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
+        // Tới `clippedAtColumn` thì trả theo từng ô; từ đó tới `styleRunsThroughColumn` trả theo dải định dạng;
+        // xa hơn nữa KHÔNG có thông tin trong lần gọi này — hỏi lại với `styleToColumn` lớn hơn.
+        // `clippedAtColumn` tính theo ĐÚNG CỬA SỔ HÀNG của lần gọi này (cửa sổ khác có thể cho số khác); cần con số
+        // bền cho cả sheet thì dùng `sheet.layout` với `contentBounds: true`.
+        if let clippedAtColumn { out["clippedAtColumn"] = clippedAtColumn }
+        if let styleThroughColumn { out["styleRunsThroughColumn"] = styleThroughColumn }
+        if !styleRuns.isEmpty {
+            out["styleRuns"] = styleRuns.map { r -> [String: Any] in
+                var o: [String: Any] = ["r": r.row, "c1": r.firstColumn, "c2": r.lastColumn, "style": r.style]
+                if let info = infoCache.info(r.style) {
+                    o["numberFormat"] = info.code
+                    if info.isDate { o["isDate"] = true }
+                }
+                return o
+            }
+        }
+        return out
     }
 
     private func sheetRead(_ args: Args) throws -> [String: Any] {
