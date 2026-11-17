@@ -242,9 +242,15 @@ sequenceDiagram
   - `handle` (bắt buộc); `sheet` hoặc `sheetIndex` (tùy chọn).
   - `range` (ví dụ `"A1:H50"`): chỉ trả ô trong vùng; hoặc
   - `from` (hàng đầu, mặc định 1) và `count` (số hàng, mặc định 200).
-- **Trả về:** `{"cells": [...], "rowCount": <số hàng có trong tệp>, "lastRow": <số hàng lớn nhất>}`. Mỗi ô có cùng định dạng với `sheet.read`.
+  - `styleToColumn` (chỉ khi KHÔNG có `range`): biên cột của phần định dạng vùng rỗng; mặc định `clippedAtColumn` + 64, `0` = không cần.
+  - `fullWidth: true` (chỉ khi KHÔNG có `range`): trả MỌI ô của các hàng như trước khi có phép cắt cột. Chỉ để đối chiếu — chậm hàng chục tới hàng trăm lần trên tệp hàng rộng.
+- **Trả về:** `{"cells": [...], "rowCount": <số hàng có trong tệp>, "lastRow": <số hàng lớn nhất>}`. Mỗi ô có cùng định dạng với `sheet.read`. Khi KHÔNG có `range` và không đặt `fullWidth`, có thêm:
+  - `clippedAtColumn`: tới cột này thì trả theo TỪNG Ô. Đây là cột cuối có nội dung trong ĐÚNG cửa sổ hàng của lần gọi này (cửa sổ khác có thể cho số khác); cần con số bền cho cả sheet thì dùng `sheet.layout` với `contentBounds: true`.
+  - `styleRunsThroughColumn`: từ `clippedAtColumn` + 1 tới cột này, định dạng ô rỗng được trả theo DẢI. Xa hơn nữa KHÔNG có thông tin trong lần gọi này — hỏi lại với `styleToColumn` lớn hơn.
+  - `styleRuns`: mảng `{"r": hàng, "c1": cột đầu, "c2": cột cuối, "style": chỉ số định dạng, "numberFormat": mã, "isDate": true?}` — các ô RỖNG liền nhau cùng một định dạng, gộp thành một dải. Vắng mặt khi không có dải nào.
 - **Ngữ nghĩa:** kết quả giống hệt `sheet.read` cho cùng vùng (có test so khớp trên mọi fixture). Sau khi sheet bị sửa trong phiên, lệnh đọc từ bản đã sửa (lập lại ảnh chụp mỗi lần gọi, chậm hơn); khi chưa sửa, chỉ mục được dùng lại giữa các lần gọi.
-- **Hàng rộng — LUÔN truyền `range` có giới hạn cột khi vẽ màn hình:** `sheet.readRows` không có `range` trả MỌI ô của các hàng (kể cả ô trống có định dạng). Tệp có hàng 16.384 ô trống (nhiều công cụ ghi như vậy khi tô cả hàng): 60 hàng = ~983.000 ô, ~68 MB JSON, ~28 s (đo Linux, tệp tổng hợp 12,5 MB nén). Với `range` ("A1:AZ60") các ô ngoài cột bị bỏ TRƯỚC khi dựng DOM nên 60 hàng chỉ ~70 ms. Lấy bề rộng cần vẽ từ cột nhìn thấy (cộng lề), không từ `dimension`.
+- **Hàng rộng (ô trống có định dạng trải tới cột XFD) — ĐÃ CẮT SẴN, không cần tự truyền `range`:** ô bị cắt luôn là ô RỖNG và định dạng của chúng đi theo `styleRuns`, nên không mất dữ liệu — test `testStyleOnlyRunsCoverDroppedCellsExactlyOnEveryFixture` chứng minh dải bung ra trùng khít từng ô, từng chỉ số định dạng. Đo trên tệp khách thật (28 tệp LAN, mỗi sheet `readRows(1..200)` + `layout`): **521,03 s → 19,05 s**, không tệp nào chậm đi; `lan06` 318,33 → 3,91 s, `lan01` 181,87 → 2,60 s. Truyền `range` có giới hạn cột vẫn là đường nhanh nhất khi đã biết bề rộng cần vẽ.
+- **Giới hạn:** sheet có ô `<c>` thiếu thuộc tính `r` thì không gộp dải an toàn được — engine tự đọc ĐỦ BỀ RỘNG và không trả `clippedAtColumn`/`styleRuns`.
 - **Mở nhanh:** kết hợp với `open` có `"lazy": true` (hoãn kiểm tra toàn gói tới lúc lưu, không dựng bảng chuỗi trong RAM). Mặc định của `open` không đổi.
 
 ```json

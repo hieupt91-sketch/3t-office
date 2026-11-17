@@ -139,6 +139,12 @@ public final class SheetRowReader {
         try cells(inRows: rows, columns: nil)
     }
 
+    /// Mọi ô trong `rows` nhưng CHỈ thuộc `columns` — ô ngoài vùng không được dựng DOM (xem `trimmedRowBytes`).
+    /// Kết quả giống hệt việc lọc kết quả `cells(inRows:)` theo cột, chỉ nhanh hơn.
+    public func cells(inRows rows: ClosedRange<Int>, inColumns columns: ClosedRange<Int>) throws -> [Cell] {
+        try cells(inRows: rows, columns: columns)
+    }
+
     /// Mọi ô thuộc vùng `range`.
     public func cells(in range: CellRange) throws -> [Cell] {
         let lo = min(range.start.row, range.end.row), hi = max(range.start.row, range.end.row)
@@ -339,6 +345,146 @@ public final class SheetRowReader {
         }
         boundsCache = (lastRow, lastColumn)
         return (lastRow, lastColumn)
+    }
+
+    /// Một dải cột LIỀN NHAU trong cùng một hàng gồm các ô RỖNG mang CÙNG một chỉ số định dạng.
+    public struct StyleRun: Equatable, Sendable {
+        public var row: Int
+        public var firstColumn: Int
+        public var lastColumn: Int
+        public var style: Int
+        public init(row: Int, firstColumn: Int, lastColumn: Int, style: Int) {
+            self.row = row
+            self.firstColumn = firstColumn
+            self.lastColumn = lastColumn
+            self.style = style
+        }
+    }
+
+    /// Các ô CHỈ CÓ ĐỊNH DẠNG (rỗng) ở cột trong `(beyondColumn, throughColumn]`, gộp các cột liền nhau cùng xf
+    /// thành dải thay vì trả từng ô.
+    ///
+    /// Vì sao cần: nhiều tệp tô định dạng cả hàng tới cột XFD. Đo trên tệp khách thật:
+    /// - `lan01` / `Nguồn lệ phí`: 2.738.367 ô mà chỉ 4.649 ô có nội dung; 2.732.028 ô rỗng ngoài cột nội dung cuối
+    ///   **gộp lại chỉ còn 260 dải** (mỗi hàng đúng một xf).
+    /// - `lan06` / `VAT Nhập`: 3.522.756 ô, 2.203 ô có nội dung; vùng rỗng là khối **10 cột lặp**
+    ///   `[51,52,53,53,54,59,38,38,38,55]` nhân 1.638 lần, nên gộp chỉ được 1,4 lần → 2,46 triệu dải.
+    ///
+    /// Nên chỉ gộp dải là KHÔNG đủ: phần định dạng của vùng rỗng cũng phải có cửa sổ CỘT, đúng như phần ô đã có cửa
+    /// sổ HÀNG. `throughColumn` là biên đó; người gọi nào cần xa hơn thì hỏi lại với biên lớn hơn.
+    ///
+    /// Định dạng này KHÔNG suy ra được từ `<col>` (đo `lan01`: ô mang `s="12"`, cột tương ứng không có `style`;
+    /// `lan06`: ô mang 52/53/54 trong khi cột tương ứng là 49/10/20) nên không được bỏ im lặng.
+    ///
+    /// Trả `nil` khi gặp hàng cấu trúc lạ hoặc ô thiếu thuộc tính `r` (không suy ra được cột để gộp): người gọi phải
+    /// đọc ĐỦ BỀ RỘNG, không được cắt cột, để không mất dữ liệu.
+    public func styleOnlyRuns(inRows rows: ClosedRange<Int>, beyondColumn: Int, throughColumn: Int) -> [StyleRun]? {
+        guard throughColumn > beyondColumn else { return [] }
+        var out: [StyleRun] = []
+        var openRow = 0
+        var open: (first: Int, last: Int, style: Int)?
+        func closeRun() {
+            if let o = open {
+                out.append(StyleRun(row: openRow, firstColumn: o.first, lastColumn: o.last, style: o.style))
+                open = nil
+            }
+        }
+        let ok = walkCells(inRows: rows) { row, column, style, hasContent in
+            if row != openRow { closeRun(); openRow = row }
+            if hasContent || column <= beyondColumn || column > throughColumn { closeRun(); return }
+            if let o = open, o.style == style, o.last + 1 == column {
+                open = (o.first, column, o.style)
+            } else {
+                closeRun()
+                open = (column, column, style)
+            }
+        }
+        closeRun()
+        return ok ? out : nil
+    }
+
+    /// Cột CUỐI có nội dung trong các hàng `rows` (bỏ qua ô chỉ có định dạng); 0 nếu cửa sổ không có ô nội dung nào.
+    ///
+    /// Khác `contentBounds()`: hàm này chỉ quét CỬA SỔ HÀNG được hỏi, nên chi phí tỉ lệ với cửa sổ chứ không với cả
+    /// sheet. `contentBounds()` quét cả sheet, đo trên `lan14` (56.401 hàng) tốn 0,069 s — trả đúng một con số bền
+    /// cho cả sheet nên vẫn hữu ích cho `sheet.layout`, nhưng đọc một cửa sổ 200 hàng thì không nên trả giá đó.
+    ///
+    /// Cắt theo con số của cửa sổ vẫn KHÔNG mất dữ liệu: ô bị cắt luôn là ô rỗng, và định dạng của chúng đi theo
+    /// `styleOnlyRuns`. Trả nil nếu không quét được bằng byte (hàng cấu trúc lạ, ô thiếu `r`).
+    public func contentLastColumn(inRows rows: ClosedRange<Int>) -> Int? {
+        var last = 0
+        let ok = walkCells(inRows: rows) { _, column, _, hasContent in
+            if hasContent { last = max(last, column) }
+        }
+        return ok ? last : nil
+    }
+
+    /// Đi qua TỪNG Ô của các hàng trong `rows` bằng byte thô (không dựng DOM), theo đúng thứ tự trong tệp, gọi
+    /// `visit(hàng, cột, chỉ số định dạng, có nội dung)`. "Có nội dung" = thẻ ô có phần tử con (`<v>`, `<f>`, `<is>`);
+    /// `<c …/>` và `<c …></c>` là ô chỉ có định dạng.
+    ///
+    /// Trả `false` khi gặp hàng cấu trúc lạ hoặc ô thiếu thuộc tính `r` (không suy ra được cột): người gọi phải đọc
+    /// ĐỦ BỀ RỘNG bằng đường DOM, không được dựa vào kết quả quét.
+    func walkCells(inRows rows: ClosedRange<Int>,
+                   _ visit: (_ row: Int, _ column: Int, _ style: Int, _ hasContent: Bool) -> Void) -> Bool {
+        let cOpen: [UInt8] = [0x3C] + prefix + [0x63]
+        let cClose: [UInt8] = [0x3C, 0x2F] + prefix + [0x63, 0x3E]
+        let runs = indexRuns(for: rows)
+        var unusable = false
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let b = raw.bindMemory(to: UInt8.self)
+            for run in runs {
+                for i in run {
+                    let rs = rowStarts[i]
+                    let re = i + 1 < rowStarts.count ? rowStarts[i + 1] : sheetDataEnd
+                    guard let te = SheetRowReader.tagEnd(in: b, from: rs, to: re) else { unusable = true; return }
+                    if b[te - 1] == 0x2F { continue } // <row …/>: không có ô nào
+                    let number = rowNumbers[i]
+                    var pos = te + 1
+                    while let c = SheetRowReader.find(cOpen, in: b, from: pos, to: re, boundaryAfter: true) {
+                        guard let ct = SheetRowReader.tagEnd(in: b, from: c, to: re) else { unusable = true; return }
+                        var cellEnd = ct + 1
+                        var hasContent = false
+                        if b[ct - 1] != 0x2F {
+                            guard let close = SheetRowReader.find(cClose, in: b, from: ct, to: re, boundaryAfter: false) else {
+                                unusable = true
+                                return
+                            }
+                            cellEnd = close + cClose.count
+                            hasContent = SheetRowReader.indexOf(0x3C, in: b, from: ct + 1, to: close) != nil
+                        }
+                        pos = cellEnd
+                        guard let col = SheetRowReader.cellColumn(in: b, from: c + cOpen.count, to: ct) else {
+                            unusable = true
+                            return
+                        }
+                        visit(number, col, SheetRowReader.cellStyle(in: b, from: c + cOpen.count, to: ct) ?? 0, hasContent)
+                    }
+                }
+            }
+        }
+        return !unusable
+    }
+
+    /// Giá trị `s="…"` (chỉ số định dạng ô) trong thẻ mở của ô; nil nếu thẻ không có `s`.
+    private static func cellStyle(in b: UnsafeBufferPointer<UInt8>, from: Int, to: Int) -> Int? {
+        var i = from
+        while i + 3 < to {
+            if b[i + 1] == 0x73, b[i + 2] == 0x3D, b[i] == 0x20 || b[i] == 0x09 || b[i] == 0x0A || b[i] == 0x0D,
+               b[i + 3] == 0x22 || b[i + 3] == 0x27 {
+                var j = i + 4
+                var value = 0
+                var digits = 0
+                while j < to, b[j] >= 0x30, b[j] <= 0x39 {
+                    value = value * 10 + Int(b[j] - 0x30)
+                    digits += 1
+                    j += 1
+                }
+                return digits > 0 ? value : nil
+            }
+            i += 1
+        }
+        return nil
     }
 
     private func decode(_ run: Range<Int>, columns: ClosedRange<Int>?, into out: inout [Cell]) throws {
