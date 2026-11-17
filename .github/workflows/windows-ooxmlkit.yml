@@ -33,8 +33,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: compnerd/gha-setup-swift@main
         with:
-          branch: swift-${{ env.SWIFT_RELEASE }}-release
-          tag: ${{ env.SWIFT_RELEASE }}-RELEASE
+          swift-version: swift-${{ env.SWIFT_RELEASE }}-release
+          swift-build: ${{ env.SWIFT_RELEASE }}-RELEASE
       - name: Phiên bản Swift (Windows)
         run: swift --version
       - name: swift build -c release --product ooxml-engine

@@ -56,8 +56,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: compnerd/gha-setup-swift@main
         with:
-          branch: swift-${{ env.SWIFT_RELEASE }}-release
-          tag: ${{ env.SWIFT_RELEASE }}-RELEASE
+          swift-version: swift-${{ env.SWIFT_RELEASE }}-release
+          swift-build: ${{ env.SWIFT_RELEASE }}-RELEASE
       - name: Dựng liên kết tĩnh
         working-directory: ports/ios/OOXMLKit
         shell: pwsh
@@ -87,7 +87,8 @@ jobs:
           $copied = @()
           foreach ($m in $mods) {
             $inWindows = $m -match '\\Windows\\(System32|SysWOW64|WinSxS)\\'
-            $isCrt = $m -match '(vcruntime|msvcp|concrt|vcomp)\d*'
+            # Chỉ CRT của Visual C++ cho phép gói kèm ứng dụng (app-local); KHÔNG chép DLL của hệ điều hành như msvcp_win.dll.
+            $isCrt = (Split-Path $m -Leaf) -match '^(vcruntime|msvcp|concrt|vcomp)140'
             if ($m -eq "$env:BIN" -or $m -eq $self) { continue }
             if (-not $inWindows -or $isCrt) { Copy-Item $m dist\ -Force; $copied += (Split-Path $m -Leaf) }
           }
@@ -107,7 +108,9 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Get-ChildItem dist -File | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } | Out-File dist\SHA256SUMS.txt -Encoding ascii
+          # Gom vào biến TRƯỚC khi ghi: ghi tệp vào đúng thư mục đang liệt kê làm khóa tệp.
+          $lines = @(Get-ChildItem dist -File | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" })
+          $lines | Out-File dist\SHA256SUMS.txt -Encoding ascii
           Get-Content dist\SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         if: always()
