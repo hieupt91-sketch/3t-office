@@ -180,6 +180,10 @@ final class P1WorksheetFeatureTests: XCTestCase {
         XCTAssertTrue(xml.contains("zoomScale=\"85\""), xml)
         XCTAssertTrue(xml.contains("<printOptions gridLines=\"1\""), xml)
         XCTAssertTrue(xml.contains("headings=\"1\""), xml)
+        // #58 (Windows gate): `headingsSet` không phải thuộc tính của
+        // CT_PrintOptions — openpyxl từ chối cả tệp; chỉ `gridLines` mới
+        // có thuộc tính `*Set` đi kèm (`gridLinesSet`).
+        XCTAssertFalse(xml.contains("headingsSet"), xml)
         XCTAssertTrue(xml.contains("horizontalCentered=\"1\""), xml)
         try RoundTrip.verify(original: original, saved: saved,
                              allowedChanges: ["xl/worksheets/sheet1.xml"],

@@ -14,4 +14,7 @@ EXTRA=()
 echo "== swift test ($CONFIG) — tệp kết quả: $ART"
 OOXMLKIT_ARTIFACTS="$ART" swift test -c "$CONFIG" "${EXTRA[@]}" 2>&1 | tee "$ART/../swift-test.log" | grep -E "error:|Executed [0-9]+ tests" | tail -20
 echo "== Kiểm chéo độc lập"
-python3 -I scripts/verify_artifacts.py "$ART" --json "$ART/../verify.json"
+# -X utf8: `python3 -I` bao hàm `-E` nên PYTHONIOENCODING bị bỏ qua và
+# script chết UnicodeEncodeError trên console Windows khi in tiếng Việt
+# (#58, comment 7 của Windows); cờ này ép UTF-8 cho stdio trên mọi nền.
+python3 -I -X utf8 scripts/verify_artifacts.py "$ART" --json "$ART/../verify.json"
