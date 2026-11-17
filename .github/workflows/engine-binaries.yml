@@ -1,0 +1,94 @@
+# Dựng sẵn `ooxml-engine` cho app desktop và kiểm bản dựng chạy được trên CHÍNH nền tảng đó (không phải cổng bắt buộc).
+#  - macOS: nhị phân universal (arm64 + x86_64) — một tệp chạy trên cả Mac Apple silicon và Intel.
+#  - Windows: liên kết tĩnh thư viện chuẩn Swift (`--static-swift-stdlib`) để `ooxml-engine.exe` KHÔNG cần gói kèm DLL runtime của Swift;
+#    smoke chạy lần thứ hai với PATH đã bỏ thư mục Swift để chứng minh điều đó. Windows là `continue-on-error` (thử nghiệm).
+# Cả hai chạy `scripts/ooxml_engine_smoke.py` (thao tác thật qua stdio trên fixture, gồm tệp `<sst/>` tự đóng và tiền tố `x:`+BOM)
+# rồi tải nhị phân + SHA-256 lên artifact. App tìm engine ở `bin/` hoặc biến `OOXML_ENGINE_PATH` (xem docs/ooxml/ENGINE-PACKAGING.md).
+name: Engine binaries (macOS, Windows)
+
+on:
+  pull_request:
+    paths: ["ports/ios/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+  push:
+    branches: [vn-main]
+    paths: ["ports/ios/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: engine-binaries-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine-macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Phiên bản Swift
+        run: swift --version
+      - name: Dựng universal (arm64 + x86_64)
+        working-directory: ports/ios/OOXMLKit
+        run: |
+          set -eo pipefail
+          swift build -c release --product ooxml-engine --arch arm64 --arch x86_64
+          BIN="$(find .build -path '*Release*' -name ooxml-engine -type f | head -1)"
+          echo "BIN=$BIN" >> "$GITHUB_ENV"
+          file "$BIN"; lipo -info "$BIN"
+      - name: Kiểm chạy thật (smoke)
+        run: python3 scripts/ooxml_engine_smoke.py --engine "ports/ios/OOXMLKit/$BIN"
+      - name: Đóng gói artifact
+        run: |
+          mkdir -p dist && cp "ports/ios/OOXMLKit/$BIN" dist/ooxml-engine
+          (cd dist && shasum -a 256 ooxml-engine > ooxml-engine.sha256 && cat ooxml-engine.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ooxml-engine-macos-universal
+          path: dist/
+          if-no-files-found: error
+
+  engine-windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    continue-on-error: true
+    env:
+      SWIFT_RELEASE: "6.1.3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-${{ env.SWIFT_RELEASE }}-release
+          tag: ${{ env.SWIFT_RELEASE }}-RELEASE
+      - name: Dựng liên kết tĩnh
+        working-directory: ports/ios/OOXMLKit
+        shell: pwsh
+        run: |
+          swift --version
+          swift build -c release --product ooxml-engine --static-swift-stdlib
+          $bin = (Get-ChildItem -Recurse -Path .build -Filter ooxml-engine.exe | Where-Object { $_.FullName -match 'release' } | Select-Object -First 1).FullName
+          "BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Engine: $bin ($([math]::Round((Get-Item $bin).Length/1MB,1)) MB)"
+      - name: Kiểm chạy thật (PATH đầy đủ)
+        shell: pwsh
+        run: python scripts/ooxml_engine_smoke.py --engine "$env:BIN"
+      - name: Kiểm chạy khi PATH đã BỎ thư mục Swift (chứng minh không cần DLL Swift)
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          $clean = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PATH = $clean
+          & $py scripts/ooxml_engine_smoke.py --engine "$env:BIN"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Engine KHÔNG chạy khi thiếu thư mục Swift trong PATH: cần gói kèm DLL runtime"; exit 1 }
+      - name: Đóng gói artifact
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "$env:BIN" dist\ooxml-engine.exe
+          (Get-FileHash dist\ooxml-engine.exe -Algorithm SHA256).Hash + "  ooxml-engine.exe" | Out-File dist\ooxml-engine.sha256 -Encoding ascii
+          Get-Content dist\ooxml-engine.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ooxml-engine-windows-x64
+          path: dist/
+          if-no-files-found: ignore
