@@ -335,5 +335,56 @@ class SkipStyleOnlyOverlayTests(unittest.TestCase):
         )
 
 
+class HangLonThuTuCot(unittest.TestCase):
+    """Hàng ghi LỘN THỨ TỰ cột: ô cột lớn đứng trước ô nội dung cột nhỏ.
+
+    Bản cắt nhảy thẳng tới `</row>` khi gặp ô vượt cột cắt. Nếu hàng lộn thứ tự
+    thì phần còn lại của hàng bị bỏ và ô nội dung phía sau MẤT. Excel luôn ghi
+    tăng dần nên tệp Excel không chạm phải, nhưng POI / PHPExcel / xuất từ
+    Google Sheets thì không bảo đảm. Lỗi này đã xảy ra thật và bộ test đầu
+    không bắt được, nên giữ bài canh ở đây.
+    """
+
+    SHEET = (
+        '<worksheet><dimension ref="A1:BZ1"/><sheetData>'
+        '<row r="1"><c r="A1"><v>1</v></c><c r="BZ1" s="7"/><c r="C1"><v>99</v></c></row>'
+        "</sheetData></worksheet>"
+    )
+
+    def _o_noi_dung(self, clip_col):
+        return [
+            attrs
+            for attrs, body in patcher._iter_xlsx_cell_parts_p1(self.SHEET, clip_col=clip_col)
+            if "<v>" in body
+        ]
+
+    def test_o_noi_dung_sau_o_vuot_cot_khong_bi_mat(self):
+        clip = patcher._xlsx_style_only_clip_column(self.SHEET)
+        self.assertIsNotNone(clip, "dimension BZ rộng hơn 64 nên phải có cột cắt")
+        self.assertEqual(
+            self._o_noi_dung(clip),
+            self._o_noi_dung(None),
+            "ô nội dung đứng sau ô chỉ-có-định-dạng vượt cột cắt bị mất",
+        )
+
+    def test_hang_lon_thu_tu_khong_bi_cat_than_hang(self):
+        body = '<c r="A1"><v>1</v></c><c r="BZ1" s="7"/><c r="C1"><v>99</v></c>'
+        self.assertEqual(
+            patcher._xlsx_clip_row_body_style_only_tail(body, 64),
+            body,
+            "hàng lộn thứ tự phải trả nguyên, cắt ở đây là mất ô C1",
+        )
+
+    def test_hang_tang_dan_van_duoc_cat(self):
+        """Canh ngược: bài trên không được làm mất phần lãi tốc độ."""
+        tail = "".join('<c r="%s1" s="7"/>' % _col_name(c) for c in range(70, 80))
+        body = '<c r="A1"><v>1</v></c>' + tail
+        self.assertEqual(
+            patcher._xlsx_clip_row_body_style_only_tail(body, 64),
+            '<c r="A1"><v>1</v></c>',
+            "hàng tăng dần vẫn phải cắt hết đuôi chỉ-có-định-dạng",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

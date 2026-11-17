@@ -16798,6 +16798,39 @@ def _xlsx_last_content_column(sheet_xml: str) -> tuple[int, bool]:
     return last_col, fallback
 
 
+#: Ô chỉ-có-định-dạng `<c r="BZ1" s="7"/>` chỉ chứa chữ HOA, số, dấu nháy và `r`/`s`
+#: — không có chữ thường `v`/`f`/`i` nào. Nên một lượt quét ba chữ đó mà không thấy
+#: gì là bằng chứng ĐỦ rằng đoạn không có `<v>`/`<f>`/`<is>`. Thấy thì mới xét kỹ
+#: (thuộc tính `vm=` của ô cũng khớp, nhưng hiếm, và đoán sai phía an toàn = không cắt).
+_CONTENT_CHAR_HINT = re.compile("[vfi]")
+
+
+def _xlsx_span_has_content_cell(text: str, start: int, end: int) -> bool:
+    """True nếu đoạn [start, end) còn ô CÓ NỘI DUNG (`<v>`/`<f>`/`<is>`).
+
+    Vì sao cần: bản cắt nhảy thẳng tới `</row>` khi gặp ô vượt cột cắt, nên nếu
+    một hàng ghi LỘN THỨ TỰ cột (ô cột lớn đứng trước ô nội dung cột nhỏ) thì
+    phần còn lại của hàng bị bỏ -> MẤT Ô. Excel luôn ghi tăng dần nên tệp Excel
+    không chạm phải, nhưng POI/PHPExcel/xuất từ Google Sheets thì không bảo đảm.
+
+    Rẻ hơn hẳn việc lặp từng ô ở tầng Python qua hàng triệu ô chỉ-có-định-dạng,
+    nên vẫn giữ được phần lãi tốc độ. Một lượt quét `[vfi]` loại xong trường hợp
+    thường (đuôi toàn ô chỉ-có-định-dạng); ba lượt chính xác chỉ chạy khi lượt
+    đầu thấy nghi. Quét 3 lượt trên MỌI hàng tốn 3,1 s riêng lan06 — đã đo.
+    """
+    if _CONTENT_CHAR_HINT.search(text, start, end) is None:
+        return False
+    for needle in ("<v", "<f", "<is"):
+        nlen = len(needle)
+        pos = text.find(needle, start, end)
+        while pos >= 0:
+            after = pos + nlen
+            if after < end and text[after] in _CONTENT_CHILD_NEXT:
+                return True
+            pos = text.find(needle, after, end)
+    return False
+
+
 def _xlsx_style_only_clip_column(sheet_xml: str) -> int | None:
     """Cột cắt đuôi chỉ-có-định-dạng, hoặc None = duyệt đủ.
 
@@ -16816,7 +16849,11 @@ def _xlsx_style_only_clip_column(sheet_xml: str) -> int | None:
 
 
 def _xlsx_clip_row_body_style_only_tail(body: str, clip_col: int) -> str:
-    """Bỏ đuôi chỉ-có-định-dạng sau clip_col. Excel ghi ô trái-sang-phải nên cắt tại ô đầu tiên vượt cửa sổ."""
+    """Bỏ đuôi chỉ-có-định-dạng sau clip_col. Excel ghi ô trái-sang-phải nên cắt tại ô đầu tiên vượt cửa sổ.
+
+    Hàng ghi lộn thứ tự cột thì KHÔNG cắt (trả nguyên), xem
+    `_xlsx_span_has_content_cell`: cắt ở đó sẽ mất ô có nội dung.
+    """
     if not body:
         return body
     pos = 0
@@ -16839,6 +16876,9 @@ def _xlsx_clip_row_body_style_only_tail(body: str, clip_col: int) -> str:
         attrs = body[boundary : attrs_end - 1] if self_close else body[boundary:opening_end]
         col = _p1_cell_r_column(attrs)
         if col is not None and col > clip_col:
+            # Hàng lộn thứ tự: phần sắp bỏ vẫn còn ô nội dung -> không cắt hàng này.
+            if _xlsx_span_has_content_cell(body, start, length):
+                return body
             if self_close:
                 return body[:start]
             close = body.find("</c>", opening_end + 1)
@@ -16891,8 +16931,11 @@ def _iter_xlsx_cell_parts_p1(
                     row_close = sheet_xml.find("</row>", opening_end)
                     if row_close < 0:
                         return
-                    cursor = row_close + 6
-                    continue
+                    # Hàng lộn thứ tự: còn ô nội dung phía sau -> không nhảy, duyệt tiếp
+                    # bình thường (trả cả ô chỉ-có-định-dạng này, đúng như khi không cắt).
+                    if not _xlsx_span_has_content_cell(sheet_xml, opening_end, row_close):
+                        cursor = row_close + 6
+                        continue
             if body_as_span:
                 yield attrs, opening_end + 1, opening_end + 1
             else:
@@ -16909,8 +16952,10 @@ def _iter_xlsx_cell_parts_p1(
                 row_close = sheet_xml.find("</row>", close)
                 if row_close < 0:
                     return
-                cursor = row_close + 6
-                continue
+                # Hàng lộn thứ tự: xem ghi chú ở nhánh ô tự đóng phía trên.
+                if not _xlsx_span_has_content_cell(sheet_xml, close, row_close):
+                    cursor = row_close + 6
+                    continue
         if body_as_span:
             yield attrs, opening_end + 1, close
         else:
