@@ -129,6 +129,8 @@ public final class OOXMLBridge {
         case "sheet.read": return try sheetRead(args)
         case "sheet.readRows": return try sheetReadRows(args)
         case "sheet.layout": return try sheetLayout(args)
+        case "sheet.drawings": return try sheetDrawings(args)
+        case "sheet.drawingImage": return try sheetDrawingImage(args)
         case "workbook.styles": return try workbookStyles(args)
         case "sheet.setValue": return try sheetSetValue(args)
         case "sheet.setValues": return try sheetSetValues(args)
@@ -1177,6 +1179,63 @@ public final class OOXMLBridge {
             out["contentBounds"] = ["lastRow": bounds.lastRow, "lastColumn": bounds.lastColumn]
         }
         return out
+    }
+
+    /// `sheet.drawings` — ảnh/biểu đồ/hình neo trong sheet, kèm neo theo ô (cột/hàng từ 1, lệch tính bằng EMU).
+    ///
+    /// Vì sao có: `sheet.layout` báo `drawing` trong `unsupportedViewFeatures` nên giao diện phải rơi về đường đầy
+    /// đủ. Đo trên 28 tệp khách thật: `drawing` chặn **78/185 sheet**, và tính riêng sheet ĐẦU (sheet hiện ra khi
+    /// mở tệp) thì **11 trong 14 tệp bị chặn** là do nó — gỡ được nó thì tỉ lệ sheet đầu vẽ được đi từ 14/28 lên
+    /// 24/28. Lấy byte ảnh bằng `sheet.drawingImage` với `index` của đối tượng.
+    private func sheetDrawings(_ args: Args) throws -> [String: Any] {
+        let wb = try workbook(args)
+        let list: [SheetDrawing]
+        if let name = args.optString("sheet") {
+            list = try wb.sheetDrawings(forSheetNamed: name)
+        } else {
+            list = try wb.sheetDrawings(forSheetAt: args.optInt("sheetIndex") ?? 0)
+        }
+        func anchorJSON(_ a: SheetDrawing.Anchor?) -> Any {
+            guard let a else { return NSNull() }
+            return ["col": a.column, "colOffEMU": a.columnOffsetEMU,
+                    "row": a.row, "rowOffEMU": a.rowOffsetEMU] as [String: Any]
+        }
+        return ["count": list.count, "drawings": list.map { d -> [String: Any] in
+            var o: [String: Any] = ["index": d.index, "kind": d.kind.rawValue, "anchor": d.anchorKind.rawValue,
+                                    "from": anchorJSON(d.from), "to": anchorJSON(d.to), "hidden": d.hidden]
+            // Con của nhóm: toạ độ đã tính sẵn tương đối với KHUNG của nhóm `parentIndex`.
+            if let v = d.parentIndex { o["parentIndex"] = v }
+            if let v = d.editAs { o["editAs"] = v }
+            if let v = d.widthEMU { o["widthEMU"] = v }
+            if let v = d.heightEMU { o["heightEMU"] = v }
+            if let v = d.offsetXEMU { o["xEMU"] = v }
+            if let v = d.offsetYEMU { o["yEMU"] = v }
+            if let v = d.name { o["name"] = v }
+            if let v = d.descriptionText { o["description"] = v }
+            if let v = d.imagePart { o["imagePart"] = v }
+            if let v = d.imageContentType { o["imageContentType"] = v }
+            if let v = d.chartPart { o["chartPart"] = v }
+            return o
+        }]
+    }
+
+    /// `sheet.drawingImage` — byte của ảnh thuộc đối tượng vẽ thứ `index` (base64), kèm kiểu nội dung.
+    /// Chỉ trả phần ảnh mà CHÍNH phần vẽ của sheet đó tham chiếu — không phải lệnh đọc phần gói bất kỳ.
+    private func sheetDrawingImage(_ args: Args) throws -> [String: Any] {
+        let wb = try workbook(args)
+        let name: String
+        if let s = args.optString("sheet") {
+            name = s
+        } else {
+            let index = args.optInt("sheetIndex") ?? 0
+            guard wb.sheets.indices.contains(index) else { throw SpreadsheetError.sheetNotFound("#\(index)") }
+            name = wb.sheets[index].name
+        }
+        guard let hit = try wb.sheetDrawingImage(forSheetNamed: name, index: try args.int("index")) else {
+            return ["found": false]
+        }
+        return ["found": true, "base64": hit.data.base64EncodedString(),
+                "contentType": hit.contentType ?? NSNull(), "bytes": hit.data.count]
     }
 
     /// `workbook.styles` — chi tiết mọi định dạng ô theo chỉ số `style` (phông, màu đã giải ra RGB, nền, viền, căn lề).

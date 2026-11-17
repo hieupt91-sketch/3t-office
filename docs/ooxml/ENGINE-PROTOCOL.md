@@ -280,6 +280,22 @@ sequenceDiagram
   **`unsupportedViewFeatures`** (mảng chuỗi): tính năng của sheet mà màn hình đầu dựng từ `readRows` + `layout` + `workbook.styles` KHÔNG vẽ được — `conditionalFormatting`, `dataValidations`, `drawing` (hình/biểu đồ), `legacyDrawing` (ghi chú/điều khiển cũ), `tableParts` (bảng Excel), `sparklines`; gồm cả định dạng có điều kiện/validation kiểu x14 trong `extLst`. Khác rỗng ⇒ giao diện nên rơi về đường đầy đủ (LibreOffice/FODS) thay vì hiện bản thiếu.
 - **Ngữ nghĩa:** kết quả khớp đường DOM (`Worksheet.mergedCells/columnWidth/rowHeight/autoFilterRange`) trên mọi fixture (test `SheetLayoutTests`). Độ rộng cột là đơn vị ký tự của Excel (như `<col width>`); cột không có trong `columns` dùng `defaultColumnWidth` (hoặc 8,43 nếu thiếu).
 
+### 4.1f. `sheet.drawings` / `sheet.drawingImage` (ảnh, biểu đồ, hình neo trong trang tính)
+- **Mã nguồn:** `sheetDrawings` / `sheetDrawingImage` trong `OOXMLBridge.swift`; lõi là `SheetDrawings.swift` (`Workbook.sheetDrawings(forSheetNamed:)`). Chỉ đọc; không dựng DOM phần dữ liệu ô — chỉ parse `xl/drawings/drawingN.xml`.
+- **Dùng khi:** `sheet.layout` báo `drawing` trong `unsupportedViewFeatures`. Đo trên 28 tệp LAN thật: `drawing` chặn **78/185 sheet**, và trong 14 tệp bị chặn ở sheet ĐẦU thì **11 tệp là do nó** — đọc được phần vẽ đưa tỉ lệ sheet đầu vẽ được từ 14/28 lên **24/28**.
+- **Tham số:** `handle`; `sheet` hoặc `sheetIndex`. `sheet.drawingImage` thêm `index` (lấy từ `sheet.drawings`).
+- **Trả về (`sheet.drawings`):** `{"count": N, "drawings": [...]}`. Mỗi phần tử:
+  - `index` — mã dùng cho `sheet.drawingImage`; `kind` — `picture` | `chart` | `graphicFrame` | `shape` | `group` | `connector` | `unknown`; `anchor` — `twoCell` | `oneCell` | `absolute`; `hidden`.
+  - `from` / `to` — `{"col", "colOffEMU", "row", "rowOffEMU"}`, **cột và hàng đánh số từ 1** (tệp lưu từ 0); `to` chỉ có với neo hai ô.
+  - `widthEMU` / `heightEMU` (neo một ô, neo tuyệt đối, và **mọi nhóm**), `xEMU` / `yEMU` (neo tuyệt đối), `editAs`, `name`, `description`.
+  - `imagePart` + `imageContentType` (ảnh), `chartPart` (biểu đồ).
+  - `parentIndex` — có với đối tượng NẰM TRONG một nhóm. Con của nhóm không có neo theo ô riêng: `xEMU`/`yEMU`/`widthEMU`/`heightEMU` của nó được tính sẵn **tương đối với khung của nhóm** (gốc 0,0 ở góc trái trên khung, kích thước khung là `widthEMU`/`heightEMU` của chính nhóm), đã ánh xạ qua `a:chOff`/`a:chExt`. Giao diện biết khung nhóm từ neo của nhóm nên đặt con được ngay, không cần bề rộng cột. Nhóm lồng nhau được bung đệ quy, toạ độ đều quy về khung nhóm NGOÀI CÙNG.
+- **Trả về (`sheet.drawingImage`):** `{"found": true, "base64": "…", "contentType": "image/png", "bytes": N}` hoặc `{"found": false}`. Chỉ trả phần ảnh mà CHÍNH phần vẽ của sheet đó tham chiếu — không phải lệnh đọc phần gói bất kỳ.
+- **Ngữ nghĩa:** số neo gốc và số ảnh khớp đúng XML trên mọi fixture (test `SheetDrawingsTests`) và trên 28 tệp khách thật (0 lệch). Phần vẽ hỏng được bỏ qua, không làm hỏng cả lần mở.
+- **Giới hạn đã biết:** tệp thật có ảnh **WMF/EMF** (`lan02`: `xl/media/image1.wmf`). Engine trả đúng byte, nhưng trình duyệt không vẽ được hai định dạng này — giao diện phải chuyển đổi hoặc rơi về đường đầy đủ cho sheet đó.
+
+---
+
 ### 4.1e. `workbook.styles` (chi tiết mọi định dạng ô)
 - **Mã nguồn:** `workbookStyles` trong `OOXMLBridge.swift`; lõi là `Workbook.cellFormatDetails()` (`StyleDetails.swift`).
 - **Tham số:** `handle`.
