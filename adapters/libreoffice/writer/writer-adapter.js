@@ -6670,26 +6670,29 @@ export class WriterAdapter {
       const insideSz = Number(head.match(/<w:tblBorders>[\s\S]*?<w:insideH\b[^>]*\bw:sz="(\d+)"/)?.[1]
         || body.match(/<w:tcBorders>[\s\S]*?<w:bottom\b[^>]*\bw:sz="(\d+)"/)?.[1] || 0);
       const borderPx = Math.round(insideSz / 8 * 96 / 72 * 1000) / 1000;
-      // gridSpan của hàng đầu → số ô hàng đầu ↔ bề rộng ô = tổng gridCol trong span. Hàng đầu có thể chứa bảng lồng
-      // (w:tr/w:tc của bảng con) → chỉ đếm ô ở độ sâu 0 của hàng này.
-      const firstRowSpans = [];
+      // gridSpan của từng hàng → số ô từng hàng ↔ bề rộng ô = tổng gridCol trong span. Bảng có thể chứa bảng lồng
+      // (w:tr/w:tc của bảng con) → chỉ đếm ô ở độ sâu 0 của bảng này.
+      const rowSpans = [];
       if (firstRow >= 0) {
         const rre = /<w:tbl>|<w:tbl\s[^>]*>|<\/w:tbl>|<w:tr\b[^>]*>|<\/w:tr>|<w:tc>|<w:tc\s[^>]*>|<w:gridSpan\b[^>]*\bw:val="(\d+)"/g;
         rre.lastIndex = firstRow;
-        let depth = 0; let inRow = false; let r;
+        let depth = 0; let currentRow = null; let r;
         while ((r = rre.exec(body))) {
           const t = r[0];
           if (t.startsWith("<w:tbl")) depth++;
           else if (t.startsWith("</w:tbl")) depth--;
-          else if (t.startsWith("<w:tr")) { if (depth === 0) inRow = true; }
-          else if (t.startsWith("</w:tr")) { if (depth === 0 && inRow) break; }
-          else if (depth === 0 && inRow) {
-            if (t.startsWith("<w:tc")) firstRowSpans.push(1);
-            else if (firstRowSpans.length) firstRowSpans[firstRowSpans.length - 1] = Number(r[1]) || 1;
+          else if (t.startsWith("<w:tr")) {
+            if (depth === 0) { currentRow = []; rowSpans.push(currentRow); }
+          } else if (t.startsWith("</w:tr")) {
+            if (depth === 0) currentRow = null;
+          } else if (depth === 0 && currentRow) {
+            if (t.startsWith("<w:tc")) currentRow.push(1);
+            else if (currentRow.length) currentRow[currentRow.length - 1] = Number(r[1]) || 1;
           }
         }
       }
-      return { grid, widthTwips, gridSum, firstRowSpans, borderPx };
+      const firstRowSpans = rowSpans[0] || [];
+      return { grid, widthTwips, gridSum, firstRowSpans, rowSpans, borderPx };
     });
   }
 
@@ -7389,36 +7392,79 @@ export class WriterAdapter {
         const firstTrAt = inner.search(/<tr\b/i);
         const head = firstTrAt >= 0 ? inner.slice(0, firstTrAt) : inner;
         const cols = [...head.matchAll(/<col\b[^>]*>/gi)];
-        if (cols.length === colPx.length) {
+        const hasCorruptCols = cols.length !== colPx.length || cols.some(c => Number(c[0].match(/width="?(\d+)/)?.[1]) >= 4000);
+        if (cols.length === colPx.length && !hasCorruptCols) {
           let ci = 0;
           for (const col of cols) edits.push({ start: tagEnd + col.index, end: tagEnd + col.index + col[0].length, replacement: setWidth(col[0], String(colPx[ci++])) });
+        } else if (hasCorruptCols || !cols.length) {
+          const newColgroup = `<colgroup>${colPx.map(w => `<col width="${w}"/>`).join("")}</colgroup>`;
+          const cgm = head.match(/<colgroup\b[\s\S]*?<\/colgroup>/i);
+          if (cgm) {
+            edits.push({ start: tagEnd + cgm.index, end: tagEnd + cgm.index + cgm[0].length, replacement: newColgroup });
+          } else if (cols.length) {
+            const firstCol = cols[0];
+            const lastCol = cols[cols.length - 1];
+            edits.push({ start: tagEnd + firstCol.index, end: tagEnd + lastCol.index + lastCol[0].length, replacement: newColgroup });
+          } else {
+            edits.push({ start: tagEnd, end: tagEnd, replacement: newColgroup });
+          }
         }
         if (firstTrAt < 0) continue;
         const rest = inner.slice(firstTrAt);
         const rre = /<tr\b[^>]*>|<\/tr\s*>|<table\b[^>]*>|<\/table\s*>/gi;
-        let depth = 0; let r; let firstRowEnd = -1;
+        let depth = 0; let r;
+        let rowStart = -1;
+        let rowIdx = 0;
         while ((r = rre.exec(rest))) {
           const t = r[0].toLowerCase();
           if (t.startsWith("<table")) depth++;
           else if (t.startsWith("</table")) depth--;
-          else if (t.startsWith("</tr") && depth === 0) { firstRowEnd = r.index + r[0].length; break; }
-        }
-        if (firstRowEnd < 0) continue;
-        const row = rest.slice(0, firstRowEnd);
-        const cellTags = []; const cre = /<(?:td|th)\b[^>]*>|<table\b[^>]*>|<\/table\s*>/gi; depth = 0; let c;
-        while ((c = cre.exec(row))) {
-          const t = c[0].toLowerCase();
-          if (t.startsWith("<table")) depth++;
-          else if (t.startsWith("</table")) depth--;
-          else if (depth === 0) cellTags.push({ index: c.index, tag: c[0] });
-        }
-        const spans = g.firstRowSpans.length === cellTags.length ? g.firstRowSpans : null;
-        if (!spans) continue;
-        let col = 0;
-        for (let k = 0; k < cellTags.length; k++) {
-          const span = spans[k]; const width = colPx.slice(col, col + span).reduce((sum, value) => sum + value, 0); col += span;
-          const cell = cellTags[k];
-          edits.push({ start: tagEnd + firstTrAt + cell.index, end: tagEnd + firstTrAt + cell.index + cell.tag.length, replacement: setWidth(cell.tag, String(width)) });
+          else if (depth === 0) {
+            if (t.startsWith("<tr")) {
+              rowStart = r.index;
+            } else if (t.startsWith("</tr") && rowStart >= 0) {
+              const rowEnd = r.index + r[0].length;
+              const rowHtml = rest.slice(rowStart, rowEnd);
+              const spans = (g.rowSpans && g.rowSpans[rowIdx]) || (rowIdx === 0 ? g.firstRowSpans : null);
+              rowIdx++;
+              if (spans) {
+                const cellTags = [];
+                const cre = /<(?:td|th)\b[^>]*>|<table\b[^>]*>|<\/table\s*>/gi;
+                let cDepth = 0; let c;
+                while ((c = cre.exec(rowHtml))) {
+                  const ct = c[0].toLowerCase();
+                  if (ct.startsWith("<table")) cDepth++;
+                  else if (ct.startsWith("</table")) cDepth--;
+                  else if (cDepth === 0) cellTags.push({ index: c.index, tag: c[0] });
+                }
+                if (spans.length === cellTags.length) {
+                  let col = 0;
+                  for (let k = 0; k < cellTags.length; k++) {
+                    const span = spans[k];
+                    const width = colPx.slice(col, col + span).reduce((sum, value) => sum + value, 0);
+                    col += span;
+                    const cell = cellTags[k];
+                    let updatedTag = cell.tag;
+                    if (span === 1) {
+                      updatedTag = updatedTag.replace(/\s*\bcolspan=(["']?)[^"'\s>]*\1/i, "");
+                    } else if (span > 1) {
+                      if (/\bcolspan=/i.test(updatedTag)) {
+                        updatedTag = updatedTag.replace(/\bcolspan=(["']?)[^"'\s>]*\1/i, `colspan="${span}"`);
+                      } else {
+                        updatedTag = updatedTag.replace(/>$/, ` colspan="${span}">`);
+                      }
+                    }
+                    edits.push({
+                      start: tagEnd + firstTrAt + rowStart + cell.index,
+                      end: tagEnd + firstTrAt + rowStart + cell.index + cell.tag.length,
+                      replacement: setWidth(updatedTag, String(width))
+                    });
+                  }
+                }
+              }
+              rowStart = -1;
+            }
+          }
         }
       }
       edits.sort((a, b) => a.start - b.start);
@@ -7463,31 +7509,93 @@ export class WriterAdapter {
       const head = firstTrAt >= 0 ? inner.slice(0, firstTrAt) : inner;
       const rest = firstTrAt >= 0 ? inner.slice(firstTrAt) : "";
       const cols = [...head.matchAll(/<col\b[^>]*>/gi)];
+      const hasCorruptCols = cols.length !== colPx.length || cols.some(c => Number(c[0].match(/width="?(\d+)/)?.[1]) >= 4000);
       let newHead = head;
-      if (cols.length === colPx.length) {
+      if (cols.length === colPx.length && !hasCorruptCols) {
         let ci = 0;
         newHead = head.replace(/<col\b[^>]*>/gi, (tag) => setWidth(tag, String(colPx[ci++])));
+      } else if (hasCorruptCols || !cols.length) {
+        const newColgroup = `<colgroup>${colPx.map(w => `<col width="${w}"/>`).join("")}</colgroup>`;
+        const cgm = head.match(/<colgroup\b[\s\S]*?<\/colgroup>/i);
+        if (cgm) {
+          newHead = head.slice(0, cgm.index) + newColgroup + head.slice(cgm.index + cgm[0].length);
+        } else if (cols.length) {
+          const firstCol = cols[0];
+          const lastCol = cols[cols.length - 1];
+          newHead = head.slice(0, firstCol.index) + newColgroup + head.slice(lastCol.index + lastCol[0].length);
+        } else {
+          newHead = newColgroup + head;
+        }
       }
-      // Ô của hàng đầu (độ sâu 1 trong bảng này): bề rộng = tổng gridCol theo gridSpan
+      // Ô của các hàng: bề rộng = tổng gridCol theo gridSpan, loại bỏ colspan rác
       let newRest = rest;
       if (rest) {
-        const firstRowEnd = (() => { const rre = /<tr\b[^>]*>|<\/tr\s*>|<table\b[^>]*>|<\/table\s*>/gi; let depth = 0; let r; rre.lastIndex = 0;
-          while ((r = rre.exec(rest))) { const t = r[0].toLowerCase(); if (t.startsWith("<table")) depth++; else if (t.startsWith("</table")) depth--; else if (t.startsWith("</tr") && depth === 0) return r.index + r[0].length; }
-          return -1; })();
-        if (firstRowEnd > 0) {
-          const row = rest.slice(0, firstRowEnd);
-          const cellTags = []; const cre = /<(?:td|th)\b[^>]*>|<table\b[^>]*>|<\/table\s*>/gi; let depth = 0; let c;
-          while ((c = cre.exec(row))) { const t = c[0].toLowerCase(); if (t.startsWith("<table")) depth++; else if (t.startsWith("</table")) depth--; else if (depth === 0) cellTags.push({ index: c.index, tag: c[0] }); }
-          const spans = g.firstRowSpans.length === cellTags.length ? g.firstRowSpans : null;
-          if (spans) {
-            let col = 0; let newRow = ""; let pos = 0;
-            for (let k = 0; k < cellTags.length; k++) {
-              const span = spans[k]; const w = colPx.slice(col, col + span).reduce((s, v) => s + v, 0); col += span;
-              newRow += row.slice(pos, cellTags[k].index) + setWidth(cellTags[k].tag, String(w)); pos = cellTags[k].index + cellTags[k].tag.length;
+        const rre = /<tr\b[^>]*>|<\/tr\s*>|<table\b[^>]*>|<\/table\s*>/gi;
+        let depth = 0; let r;
+        let rowStart = -1;
+        let rowIdx = 0;
+        let rowEdits = [];
+        while ((r = rre.exec(rest))) {
+          const t = r[0].toLowerCase();
+          if (t.startsWith("<table")) depth++;
+          else if (t.startsWith("</table")) depth--;
+          else if (depth === 0) {
+            if (t.startsWith("<tr")) {
+              rowStart = r.index;
+            } else if (t.startsWith("</tr") && rowStart >= 0) {
+              const rowEnd = r.index + r[0].length;
+              const rowHtml = rest.slice(rowStart, rowEnd);
+              const spans = (g.rowSpans && g.rowSpans[rowIdx]) || (rowIdx === 0 ? g.firstRowSpans : null);
+              rowIdx++;
+              if (spans) {
+                const cellTags = [];
+                const cre = /<(?:td|th)\b[^>]*>|<table\b[^>]*>|<\/table\s*>/gi;
+                let cDepth = 0; let c;
+                while ((c = cre.exec(rowHtml))) {
+                  const ct = c[0].toLowerCase();
+                  if (ct.startsWith("<table")) cDepth++;
+                  else if (ct.startsWith("</table")) cDepth--;
+                  else if (cDepth === 0) cellTags.push({ index: c.index, tag: c[0] });
+                }
+                if (spans.length === cellTags.length) {
+                  let col = 0;
+                  for (let k = 0; k < cellTags.length; k++) {
+                    const span = spans[k];
+                    const width = colPx.slice(col, col + span).reduce((sum, value) => sum + value, 0);
+                    col += span;
+                    const cell = cellTags[k];
+                    let updatedTag = cell.tag;
+                    if (span === 1) {
+                      updatedTag = updatedTag.replace(/\s*\bcolspan=(["']?)[^"'\s>]*\1/i, "");
+                    } else if (span > 1) {
+                      if (/\bcolspan=/i.test(updatedTag)) {
+                        updatedTag = updatedTag.replace(/\bcolspan=(["']?)[^"'\s>]*\1/i, `colspan="${span}"`);
+                      } else {
+                        updatedTag = updatedTag.replace(/>$/, ` colspan="${span}">`);
+                      }
+                    }
+                    rowEdits.push({
+                      start: rowStart + cell.index,
+                      end: rowStart + cell.index + cell.tag.length,
+                      replacement: setWidth(updatedTag, String(width))
+                    });
+                  }
+                }
+              }
+              rowStart = -1;
             }
-            newRow += row.slice(pos);
-            newRest = newRow + rest.slice(firstRowEnd);
           }
+        }
+        if (rowEdits.length) {
+          rowEdits.sort((a, b) => a.start - b.start);
+          let cursor = 0;
+          let assembled = "";
+          for (const edit of rowEdits) {
+            assembled += rest.slice(cursor, edit.start) + edit.replacement;
+            cursor = edit.end;
+          }
+          assembled += rest.slice(cursor);
+          newRest = assembled;
         }
       }
       tableHtml = openTag + newHead + newRest;

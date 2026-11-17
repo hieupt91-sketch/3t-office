@@ -1,4 +1,28 @@
 # Agent Handoff
+TASK: AGY-U1 — Sửa lỗi bảng tràn và quét toàn diện giao diện 1366x768 (ảnh chụp bằng chứng)
+AGENT/ROLE: Antigravity / UI & Display Fidelity
+BRANCH: agy/u1-hien-thi
+WORKTREE: E:\VNOffice-agy-u1
+OBJECTIVE: Chẩn đoán nguyên nhân 4355px, sửa triệt để lỗi bảng tràn trên tài liệu cố định 62 trang (tests/fixtures/writer-stress/stress-writer-full.docx), giữ vững toàn bộ cổng test (npm test, i18n parity, batch docx 8/8), bổ sung test hồi quy tự động, và quét hệ thống giao diện 1366x768 trên cả 3 ứng dụng (Writer, Sheet, Slides) với ảnh chụp chứng minh.
+FINDINGS: Xác định dứt khoát 4355 px do chính bộ lọc xuất HTML của LibreOffice (StarWriter HTML filter) sinh ra (do tràn số twips uninitialized 0xFFFF khi gặp ô gộp gridSpan ở các hàng sau), đồng thời LibreOffice gắn nhầm colspan="2" vào các hàng. Adapter trước đây bỏ qua việc chuẩn hóa colgroup khi độ dài cols không khớp (7 !== 5), khiến bảng nở to thành 9238 px (tràn 8636 px so với thân trang 602 px).
+IMPLEMENTATION SUMMARY: 
+1. Trong adapters/libreoffice/writer/writer-adapter.js: Mở rộng _ooxmlTableGeometry để trích xuất rowSpans của từng hàng từ document.xml. Trong _applyOoxmlTableColumnGeometryCore (cả nhánh batch và fallback), phát hiện và thay thế toàn bộ colgroup bị hỏng bằng colgroup 5 cột chuẩn theo OOXML colPx, đồng thời quét từng hàng để loại bỏ colspan="2" ảo ở các ô gridSpan===1 và áp dụng colspan chuẩn ở ô gridSpan>1.
+2. Thêm bài unit test hồi quy tự động trong tests/unit/writer-floating-image-import.test.js kiểm tra việc thay thế colgroup hỏng 4355px và colspan rác thành chuẩn OOXML tblGrid và rowSpans.
+3. Tạo kịch bản quét tự động CDP scripts/audit-0610/scan_ui_1366.mjs thực hiện chụp ảnh, đo đạc kích thước ribbon, thanh trạng thái, viền bảng, kiểm tra cắt chữ, rà soát nhãn i18n, đo chiều cao hộp thoại (Font Dialog 581px, Paragraph Dialog 680px <= 768px), và đo tỉ lệ tương phản Dark Theme (6.02 - 17.85:1) trên cả 3 ứng dụng.
+4. Báo cáo chi tiết và ảnh chụp lưu tại docs/audit-u1-proofs/.
+FILES CHANGED: adapters/libreoffice/writer/writer-adapter.js; tests/unit/writer-floating-image-import.test.js; scripts/audit-0610/make-stress-writer-doc.ps1; scripts/audit-0610/scan_ui_1366.mjs; tests/fixtures/writer-stress/stress-writer-full.docx; docs/audit-u1-proofs/**; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: node tests/run-tests.js (npm test); node scripts/audit-0610/i18n_parity.mjs; python scripts/layout-audit/batch_document_audit.py docx E:\VNOffice-agy-u1 "E:\VN OFice\file test\landocx" docs/audit-u1-proofs/batch-docx-audit d01.docx d02.docx d03.docx d06.docx d07.docx d13.docx d20.docx d24.docx; node --experimental-websocket scripts/audit-0610/scan_ui_1366.mjs.
+BUILD RESULT: NOT RUN (không đổi build system).
+TEST RESULTS: PASS — npm test 3922/3922 PASS, 0 FAIL; i18n parity VI=3234 EN=3234 missing 0/0; DOCX layout audit 8/8 PASS (d01, d02, d03, d06, d07, d13, d20, d24; all page delta=0, all edit=PASS); Unit test hồi quy U1 PASS (48/48 trong suite); 24/24 bảng trong stress-writer-full.docx có bề rộng 600 px <= 601.69 px thân trang (0 overflow).
+KNOWN FAILURES: Không có lỗi hiển thị cơ bản tồn đọng.
+RISKS: Thấp. Việc chuẩn hóa colgroup và ô dựa trực tiếp trên cấu trúc OOXML tblGrid/rowSpans chuẩn từ document.xml gốc, bảo toàn tính tương thích hoàn toàn khi lưu và mở lại.
+DEPENDENCIES/BLOCKERS: None.
+CORE PATCH ID (if any): None (không can thiệp LibreOffice Core, xử lý hoàn toàn tại tầng VN Adapter).
+NEXT ACTION: Review và merge nhánh agy/u1-hien-thi vào vn-main.
+
+---
+
+# Agent Handoff
 TASK: MAC-3 — bộ lọc mẫu bảng tính và UTI macOS
 AGENT/ROLE: Codex / macOS file registration
 BRANCH: mac/filetypes-1910
