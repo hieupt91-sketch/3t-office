@@ -105,6 +105,65 @@ từ zip ở cả 28 tệp; byte ảnh lấy ra đúng là ảnh thật. Riêng 
 **Phát hiện cần ghi:** `lan02` dùng ảnh **WMF** (`xl/media/image1.wmf`). Thư viện trả byte đúng, nhưng **trình duyệt
 không vẽ được WMF/EMF** — giao diện sẽ phải chuyển đổi hoặc rơi về đường đầy đủ cho sheet có ảnh loại này.
 
+## Bổ sung: chỗ thứ TƯ của cùng một bệnh — bộ đắp metadata XLSX (Windows, 17/11)
+
+Cùng một bệnh đã sửa ở ba chỗ (`optimize_fods` Q86, `_compute_xlsx_sheet_layouts` Q86b, `sheet.readRows` Q87)
+còn chỗ thứ tư: **bộ đắp metadata đi qua từng ô rỗng chỉ-có-định-dạng của XLSX**. Đo chặng riêng tiến trình cho
+thấy `lan06` mất **28,8 s ở bước đắp dù FODS đã cắt còn 1,86 MB** — nghẽn không nằm ở FODS mà ở 3.526.847 ô `xf`
+trong XLSX (sheet "VAT Nhập": 3.522.756 ô, chỉ **2.203 ô có nội dung**, cột nội dung cuối = **10**).
+
+Đã làm (Grok S5+S6, `grok/s5-fods-trim`): cắt FODS **trước** khi đắp, và bỏ duyệt ô chỉ-có-định-dạng ngoài cột
+nội dung cuối. Cột cắt = `max(cột nội dung cuối, 64)`, khớp `keep_limit` của `optimize_fods_streaming` nên ô
+logic sau khi cắt trùng đường cũ. Chỉ cắt khi `dimension` rộng hơn 64 (lưới dày như `lan14`, AW = 49, không bị
+quét thêm). Ô nội dung thiếu `r` → đi đường đầy đủ, không đoán cột. Cờ `VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY=0` và
+`VNO_XLSX_TRIM_BEFORE_OVERLAY=0` khôi phục đường cũ.
+
+**Số đo độc lập (mỗi đường một tiến trình riêng — bộ đắp có cache trong tiến trình nên chạy chung là vô nghĩa;
+hai thứ tự, lấy min):**
+
+| | cũ | mới |
+|---|---|---|
+| 28 tệp, bước đắp | 91,04 s | **49,36 s** (1,84×) |
+| 28 tệp, tổng | 108,75 s | **64,96 s** (1,67×) |
+| tệp có FODS cuối khác | — | **0** (so sha256, không chỉ đếm ô) |
+| tệp chậm đi | — | **0** |
+
+`lan06` tách bốn cấu hình, cả bốn cho FODS cuối **cùng một mã băm** `a270fab9b9fa6644`:
+
+| cấu hình | cắt | đắp | tối ưu | tổng |
+|---|---|---|---|---|
+| gốc | — | 29,47 | 6,24 | **35,73 s** |
+| chỉ S5 | 4,67 | 27,01 | 0,15 | **31,84 s** |
+| chỉ S6 | — | 6,22 | 4,24 | **10,47 s** |
+| **S5+S6** | 4,63 | 3,19 | 0,15 | **7,98 s** |
+
+Nên **phải gộp cả hai**: S5 một mình gần như vô ích (35,73 → 31,84 — chính vì vậy cổng của nó đổ lần đầu), nhưng
+S5 đứng cạnh S6 mới đưa `lan06` xuống dưới 8 s.
+
+### Lỗi mất dữ liệu tìm được khi duyệt lại (đã sửa)
+
+Bản cắt nhảy thẳng tới `</row>` khi gặp ô vượt cột cắt, nên **hàng ghi lộn thứ tự cột** bị mất ô có nội dung:
+
+```
+<c r="A1"><v>1</v></c><c r="BZ1" s="7"/><c r="C1"><v>99</v></c>
+duyệt đủ    -> ô nội dung A1, C1
+sau khi cắt -> chỉ A1            <- MẤT C1
+```
+
+Excel luôn ghi tăng dần nên tệp Excel không chạm phải, nhưng POI / PHPExcel / xuất từ Google Sheets thì không bảo
+đảm. Đã thêm `_xlsx_span_has_content_cell`: trước khi nhảy, quét đoạn sắp bỏ xem còn `<v>`/`<f>`/`<is>` không —
+một lượt `[vfi]` loại xong trường hợp thường, ba lượt chính xác chỉ chạy khi lượt đầu thấy nghi. **Bản canh tốn
+0,20 s trên `lan06`** (6,06 → 6,26 s bước đắp), tức 3%. Bộ 12 test của S6 không bắt được lỗi này → thêm 3 bài
+canh, trong đó một bài canh **ngược** để bản canh không ăn mất phần lãi tốc độ; kiểm đột biến **4/4 bị bắt**.
+
+### Hai lần tôi tự sai ở mục này, ghi lại để không lặp
+
+1. Đoán bản canh tốn 3 giây vì quét 3 lượt, tối ưu xuống 1 lượt — **không đổi gì** (6,03 → 6,24 s, nhiễu). Tắt hẳn
+   bản canh mới biết nó chỉ tốn 0,20 s. Đoán chỗ nghẽn mà không đo thì sai.
+2. Kết luận "Grok báo lạc quan 2,1 lần" vì so `lan06` đắp 6,06 s của tôi với 2,90 s của phiếu. Thực ra phiếu đo
+   phần đắp **sau khi S5 đã cắt** (3,19 s khi tôi đo lại) — tôi so hai cấu hình khác nhau. Số của Grok đúng, và
+   tổng 28 tệp của nó (97,91 → 49,87; 115,71 → 67,78) khớp số tôi đo trong vài phần trăm.
+
 ### Còn lại
 - `lan06` với `styleToColumn: 16384` vẫn mất 8,6 s cho 20 hàng (114.680 dải): khối 10 cột lặp không gộp được. Mặc định
   (biên 64) chỉ 0,051 s. Nếu UI thật cần vẽ định dạng xa hàng nghìn cột thì phải nghĩ cách khác (mô tả theo chu kỳ lặp).
