@@ -68,10 +68,42 @@ Hai điều quan trọng: (1) định dạng vùng rỗng **không** suy ra đư
 - Bộ kiểm đầu-cuối trên tệp khách thật, 12 trường hợp (kể cả `styleToColumn` = mặc định / 16384 / 0): với mỗi cửa sổ,
   ô trong vùng cắt **giống hệt từng trường** đường `fullWidth`; bung `styleRuns` ra **trùng khít** tập ô bị cắt, đúng
   cả chỉ số định dạng, không trùng không thiếu; mọi ô bị cắt đều RỖNG. **0 lỗi.**
-- **Kiểm đột biến 6/6 bắt được:** bỏ biên cột; gộp dải bỏ qua xf khác nhau; coi `<c></c>` rỗng là có nội dung; ô thiếu
-  `r` vẫn coi là quét được; không ngắt dải khi sang hàng mới; bridge lặng lẽ bỏ ô mà không trả dải.
+- **Kiểm đột biến:** bỏ biên cột; gộp dải bỏ qua xf khác nhau; coi `<c></c>` rỗng là có nội dung; ô thiếu `r` vẫn coi
+  là quét được; không ngắt dải khi sang hàng mới; bridge lặng lẽ bỏ ô mà không trả dải. **5/5 phép ở tầng thư viện bị
+  bắt** (phép ở tầng bridge bắt bằng bộ kiểm đầu-cuối).
   Đột biến "coi `<c></c>` là có nội dung" **ban đầu LỌT** — không fixture nào có ô rỗng đóng thẻ tường minh ngoài cột
-  nội dung; đã thêm `testExplicitlyClosedEmptyCellsCountAsStyleOnly` và đột biến đó bị bắt.
+  nội dung; đã thêm `testExplicitlyClosedEmptyCellsCountAsStyleOnly`, và nay chính bài đó là bài bắt được nó.
+
+  **Đính chính cách đo (17/11, phát hiện khi làm `sheet.drawings`):** bộ phát hiện đột biến đầu tiên chỉ tìm dòng
+  `Test Case … failed (`. Khi một đột biến làm test **SẬP** (ví dụ `XCTAssertEqual` thất bại rồi `Index out of range`,
+  hoặc chia cho 0) thì không có dòng đó, nên nó báo nhầm là "không bắt được". Bộ phát hiện nay xét **mã thoát khác 0**,
+  dòng `XCTAssert`, `Fatal error`, và việc **thiếu dòng tổng kết `with 0 failures`**. Chạy lại toàn bộ bằng bộ đã sửa:
+  **11/11 phép đột biến (5 của `SheetRowReader` + 6 của `SheetDrawings`) đều bị bắt.**
+
+## Bổ sung: `sheet.drawings` — gỡ nút thắt lớn nhất của đường MỞ qua thư viện (Windows, 17/11)
+
+Sau khi `readRows` nhanh, câu hỏi kế là đường mở tệp có nên chuyển sang thư viện không. Đo trước khi làm:
+
+**Màn hình đầu đầy đủ qua thư viện (mở lazy + `layout` + `readRows` + `workbook.styles`), chỉ SHEET ĐẦU:**
+trung bình **0,36 s/tệp** trên 28 tệp LAN thật; chậm nhất `lan14` 1,53 s và `lan09` 1,24 s; `lan01` **0,44 s**
+trong khi đường LibreOffice hiện tại mất **31,0 s**.
+
+**Nhưng** `sheet.layout` báo `unsupportedViewFeatures` khác rỗng ở rất nhiều sheet, tức giao diện phải rơi về
+đường đầy đủ: **185 sheet thì chỉ 103 vẽ được (56%)**; tính riêng sheet ĐẦU thì chỉ **14/28 tệp**.
+Thứ chặn, đếm theo sheet: `drawing` **78**, `conditionalFormatting` 26, `legacyDrawing` 8, `tableParts` 1 —
+và trong 14 tệp bị chặn ở sheet đầu thì **11 tệp là do `drawing`**. Gỡ được `drawing` thì sheet đầu vẽ được đi từ
+14/28 lên **24/28**; thêm định dạng có điều kiện nữa là 27/28.
+
+Nên đã thêm `SheetDrawing` + `Workbook.sheetDrawings(forSheetNamed:)` / `sheetDrawingImage(forSheetNamed:index:)`
+và hai lệnh bridge `sheet.drawings` / `sheet.drawingImage` (xem `ENGINE-PROTOCOL.md` §4.1f).
+
+**Đối chiếu trên 28 tệp khách thật, 0 lệch:** số neo gốc và số `xdr:pic` do engine trả **khớp đúng** số đếm thẳng
+từ zip ở cả 28 tệp; byte ảnh lấy ra đúng là ảnh thật. Riêng **nhóm (`xdr:grpSp`) ban đầu bị thiếu**: `lan12` có
+12 `xdr:pic` nhưng chỉ 7 nằm trực tiếp dưới neo, 5 ảnh còn lại nằm trong 2 nhóm — đã bung nhóm (có ánh xạ
+`a:chOff`/`a:chExt`, đệ quy cho nhóm lồng), nay trả đủ 12.
+
+**Phát hiện cần ghi:** `lan02` dùng ảnh **WMF** (`xl/media/image1.wmf`). Thư viện trả byte đúng, nhưng **trình duyệt
+không vẽ được WMF/EMF** — giao diện sẽ phải chuyển đổi hoặc rơi về đường đầy đủ cho sheet có ảnh loại này.
 
 ### Còn lại
 - `lan06` với `styleToColumn: 16384` vẫn mất 8,6 s cho 20 hàng (114.680 dải): khối 10 cột lặp không gộp được. Mặc định
