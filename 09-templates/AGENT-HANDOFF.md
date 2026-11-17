@@ -1,24 +1,39 @@
 # Agent Handoff
-TASK: AGY-U1 — Sửa lỗi bảng tràn và quét toàn diện giao diện 1366x768 (ảnh chụp bằng chứng)
-AGENT/ROLE: Antigravity / UI & Display Fidelity
-BRANCH: agy/u1-hien-thi
-WORKTREE: E:\VNOffice-agy-u1
-OBJECTIVE: Chẩn đoán nguyên nhân 4355px, sửa triệt để lỗi bảng tràn trên tài liệu cố định 62 trang (tests/fixtures/writer-stress/stress-writer-full.docx), giữ vững toàn bộ cổng test (npm test, i18n parity, batch docx 8/8), bổ sung test hồi quy tự động, và quét hệ thống giao diện 1366x768 trên cả 3 ứng dụng (Writer, Sheet, Slides) với ảnh chụp chứng minh.
-FINDINGS: Xác định dứt khoát 4355 px do chính bộ lọc xuất HTML của LibreOffice (StarWriter HTML filter) sinh ra (do tràn số twips uninitialized 0xFFFF khi gặp ô gộp gridSpan ở các hàng sau), đồng thời LibreOffice gắn nhầm colspan="2" vào các hàng. Adapter trước đây bỏ qua việc chuẩn hóa colgroup khi độ dài cols không khớp (7 !== 5), khiến bảng nở to thành 9238 px (tràn 8636 px so với thân trang 602 px).
-IMPLEMENTATION SUMMARY: 
-1. Trong adapters/libreoffice/writer/writer-adapter.js: Mở rộng _ooxmlTableGeometry để trích xuất rowSpans của từng hàng từ document.xml. Trong _applyOoxmlTableColumnGeometryCore (cả nhánh batch và fallback), phát hiện và thay thế toàn bộ colgroup bị hỏng bằng colgroup 5 cột chuẩn theo OOXML colPx, đồng thời quét từng hàng để loại bỏ colspan="2" ảo ở các ô gridSpan===1 và áp dụng colspan chuẩn ở ô gridSpan>1.
-2. Thêm bài unit test hồi quy tự động trong tests/unit/writer-floating-image-import.test.js kiểm tra việc thay thế colgroup hỏng 4355px và colspan rác thành chuẩn OOXML tblGrid và rowSpans.
-3. Tạo kịch bản quét tự động CDP scripts/audit-0610/scan_ui_1366.mjs thực hiện chụp ảnh, đo đạc kích thước ribbon, thanh trạng thái, viền bảng, kiểm tra cắt chữ, rà soát nhãn i18n, đo chiều cao hộp thoại (Font Dialog 581px, Paragraph Dialog 680px <= 768px), và đo tỉ lệ tương phản Dark Theme (6.02 - 17.85:1) trên cả 3 ứng dụng.
-4. Báo cáo chi tiết và ảnh chụp lưu tại docs/audit-u1-proofs/.
-FILES CHANGED: adapters/libreoffice/writer/writer-adapter.js; tests/unit/writer-floating-image-import.test.js; scripts/audit-0610/make-stress-writer-doc.ps1; scripts/audit-0610/scan_ui_1366.mjs; tests/fixtures/writer-stress/stress-writer-full.docx; docs/audit-u1-proofs/**; 09-templates/AGENT-HANDOFF.md.
-COMMANDS RUN: node tests/run-tests.js (npm test); node scripts/audit-0610/i18n_parity.mjs; python scripts/layout-audit/batch_document_audit.py docx E:\VNOffice-agy-u1 "E:\VN OFice\file test\landocx" docs/audit-u1-proofs/batch-docx-audit d01.docx d02.docx d03.docx d06.docx d07.docx d13.docx d20.docx d24.docx; node --experimental-websocket scripts/audit-0610/scan_ui_1366.mjs.
-BUILD RESULT: NOT RUN (không đổi build system).
-TEST RESULTS: PASS — npm test 3922/3922 PASS, 0 FAIL; i18n parity VI=3234 EN=3234 missing 0/0; DOCX layout audit 8/8 PASS (d01, d02, d03, d06, d07, d13, d20, d24; all page delta=0, all edit=PASS); Unit test hồi quy U1 PASS (48/48 trong suite); 24/24 bảng trong stress-writer-full.docx có bề rộng 600 px <= 601.69 px thân trang (0 overflow).
-KNOWN FAILURES: Không có lỗi hiển thị cơ bản tồn đọng.
-RISKS: Thấp. Việc chuẩn hóa colgroup và ô dựa trực tiếp trên cấu trúc OOXML tblGrid/rowSpans chuẩn từ document.xml gốc, bảo toàn tính tương thích hoàn toàn khi lưu và mở lại.
+TASK: GROK-S6 — overlay đọc 3,5 triệu ô XLSX chỉ-có-định-dạng (lan06)
+AGENT/ROLE: Grok / Sheet open path
+BRANCH: grok/s5-fods-trim
+WORKTREE: E:\VNOffice-grok-s5
+OBJECTIVE: Trong overlay_sheet_xlsx_fods_p1, bỏ duyệt ô XLSX chỉ-có-định-dạng ngoài cột nội dung cuối. Từng ô logic 28/28 phải khớp đường duyệt đủ. Cờ VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY mặc định bật; =0 khôi phục đường cũ. Đo mỗi đường một tiến trình riêng.
+FINDINGS: Profile riêng tiến trình trên FODS đã cắt (1,86 MB): nghẽn không phải FODS. `_xlsx_cells_with_metadata_p1` 17,763 s (3.526.847 ô xf); `_compute_xlsx_sheet_layouts` 9,647 s. cProfile: `_p1_cell_attributes` 3.526.847 lần. lan06 VAT Nhập 3.522.756 ô / 2.203 có nội dung, cột nội dung cuối = 10 (J3); lan01 Nguồn lệ phí cột cuối = 26. `_xlsx_metadata_row_maps` 1,14 s. Ô nội dung = có `<v>`/`<f>`/`<is>`; `<c r="…" s="…"/>` và `<c …></c>` là chỉ-có-định-dạng. Dimension > 64 mới cắt (lan14 AW=49 không quét thêm).
+IMPLEMENTATION SUMMARY: Cột cắt = max(cột nội dung cuối, 64) — 64 khớp keep_limit optimize_fods nên ô logic sau cắt trùng đường cũ. Thiếu r trên ô nội dung → đường đầy đủ. Iterator nhảy tới `</row>` (Excel ghi trái-sang-phải). Layout cắt thân hàng cùng cửa sổ. Cờ VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY mặc định bật. Không sửa writer hay OOXMLKit.
+FILES CHANGED: adapters/libreoffice/common/ooxml_zip_patch.py; tests/test_sheet_xlsx_overlay_skip_style_only.py; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: cProfile + VNO_PERF_DEBUG overlay lan06 (tiến trình riêng); time_s6.py 28 tệp (mỗi đường một tiến trình, hai thứ tự, lấy min); verify_s6.py so ô logic streaming 28 tệp; pytest tests/test_sheet_xlsx_overlay_skip_style_only.py; năm phép đột biến rồi hoàn tác; npm test; python -m pytest tests -q -k "sheet or fods or overlay or open"; node scripts/audit-0610/i18n_parity.mjs.
+BUILD RESULT: NOT RUN — không đổi build.
+TEST RESULTS: PASS — ô logic 28/28 GIONG HET, TONG SO O LECH=0 (lan06 19.518.307 ô logic sau bung). Đo mỗi đường một tiến trình riêng, hai thứ tự, min: lan06 đắp 30,71 s → 2,90 s (cắt 4,93 + đắp 2,90 + tối ưu 0,17; tổng 35,80 → 8,45). lan01 đắp 23,59 s → 2,84 s (tổng 24,20 → 3,20). Cả 28 tệp đắp 97,91 → 49,87 s; tổng 115,71 → 67,78 s. Không tệp nào chậm >5% và >0,05 s (gần nhất lan09 8,37 → 8,74, +4,4%). npm test 3921/3921 PASS, 0 FAIL, exit 0. pytest lọc: 462 passed, 3 skipped, 869 deselected, 0 failed, exit 0. i18n VI=3234 EN=3234 missingVI=0 missingEN=0, exit 0. Test tập trung 12 passed. Đột biến (đều đã hoàn tác): (1) xlsx_overlay_skip_style_only_enabled luôn False — 6 FAIL gồm test_flag_defaults_on_and_zero_restores_full_walk. (2) clip_col = last_content không max(64) — 3 FAIL gồm test_keep_window_matches_fods_optimize_default, test_wide_dimension_clips KeyError (1, 10). (3) ô nội dung thiếu r không fallback — test_missing_r_on_content_cell_falls_back_to_full_walk FAIL. (4) bỏ cắt thân hàng layout — test_layout_ignores_style_only_font_beyond_keep_window FAIL 39.0 != 20.0. (5) nhảy `</sheetData>` thay `</row>` — LỌT 11/11 (mọi fixture một hàng); thêm test_second_row_content_survives_first_row_style_tail thì FAIL KeyError (2, 1).
+KNOWN FAILURES: Không. i18n còn 21 khóa emptyOrIdentical (tên font/tên riêng), không phải khóa thiếu.
+RISKS: Tệp dimension rộng mà mọi cột đều có nội dung sẽ hunt `<v>`/`<f>`/`<is>` rồi vẫn duyệt đủ; corpus 28 tệp không có dạng đó. Layout bỏ font chỉ xuất hiện sau cột 64 trên sheet dimension rộng — cùng quy tắc Swift contentBounds; test layout bắt font TNR 23 ở cột 100.
+DEPENDENCIES/BLOCKERS: None. S5 chưa gộp; S6 nối tiếp trên cùng nhánh.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Review rồi merge grok/s5-fods-trim (S5+S6). Không push từ phiếu này.
+
+---
+# Agent Handoff
+TASK: GROK-S5 — cắt FODS trước khi đắp metadata (lan06)
+AGENT/ROLE: Grok / Sheet open path
+BRANCH: grok/s5-fods-trim
+WORKTREE: E:\VNOffice-grok-s5
+OBJECTIVE: Với XLSX đường P1, chạy optimize_fods_streaming trước native_overlay khi FODS là đuôi style rộng, để bước đắp của lan06 không đi trên 146 MB. Kết quả từng ô logic phải giống đường đắp-rồi-cắt. Cờ VNO_XLSX_TRIM_BEFORE_OVERLAY mặc định bật; chỉ =0 khôi phục thứ tự cũ.
+FINDINGS: Heuristic đúng chỉ khớp lan06 trong 28 tệp (FODS ≥ 20 MiB, ≥ 100000 ô, ≥ 80 ô/hàng). lan14/lan16 lớn nhưng tỷ lệ ô/hàng thấp nên không cắt trước. Một ô number-columns-repeated > 64 bị cắt trước sẽ lệch bump cột 65 so với đắp rồi cắt; lan06 lãng phí bằng hàng triệu ô rời, không phải một repeat khổng lồ, nên heuristic đếm số ô. Đo công bằng cùng máy (bản HEAD có đủ excel_row_heights.json, font_descent_table.json, excel_char_widths.json cạnh module): 28/28 trùng số ký tự và từng ô logic sau khi bung number-columns-repeated / number-rows-repeated, thuộc tính table cũng trùng tên. Lượt đo đầu thiếu ba JSON đó lệch layout và bị loại.
+IMPLEMENTATION SUMMARY: main.py cắt trước overlay khi nguồn là .xlsx, không phải đường legacy, và should_trim_fods_before_overlay đúng; lần optimize sau overlay vẫn chạy. Thêm vỏ worksheet (bỏ thân sheetData, giữ thẻ anh em), bỏ ET.fromstring cho resolvedComments khi sheet không chứa chuỗi đó, regex drawing cho sheet ≥ 512 KiB, và lọc map metadata theo bề rộng hàng FODS khi map > 4096 cột. Prefetch vẫn dựng native format và metadata_rows_native. Đường legacy không đổi. Không sửa adapters/libreoffice/writer.
+FILES CHANGED: adapters/libreoffice/common/ooxml_zip_patch.py; main.py; tests/test_sheet_fods_trim_before_overlay.py; tests/test_sheet_chart_overlay_index.py; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: so ô logic streaming 28 tệp LAN (prefetch ngoài đồng hồ, tốt nhất trong 2 lượt); python -m pytest tests/test_sheet_fods_trim_before_overlay.py tests/test_sheet_chart_overlay_index.py; ba phép đột biến rồi hoàn tác; npm test; python -m pytest tests -q -k "sheet or fods or overlay or open"; node scripts/audit-0610/i18n_parity.mjs.
+BUILD RESULT: NOT RUN — không đổi build.
+TEST RESULTS: PASS — ô logic 28/28 GIONG, lech_hang=0, attr_lech=0 (lan06 204490627 ô logic). Thời gian đắp+cắt, prefetch loại: lan06 27.701 s → 5.527 s (cắt 4.570 + đắp 0.807 + cắt lại 0.150); cả 28 tệp 89.648 s → 50.127 s. Chỉ lan06 có trim > 0. Chậm nhất lan11 2.183 → 2.199 (tỷ lệ 1.0073, +0.73%); lan04 0.741 → 0.744 (1.0040). Không tệp nào chậm quá 5%. Số ký tự hai bản bằng nhau trên 28/28. npm test 3921/3921 PASS, 0 FAIL, exit 0. pytest lọc: 450 passed, 3 skipped, 869 deselected, 0 failed, exit 0. i18n VI=3234 EN=3234 missingVI=0 missingEN=0, exit 0. Test tập trung sau khi hoàn tác đột biến: 10 passed. Đột biến (đều đã hoàn tác): (1) should_trim_fods_before_overlay trả False — test_wide_style_tail_is_lan06_shape_not_a_dense_grid FAIL, AssertionError: False is not true, 1 failed in 4.03s. (2) keep_limit = 100000 trong optimize_fods_streaming — test_trim_first_matches_overlay_first_on_every_logical_cell FAIL, AssertionError cột (Data, 1, 100) còn lại, 1 failed in 3.82s. (3) xlsx_trim_before_overlay_enabled luôn True — test_flag_defaults_on_and_zero_restores_old_order FAIL, AssertionError: True is not false, 1 failed in 3.80s. Hai lần thử trước đó không được tính: return False trên _p1_opt_cell_has_content không làm test đổi vì đường trong tiến trình dùng hàm lồng cell_has_content; return False trên hàm lồng đó cũng không làm test đổi vì ô trong cửa sổ giữ vẫn giữ nguyên XML.
+KNOWN FAILURES: Không. i18n còn 21 khóa emptyOrIdentical (tên font/tên riêng), không phải khóa thiếu.
+RISKS: Tệp tương lai ≥ 20 MiB và ≥ 80 ô/hàng sẽ bị cắt trước; bất biến bump cột 65 đã được fixture ô rời và 28 tệp thật kiểm. Shell, regex drawing và lọc span nằm cùng bản vá; so ô logic với HEAD công bằng không thấy lệch. Test đơn vị không chạy pool tiến trình của lần cắt 146 MB; lần đó được chứng minh bằng so 28 tệp.
 DEPENDENCIES/BLOCKERS: None.
-CORE PATCH ID (if any): None (không can thiệp LibreOffice Core, xử lý hoàn toàn tại tầng VN Adapter).
-NEXT ACTION: Review và merge nhánh agy/u1-hien-thi vào vn-main.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Review rồi merge grok/s5-fods-trim. Không push từ phiếu này.
 
 ---
 

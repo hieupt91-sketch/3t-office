@@ -37,6 +37,7 @@ import os
 import posixpath
 import re
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -1115,9 +1116,12 @@ def _parse_fods_resolved_comments(fods_xml: str | None) -> dict[str, dict[str, b
 def _parse_xlsx_resolved_comments(xlsx_bytes: bytes) -> dict[str, dict[str, bool]]:
     result: dict[str, dict[str, bool]] = {}
     namespace = "https://vnoffice.vn/ns/spreadsheet/1.0"
+    # ElementTree trên sheet đã giải nén (lan06: 76 MB) mất ~3 s dù tệp không có marker.
+    # Chuỗi nén của cả gói zip không dùng được: deflate có thể giấu chữ này.
+    marker = b"resolvedComments"
     for sheet_name, sheet_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
         sheet_bytes = read_zip_entry(xlsx_bytes, sheet_path)
-        if not sheet_bytes:
+        if not sheet_bytes or marker not in sheet_bytes:
             continue
         try:
             root = ET.fromstring(sheet_bytes)
@@ -2502,10 +2506,9 @@ def parse_conditional_formatting_from_xlsx(xlsx_bytes: bytes) -> dict[str, list[
     dxf_colors = _parse_dxf_fill_colors(styles_entry.decode("utf-8", errors="replace") if styles_entry else "")
     result: dict[str, list[dict]] = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        entry = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry:
+        xml = _worksheet_shell(xlsx_bytes, entry_path)
+        if not xml:
             continue
-        xml = entry.decode("utf-8", errors="replace")
         rules = []
         for cf_match in re.finditer(r'<(?:\w+:)?conditionalFormatting\b([^>]*)>([\s\S]*?)</(?:\w+:)?conditionalFormatting\s*>', xml, re.IGNORECASE):
             sqref = _cf_attrs(cf_match.group(1)).get("sqref", "")
@@ -3248,10 +3251,7 @@ def _overlay_scenarios_from_xlsx(xlsx_bytes: bytes, fods_xml: str) -> str:
         return fods_xml
     scenarios_by_sheet = {}
     for sheet_name, entry_path in sheet_entries.items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        scenarios = parse_scenarios_from_worksheet(entry_bytes.decode("utf-8", errors="replace"))
+        scenarios = parse_scenarios_from_worksheet(_worksheet_shell(xlsx_bytes, entry_path))
         if scenarios:
             scenarios_by_sheet[sheet_name] = scenarios
     if not scenarios_by_sheet:
@@ -3306,8 +3306,8 @@ def overlay_page_margins_to_fods(xlsx_bytes: bytes, fods_xml: str) -> str:
     """Native XLSX margins are authoritative; ODF uses different header spacing."""
     margins_by_sheet = {}
     for name, entry in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        content = read_zip_entry(xlsx_bytes, entry)
-        match = re.search(r'<pageMargins\b([^>]*)/\s*>', content.decode('utf-8', errors='replace') if content else '', re.IGNORECASE)
+        content = _worksheet_shell(xlsx_bytes, entry)
+        match = re.search(r'<pageMargins\b([^>]*)/\s*>', content, re.IGNORECASE)
         if not match:
             continue
         attrs = _xml_attrs(match.group(1))
@@ -6135,6 +6135,27 @@ def _fods_pivot_charts(source_fods: str | None) -> dict[str, list[str]]:
     return result
 
 
+# Sheet lớn: ElementTree cả worksheet (lan06 sheet3 = 76 MB) chỉ để lấy r:id của <drawing> mất ~3 s.
+# Dưới ngưỡng này vẫn parse như cũ để các bài test nhỏ đếm đúng một lần fromstring.
+_DRAWING_INDEX_REGEX_MIN_BYTES = 512 * 1024
+_DRAWING_TAG_RE = re.compile(br"<(?:[\w.-]+:)?drawing\b([^>]*)>", re.IGNORECASE)
+_DRAWING_ID_RE = re.compile(
+    br"(?:^|[\s])(?:[\w.-]+:)?id\s*=\s*([\"'])([^\"']*)\1",
+    re.IGNORECASE,
+)
+
+
+def _drawing_rid_from_sheet_bytes(data: bytes) -> str:
+    """r:id của thẻ drawing đầu tiên. Cùng thẻ mà ElementTree gặp trước khi vào sheetData."""
+    match = _DRAWING_TAG_RE.search(data)
+    if not match:
+        return ""
+    found = _DRAWING_ID_RE.search(match.group(1))
+    if not found:
+        return ""
+    return found.group(2).decode("utf-8", errors="replace")
+
+
 def _xlsx_sheet_drawing_rids(xlsx_bytes: bytes) -> dict[str, tuple[str, str]] | None:
     """Cache worksheet drawing relationship IDs unless the shared path is disabled."""
     if os.environ.get("VNO_XLSX_SHARED_DRAWING_INDEX") == "0":
@@ -6144,20 +6165,25 @@ def _xlsx_sheet_drawing_rids(xlsx_bytes: bytes) -> dict[str, tuple[str, str]] | 
         return cached
     result: dict[str, tuple[str, str]] = {}
     try:
-        with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as package:
-            for sheet_name, sheet_part in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
+        for sheet_name, sheet_part in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
+            data = read_zip_entry(xlsx_bytes, sheet_part)
+            if not data:
+                continue
+            if len(data) >= _DRAWING_INDEX_REGEX_MIN_BYTES:
+                drawing_rid = _drawing_rid_from_sheet_bytes(data)
+            else:
                 try:
-                    sheet_root = ET.fromstring(package.read(sheet_part))
-                except (KeyError, ET.ParseError):
+                    sheet_root = ET.fromstring(data)
+                except ET.ParseError:
                     result = None
                     break
                 drawing_rid = next((
                     value for node in sheet_root.iter() if node.tag.rsplit("}", 1)[-1] == "drawing"
                     for key, value in node.attrib.items() if key.rsplit("}", 1)[-1] == "id"
                 ), "")
-                if drawing_rid:
-                    result[sheet_name] = (sheet_part, drawing_rid)
-    except (OSError, zipfile.BadZipFile):
+            if drawing_rid:
+                result[sheet_name] = (sheet_part, drawing_rid)
+    except (OSError, zipfile.BadZipFile, ValueError):
         result = None
     _index_memo_put("sheet_drawing_rids", xlsx_bytes, result)
     return result
@@ -6845,10 +6871,7 @@ def overlay_sheet_xlsx_print_options(xlsx_bytes: bytes, fods_xml: str | None) ->
     xml = fods_xml or ""
     by_sheet: dict[str, dict] = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        options = parse_print_options_from_sheet_xml(entry_bytes.decode("utf-8", errors="replace"))
+        options = parse_print_options_from_sheet_xml(_worksheet_shell(xlsx_bytes, entry_path))
         if options:
             by_sheet[sheet_name] = options
     return apply_print_options_to_fods(xml, by_sheet)
@@ -6982,9 +7005,9 @@ def apply_page_setup_metadata_to_fods(fods_xml: str, metadata_by_sheet: dict[str
 def overlay_sheet_xlsx_page_setup(xlsx_bytes: bytes, fods_xml: str | None) -> str:
     metadata = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        raw = read_zip_entry(xlsx_bytes, entry_path)
-        if raw:
-            parsed = parse_page_setup_metadata_from_sheet_xml(raw.decode("utf-8", errors="replace"))
+        shell = _worksheet_shell(xlsx_bytes, entry_path)
+        if shell:
+            parsed = parse_page_setup_metadata_from_sheet_xml(shell)
             if parsed:
                 metadata[sheet_name] = parsed
     return apply_page_setup_metadata_to_fods(fods_xml or "", metadata)
@@ -8953,9 +8976,38 @@ def postprocess_sheet_xlsx(
     return patch_ooxml_zip(xlsx_bytes, replacements)
 
 
+# Một lần mở XLSX đọc đi đọc lại cùng một sheet (lan06: sheet3 ~76 MB, hơn mười helper).
+# Cache theo đúng đối tượng bytes đang mở; đổi file là bỏ. Không giữ sau khi overlay trả về.
+_ZIP_ENTRY_CACHE_LOCK = threading.Lock()
+_ZIP_ENTRY_CACHE_BLOB: bytes | None = None
+_ZIP_ENTRY_CACHE: dict[str, bytes] = {}
+# Vỏ worksheet: bỏ phần thân sheetData. Lề, pane, page setup, autofilter, scenarios,
+# tab color, conditional formatting nằm ngoài sheetData. Giải nén 76 MB một lần thay vì mười lần.
+_ZIP_SHELL_CACHE: dict[str, str] = {}
+
+
+def _clear_zip_entry_cache() -> None:
+    global _ZIP_ENTRY_CACHE_BLOB, _ZIP_ENTRY_CACHE, _ZIP_SHELL_CACHE
+    with _ZIP_ENTRY_CACHE_LOCK:
+        _ZIP_ENTRY_CACHE_BLOB = None
+        _ZIP_ENTRY_CACHE = {}
+        _ZIP_SHELL_CACHE = {}
+
+
 def _read_zip_entry(zip_bytes: bytes, entry_name: str) -> bytes:
+    global _ZIP_ENTRY_CACHE_BLOB, _ZIP_ENTRY_CACHE, _ZIP_SHELL_CACHE
+    with _ZIP_ENTRY_CACHE_LOCK:
+        if _ZIP_ENTRY_CACHE_BLOB is zip_bytes and entry_name in _ZIP_ENTRY_CACHE:
+            return _ZIP_ENTRY_CACHE[entry_name]
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as package:
-        return package.read(entry_name)
+        data = package.read(entry_name)
+    with _ZIP_ENTRY_CACHE_LOCK:
+        if _ZIP_ENTRY_CACHE_BLOB is not zip_bytes:
+            _ZIP_ENTRY_CACHE_BLOB = zip_bytes
+            _ZIP_ENTRY_CACHE = {}
+            _ZIP_SHELL_CACHE = {}
+        _ZIP_ENTRY_CACHE[entry_name] = data
+    return data
 
 
 def read_zip_entry(zip_bytes: bytes, entry_name: str) -> bytes | None:
@@ -8964,6 +9016,38 @@ def read_zip_entry(zip_bytes: bytes, entry_name: str) -> bytes | None:
         return _read_zip_entry(zip_bytes, entry_name)
     except (KeyError, zipfile.BadZipFile, OSError, ValueError):
         return None
+
+
+def _strip_sheet_data_body(xml: str) -> str:
+    """Bỏ thân `<sheetData>` nhưng giữ thẻ mở/đóng và mọi thẻ anh em."""
+    start = xml.find("<sheetData")
+    if start < 0:
+        return xml
+    open_end = xml.find(">", start)
+    if open_end < 0 or xml[open_end - 1] == "/":
+        return xml
+    close = xml.find("</sheetData", open_end + 1)
+    if close < 0:
+        return xml
+    return xml[: open_end + 1] + xml[close:]
+
+
+def _worksheet_shell(xlsx_bytes: bytes, entry_name: str) -> str:
+    """Worksheet đã giải mã, không còn ô. Cùng các thẻ ngoài sheetData với bản đầy đủ.
+
+    Ô lưu `<` thành `&lt;`, nên pageMargins / drawing / conditionalFormatting không nằm trong thân.
+    """
+    global _ZIP_SHELL_CACHE
+    with _ZIP_ENTRY_CACHE_LOCK:
+        if _ZIP_ENTRY_CACHE_BLOB is xlsx_bytes and entry_name in _ZIP_SHELL_CACHE:
+            return _ZIP_SHELL_CACHE[entry_name]
+    data = read_zip_entry(xlsx_bytes, entry_name) or b""
+    text = data.decode("utf-8", errors="replace") if data else ""
+    shell = _strip_sheet_data_body(text)
+    with _ZIP_ENTRY_CACHE_LOCK:
+        if _ZIP_ENTRY_CACHE_BLOB is xlsx_bytes:
+            _ZIP_SHELL_CACHE[entry_name] = shell
+    return shell
 
 
 def docx_theme_fonts(docx_bytes: bytes) -> dict:
@@ -15473,6 +15557,20 @@ def overlay_sheet_xlsx_fods_p1(
     skip_initial_xf: bool = False,
 ) -> str:
     """P1 equivalent of :func:`overlay_sheet_xlsx_fods` with a faster metadata pass."""
+    try:
+        return _overlay_sheet_xlsx_fods_p1_run(
+            xlsx_bytes, fods_xml, skip_initial_xf=skip_initial_xf
+        )
+    finally:
+        _clear_zip_entry_cache()
+
+
+def _overlay_sheet_xlsx_fods_p1_run(
+    xlsx_bytes: bytes,
+    fods_xml: str | None,
+    *,
+    skip_initial_xf: bool = False,
+) -> str:
     profile = os.environ.get("VNO_PERF_DEBUG") == "1"
 
     def timed(name, callback, *args, **kwargs):
@@ -15873,6 +15971,14 @@ def _native_format_cells_from_xf_indices(
     xlsx_bytes: bytes,
     cells_by_sheet: dict[str, dict[tuple[int, int], int]],
 ) -> dict[str, dict[tuple[int, int], dict]]:
+    """Map every styled cell to its native format. Memoized: prefetch fills it, overlay reuses it.
+
+    The map is fully determined by the workbook bytes (styles + the cached xf index). Callers pass
+    that same xf index; a different index for the same bytes is not used.
+    """
+    cached = _index_memo_get("native_format_cells", xlsx_bytes)
+    if cached is not _INDEX_MISS:
+        return cached
     configs_by_xf = _xlsx_native_formats_by_xf(xlsx_bytes)
     targets_by_sheet: dict[str, dict[tuple[int, int], dict]] = {}
     for sheet_name, cells in cells_by_sheet.items():
@@ -15883,6 +15989,7 @@ def _native_format_cells_from_xf_indices(
         }
         if targets:
             targets_by_sheet[sheet_name] = targets
+    _index_memo_put("native_format_cells", xlsx_bytes, targets_by_sheet)
     return targets_by_sheet
 
 
@@ -16426,6 +16533,10 @@ _P1_GROUP_METADATA_RUNS = os.environ.get("VNO_XLSX_GROUP_METADATA_RUNS") != "0"
 # do kich hoat nhanh "giu them" trong bo toi uu, lam ket qua cuoi khac ban khong gom.
 # Gioi han 64 giu ket qua y het ban cu ma van giam so the XML hang tram lan.
 _P1_GROUP_METADATA_MAX_RUN = 64
+# Cột giữ ô chỉ-có-định-dạng khi bỏ đuôi XLSX: khớp max_style_only_col_repeat mặc định
+# của optimize_fods_streaming. FODS còn style tới cột 64 nên overlay phải còn xf tương
+# ứng; ngoài cửa sổ đó optimize cắt, không còn là ô logic.
+_XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS = 64
 # Chieu cao hang Excel (_excel_row_height_from_cells) chi la phep max tren danh sach
 # `explicit`, nen hai o co cung (xf, descent cot) dong gop y het nhau. Vung o rong
 # chi-co-dinh-dang trai het 16383 cot (lan01 sheet "Nguon le phi": 2.738.367 o) vi the
@@ -16571,8 +16682,230 @@ def _p1_coordinate_key(coordinate: str) -> tuple[int, int] | None:
     return int(row_text), column
 
 
-def _iter_xlsx_cell_parts_p1(sheet_xml: str, *, body_as_span: bool = False):
-    """Yield XLSX cell attributes and either body text or body offsets."""
+def xlsx_overlay_skip_style_only_enabled() -> bool:
+    """Mặc định bật. VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY=0 duyệt đủ mọi ô XLSX."""
+    return os.environ.get("VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY", "1").strip() != "0"
+
+
+def _p1_cell_r_column(attrs_text: str) -> int | None:
+    """Cột từ r=\"A1\" trong chuỗi thuộc tính ô (sau `<c`). None nếu thiếu r."""
+    idx = attrs_text.find('r="')
+    quote = '"'
+    if idx < 0:
+        idx = attrs_text.find("r='")
+        quote = "'"
+        if idx < 0:
+            return None
+    if idx > 0 and _is_xml_name_char(attrs_text[idx - 1]):
+        idx = 0
+        length = len(attrs_text)
+        while True:
+            found = attrs_text.find("r=", idx)
+            if found < 0:
+                return None
+            if found > 0 and _is_xml_name_char(attrs_text[found - 1]):
+                idx = found + 1
+                continue
+            k = found + 2
+            while k < length and attrs_text[k] in " \t":
+                k += 1
+            if k >= length or attrs_text[k] not in "\"'":
+                idx = found + 1
+                continue
+            quote = attrs_text[k]
+            start = k + 1
+            end = attrs_text.find(quote, start)
+            if end < 0:
+                return None
+            key = _p1_coordinate_key(attrs_text[start:end])
+            return None if key is None else key[1]
+    start = idx + 3
+    end = attrs_text.find(quote, start)
+    if end < 0:
+        return None
+    key = _p1_coordinate_key(attrs_text[start:end])
+    return None if key is None else key[1]
+
+
+def _xlsx_dimension_last_column(sheet_xml: str) -> int | None:
+    """Cột phải của `<dimension ref>` trước sheetData. None nếu không có."""
+    data_at = sheet_xml.find("<sheetData")
+    head = sheet_xml if data_at < 0 else sheet_xml[:data_at]
+    match = re.search(r'<dimension\b[^>]*\bref="([^"]+)"', head, re.IGNORECASE)
+    if not match:
+        return None
+    key = _p1_coordinate_key(match.group(1).split(":")[-1])
+    return None if key is None else key[1]
+
+
+_CONTENT_CHILD_NEXT = frozenset(" \t\r\n/>")
+
+
+def _xlsx_cell_open_containing(sheet_xml: str, inner_pos: int) -> int:
+    """Vị trí `<c` của ô chứa inner_pos, hoặc -1."""
+    search = inner_pos
+    length = len(sheet_xml)
+    while search > 0:
+        start = sheet_xml.rfind("<c", 0, search)
+        if start < 0:
+            return -1
+        boundary = start + 2
+        if boundary < length and sheet_xml[boundary] in " \t\r\n>/":
+            opening_end = sheet_xml.find(">", boundary)
+            if 0 <= opening_end < inner_pos:
+                attrs_end = opening_end
+                while attrs_end > boundary and sheet_xml[attrs_end - 1] in " \t\r\n":
+                    attrs_end -= 1
+                if not (attrs_end > boundary and sheet_xml[attrs_end - 1] == "/"):
+                    close = sheet_xml.find("</c>", opening_end + 1)
+                    if close >= inner_pos:
+                        return start
+        search = start
+    return -1
+
+
+def _xlsx_last_content_column(sheet_xml: str) -> tuple[int, bool]:
+    """Cột nội dung cuối (ô có phần tử con `<v>`/`<f>`/`<is>`). fallback=True khi ô nội dung thiếu r.
+
+    `<c r="…" s="…"/>` và `<c …></c>` là chỉ-có-định-dạng, không tính. Một lượt find
+    từng kim, không dựng DOM, không đi qua từng ô tự đóng.
+    """
+    last_col = 0
+    fallback = False
+    length = len(sheet_xml)
+    for needle in ("<v", "<f", "<is"):
+        pos = 0
+        nlen = len(needle)
+        while True:
+            hit = sheet_xml.find(needle, pos)
+            if hit < 0:
+                break
+            pos = hit + nlen
+            if pos >= length or sheet_xml[pos] not in _CONTENT_CHILD_NEXT:
+                continue
+            start = _xlsx_cell_open_containing(sheet_xml, hit)
+            if start < 0:
+                continue
+            opening_end = sheet_xml.find(">", start + 2)
+            if opening_end < 0:
+                continue
+            col = _p1_cell_r_column(sheet_xml[start + 2 : opening_end])
+            if col is None:
+                fallback = True
+                continue
+            if col > last_col:
+                last_col = col
+    return last_col, fallback
+
+
+#: Ô chỉ-có-định-dạng `<c r="BZ1" s="7"/>` chỉ chứa chữ HOA, số, dấu nháy và `r`/`s`
+#: — không có chữ thường `v`/`f`/`i` nào. Nên một lượt quét ba chữ đó mà không thấy
+#: gì là bằng chứng ĐỦ rằng đoạn không có `<v>`/`<f>`/`<is>`. Thấy thì mới xét kỹ
+#: (thuộc tính `vm=` của ô cũng khớp, nhưng hiếm, và đoán sai phía an toàn = không cắt).
+_CONTENT_CHAR_HINT = re.compile("[vfi]")
+
+
+def _xlsx_span_has_content_cell(text: str, start: int, end: int) -> bool:
+    """True nếu đoạn [start, end) còn ô CÓ NỘI DUNG (`<v>`/`<f>`/`<is>`).
+
+    Vì sao cần: bản cắt nhảy thẳng tới `</row>` khi gặp ô vượt cột cắt, nên nếu
+    một hàng ghi LỘN THỨ TỰ cột (ô cột lớn đứng trước ô nội dung cột nhỏ) thì
+    phần còn lại của hàng bị bỏ -> MẤT Ô. Excel luôn ghi tăng dần nên tệp Excel
+    không chạm phải, nhưng POI/PHPExcel/xuất từ Google Sheets thì không bảo đảm.
+
+    Rẻ hơn hẳn việc lặp từng ô ở tầng Python qua hàng triệu ô chỉ-có-định-dạng,
+    nên vẫn giữ được phần lãi tốc độ. Một lượt quét `[vfi]` loại xong trường hợp
+    thường (đuôi toàn ô chỉ-có-định-dạng); ba lượt chính xác chỉ chạy khi lượt
+    đầu thấy nghi. Quét 3 lượt trên MỌI hàng tốn 3,1 s riêng lan06 — đã đo.
+    """
+    if _CONTENT_CHAR_HINT.search(text, start, end) is None:
+        return False
+    for needle in ("<v", "<f", "<is"):
+        nlen = len(needle)
+        pos = text.find(needle, start, end)
+        while pos >= 0:
+            after = pos + nlen
+            if after < end and text[after] in _CONTENT_CHILD_NEXT:
+                return True
+            pos = text.find(needle, after, end)
+    return False
+
+
+def _xlsx_style_only_clip_column(sheet_xml: str) -> int | None:
+    """Cột cắt đuôi chỉ-có-định-dạng, hoặc None = duyệt đủ.
+
+    Chỉ cắt khi dimension trải rộng hơn cửa sổ giữ (64) — lưới dày như lan14
+    (AW = 49) không bị quét thêm. Ô nội dung thiếu r -> đường đầy đủ, không đoán cột.
+    """
+    if not xlsx_overlay_skip_style_only_enabled():
+        return None
+    dim_col = _xlsx_dimension_last_column(sheet_xml)
+    if dim_col is None or dim_col <= _XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS:
+        return None
+    last_content, fallback = _xlsx_last_content_column(sheet_xml)
+    if fallback:
+        return None
+    return max(last_content, _XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS)
+
+
+def _xlsx_clip_row_body_style_only_tail(body: str, clip_col: int) -> str:
+    """Bỏ đuôi chỉ-có-định-dạng sau clip_col. Excel ghi ô trái-sang-phải nên cắt tại ô đầu tiên vượt cửa sổ.
+
+    Hàng ghi lộn thứ tự cột thì KHÔNG cắt (trả nguyên), xem
+    `_xlsx_span_has_content_cell`: cắt ở đó sẽ mất ô có nội dung.
+    """
+    if not body:
+        return body
+    pos = 0
+    length = len(body)
+    while pos < length:
+        start = body.find("<c", pos)
+        if start < 0:
+            return body
+        boundary = start + 2
+        if boundary < length and body[boundary] not in " \t\r\n>/":
+            pos = boundary
+            continue
+        opening_end = body.find(">", boundary)
+        if opening_end < 0:
+            return body
+        attrs_end = opening_end
+        while attrs_end > boundary and body[attrs_end - 1] in " \t\r\n":
+            attrs_end -= 1
+        self_close = attrs_end > boundary and body[attrs_end - 1] == "/"
+        attrs = body[boundary : attrs_end - 1] if self_close else body[boundary:opening_end]
+        col = _p1_cell_r_column(attrs)
+        if col is not None and col > clip_col:
+            # Hàng lộn thứ tự: phần sắp bỏ vẫn còn ô nội dung -> không cắt hàng này.
+            if _xlsx_span_has_content_cell(body, start, length):
+                return body
+            if self_close:
+                return body[:start]
+            close = body.find("</c>", opening_end + 1)
+            if close < 0:
+                return body[:start]
+            if "<" not in body[opening_end + 1 : close]:
+                return body[:start]
+            pos = close + 4
+            continue
+        if self_close:
+            pos = opening_end + 1
+            continue
+        close = body.find("</c>", opening_end + 1)
+        if close < 0:
+            return body
+        pos = close + 4
+    return body
+
+
+def _iter_xlsx_cell_parts_p1(
+    sheet_xml: str, *, body_as_span: bool = False, clip_col: int | None = None
+):
+    """Yield XLSX cell attributes and either body text or body offsets.
+
+    clip_col: bỏ ô chỉ-có-định-dạng sau cột này (nhảy tới `</row>`). Ô thiếu r
+    không nhảy — không đoán cột.
+    """
     cursor = 0
     length = len(sheet_xml)
     while cursor < length:
@@ -16589,26 +16922,50 @@ def _iter_xlsx_cell_parts_p1(sheet_xml: str, *, body_as_span: bool = False):
         attrs_end = opening_end
         while attrs_end > boundary and sheet_xml[attrs_end - 1] in " \t\r\n":
             attrs_end -= 1
-        if attrs_end > boundary and sheet_xml[attrs_end - 1] == "/":
+        self_close = attrs_end > boundary and sheet_xml[attrs_end - 1] == "/"
+        if self_close:
+            attrs = sheet_xml[boundary : attrs_end - 1]
+            if clip_col is not None:
+                col = _p1_cell_r_column(attrs)
+                if col is not None and col > clip_col:
+                    row_close = sheet_xml.find("</row>", opening_end)
+                    if row_close < 0:
+                        return
+                    # Hàng lộn thứ tự: còn ô nội dung phía sau -> không nhảy, duyệt tiếp
+                    # bình thường (trả cả ô chỉ-có-định-dạng này, đúng như khi không cắt).
+                    if not _xlsx_span_has_content_cell(sheet_xml, opening_end, row_close):
+                        cursor = row_close + 6
+                        continue
             if body_as_span:
-                yield sheet_xml[boundary : attrs_end - 1], opening_end + 1, opening_end + 1
+                yield attrs, opening_end + 1, opening_end + 1
             else:
-                yield sheet_xml[boundary : attrs_end - 1], ""
+                yield attrs, ""
             cursor = opening_end + 1
             continue
         close = sheet_xml.find("</c>", opening_end + 1)
         if close < 0:
             return
+        attrs = sheet_xml[boundary:opening_end]
+        if clip_col is not None:
+            col = _p1_cell_r_column(attrs)
+            if col is not None and col > clip_col and "<" not in sheet_xml[opening_end + 1 : close]:
+                row_close = sheet_xml.find("</row>", close)
+                if row_close < 0:
+                    return
+                # Hàng lộn thứ tự: xem ghi chú ở nhánh ô tự đóng phía trên.
+                if not _xlsx_span_has_content_cell(sheet_xml, close, row_close):
+                    cursor = row_close + 6
+                    continue
         if body_as_span:
-            yield sheet_xml[boundary:opening_end], opening_end + 1, close
+            yield attrs, opening_end + 1, close
         else:
-            yield sheet_xml[boundary:opening_end], sheet_xml[opening_end + 1 : close]
+            yield attrs, sheet_xml[opening_end + 1 : close]
         cursor = close + 4
 
 
-def _iter_xlsx_cell_spans_p1(sheet_xml: str):
+def _iter_xlsx_cell_spans_p1(sheet_xml: str, clip_col: int | None = None):
     """Yield cell attribute text plus source offsets without copying cell bodies."""
-    yield from _iter_xlsx_cell_parts_p1(sheet_xml, body_as_span=True)
+    yield from _iter_xlsx_cell_parts_p1(sheet_xml, body_as_span=True, clip_col=clip_col)
 
 
 def _p1_split_xlsx_cell_chunks(sheet_xml: str, count: int) -> list[str]:
@@ -16638,16 +16995,19 @@ def _p1_split_xlsx_cell_chunks(sheet_xml: str, count: int) -> list[str]:
 
 
 def _p1_parse_metadata_chunk(args):
-    sheet_xml, format_by_xf, include_xf = args
+    sheet_xml, format_by_xf, include_xf, clip_col = args
     formats: dict[tuple[int, int], str] = {}
     shared_refs: dict[tuple[int, int], int] = {}
     direct_strings: dict[tuple[int, int], str] = {}
     xfs: dict[tuple[int, int], int] = {}
     lazy_body = os.environ.get("VNO_XLSX_LAZY_METADATA_CELL_BODY") != "0"
     cell_parts = (
-        _iter_xlsx_cell_spans_p1(sheet_xml)
+        _iter_xlsx_cell_spans_p1(sheet_xml, clip_col=clip_col)
         if lazy_body
-        else ((attrs, body, None) for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml))
+        else (
+            (attrs, body, None)
+            for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml, clip_col=clip_col)
+        )
     )
     for attrs_text, body_start, body_end in cell_parts:
         body = None if lazy_body else body_start
@@ -16757,15 +17117,36 @@ def _p1_apply_metadata_row(
     xf_targets: dict[int, int],
     native_format_targets: dict[int, dict] | None = None,
 ) -> str:
-    columns = {}
-    for source, kind in (
+    sources = (
         (format_targets, "format"),
         (string_targets, "string"),
         (xf_targets, "xf"),
         (native_format_targets or {}, "native_format"),
-    ):
-        for col, value in source.items():
-            columns.setdefault(col, {})[kind] = value
+    )
+    columns = {}
+    # xlsx ghi style tới cột 16384 dù FODS đã cắt còn vài chục ô. Gộp cả map đó
+    # mỗi hàng là phần lớn của overlay_cell_metadata trên lan06 (~1,4 s).
+    huge = any(len(source) > 4096 for source, _kind in sources)
+    if huge:
+        span = 0
+        for cell_start, cell_end in _sheet_open_xml_blocks(
+            row_xml, ("table:table-cell", "table:covered-table-cell")
+        ):
+            span += _repeat_count(row_xml[cell_start:cell_end], "table:number-columns-repeated")
+        for source, kind in sources:
+            if span > 0 and len(source) > span * 4:
+                for col in range(1, span + 1):
+                    value = source.get(col)
+                    if value is not None:
+                        columns.setdefault(col, {})[kind] = value
+            else:
+                for col, value in source.items():
+                    if col <= span:
+                        columns.setdefault(col, {})[kind] = value
+    else:
+        for source, kind in sources:
+            for col, value in source.items():
+                columns.setdefault(col, {})[kind] = value
     pieces, cursor, column = [], 0, 1
     sorted_columns = sorted(columns)
     target_index = 0
@@ -16948,11 +17329,12 @@ def _xlsx_cells_with_metadata_p1(
             continue
         sheet_formats, sheet_strings, sheet_xfs = {}, {}, {}
         sheet_xml = entry.decode("utf-8", errors="replace")
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         chunks = _p1_split_xlsx_cell_chunks(
             sheet_xml,
             _P1_MAX_WORKERS if parallel and len(sheet_xml) > _P1_PARALLEL_FODS_CHARS else 1,
         )
-        tasks = [(chunk, format_by_xf, include_xf) for chunk in chunks]
+        tasks = [(chunk, format_by_xf, include_xf, clip_col) for chunk in chunks]
         if len(tasks) > 1:
             parsed_chunks = _p1_process_pool().map(_p1_parse_metadata_chunk, tasks)
             for parsed_formats, shared_refs, direct_strings, parsed_xfs in parsed_chunks:
@@ -17004,11 +17386,15 @@ def _xlsx_cells_with_xf_indices_p1(
             continue
         cells = {}
         sheet_xml = entry.decode("utf-8", errors="replace")
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         lazy_body = os.environ.get("VNO_XLSX_LAZY_METADATA_CELL_BODY") != "0"
         cell_parts = (
-            _iter_xlsx_cell_spans_p1(sheet_xml)
+            _iter_xlsx_cell_spans_p1(sheet_xml, clip_col=clip_col)
             if lazy_body
-            else ((attrs, body, None) for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml))
+            else (
+                (attrs, body, None)
+                for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml, clip_col=clip_col)
+            )
         )
         for attrs_text, _body_start, _body_end in cell_parts:
             coordinate_text, style_index, _kind = _p1_cell_attributes(attrs_text)
@@ -17050,7 +17436,8 @@ def prefetch_sheet_open_metadata(xlsx_bytes: bytes | None, *, include_xf: bool =
             except Exception:
                 layout_future = None
         formats, strings, xfs = _xlsx_cells_with_metadata_p1(xlsx_bytes, include_xf=include_xf, parallel=large)
-        _xlsx_metadata_row_maps(xlsx_bytes, include_xf, formats, strings, xfs)
+        native = _native_format_cells_from_xf_indices(xlsx_bytes, xfs) if include_xf else None
+        _xlsx_metadata_row_maps(xlsx_bytes, include_xf, formats, strings, xfs, native)
         if layout_future is not None:
             try:
                 _index_memo_put("layouts", xlsx_bytes, layout_future.result())
@@ -17059,6 +17446,8 @@ def prefetch_sheet_open_metadata(xlsx_bytes: bytes | None, *, include_xf: bool =
         return True
     except Exception:
         return False
+    finally:
+        _clear_zip_entry_cache()
 
 
 def _xlsx_metadata_row_maps(
@@ -17077,11 +17466,29 @@ def _xlsx_metadata_row_maps(
     cached = _index_memo_get(name, xlsx_bytes)
     if cached is not _INDEX_MISS:
         return cached
+    # Prefetch already grouped formats/strings/xfs. Reuse those three maps and only walk native cells.
+    base = (
+        _index_memo_get("metadata_rows", xlsx_bytes)
+        if native_formats is not None and include_xf
+        else _INDEX_MISS
+    )
+    if base is not _INDEX_MISS:
+        result = {
+            sheet_name: [maps[0], maps[1], maps[2], {}]
+            for sheet_name, maps in base.items()
+        }
+        for sheet_name, cells in native_formats.items():
+            rows: dict[int, dict] = {}
+            for (row, col), value in cells.items():
+                rows.setdefault(row, {})[col] = value
+            result.setdefault(sheet_name, [{}, {}, {}, {}])[3] = rows
+        _index_memo_put(name, xlsx_bytes, result)
+        return result
     result: dict[str, list[dict]] = {}
     mappings = (formats, strings, xfs, native_formats or {})
     for index, mapping in enumerate(mappings):
         for sheet_name, cells in mapping.items():
-            rows: dict[int, dict] = {}
+            rows = {}
             for (row, col), value in cells.items():
                 rows.setdefault(row, {})[col] = value
             result.setdefault(sheet_name, [{}, {}, {}, {}])[index] = rows
@@ -18697,6 +19104,7 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
         if not entry:
             continue
         sheet_xml = _unprefix_spreadsheetml(entry.decode("utf-8", errors="replace"))
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         columns: dict[str, float] = {}
         column_excel_px: dict[str, float] = {}
         rows: dict[str, float] = {}
@@ -18801,6 +19209,8 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
 
         for match in re.finditer(r"<row\b([^>]*?)(?:/>|>(.*?)</row>)", sheet_xml, re.IGNORECASE | re.S):
             attrs, body = match.group(1), match.group(2) or ""
+            if clip_col is not None:
+                body = _xlsx_clip_row_body_style_only_tail(body, clip_col)
             row = re.search(r'\br="(\d+)"', attrs)
             height = re.search(r'\bht="([\d.]+)"', attrs)
             if not row:
@@ -18992,10 +19402,9 @@ def parse_tab_colors_from_xlsx(xlsx_bytes: bytes) -> dict[str, str]:
     if not sheet_entries:
         return result
     for sheet_name, entry_path in sheet_entries.items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
+        sheet_xml = _worksheet_shell(xlsx_bytes, entry_path)
+        if not sheet_xml:
             continue
-        sheet_xml = entry_bytes.decode("utf-8", errors="replace")
         # <sheetPr><tabColor rgb="FFRRGGBB"/></sheetPr>
         match = re.search(r'<tabColor\b([^>]*)\/?>', sheet_xml, re.IGNORECASE)
         if match:
@@ -19158,10 +19567,7 @@ def _overlay_autofilter_from_xlsx(xlsx_bytes: bytes, fods_xml: str) -> str:
     table_refs = {sheet: {table["ref"] for table in tables} for sheet, tables in tables_by_sheet.items()}
     autofilter_by_sheet: dict[str, str] = {}
     for sheet_name, entry_path in sheet_entries.items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        ref = parse_autofilter_from_worksheet(entry_bytes.decode("utf-8", errors="replace"))
+        ref = parse_autofilter_from_worksheet(_worksheet_shell(xlsx_bytes, entry_path))
         if ref and ref not in table_refs.get(sheet_name, set()):
             autofilter_by_sheet[sheet_name] = ref
     xml = apply_autofilter_to_fods(fods_xml, autofilter_by_sheet)
@@ -19195,10 +19601,9 @@ def _parse_xlsx_tables(xlsx_bytes: bytes, sheet_entries: dict[str, str] | None =
     sheet_entries = sheet_entries or _resolve_xlsx_sheet_entries(xlsx_bytes)
     result: dict[str, list[dict]] = {}
     for sheet_name, sheet_path in sheet_entries.items():
-        sheet_xml_raw = read_zip_entry(xlsx_bytes, sheet_path)
-        if not sheet_xml_raw:
+        sheet_xml = _worksheet_shell(xlsx_bytes, sheet_path)
+        if not sheet_xml:
             continue
-        sheet_xml = sheet_xml_raw.decode("utf-8", errors="replace")
         table_rids = re.findall(r'<tablePart\b[^>]*\br:id="([^"]+)"', sheet_xml)
         if not table_rids:
             continue
@@ -19257,10 +19662,7 @@ def overlay_sheet_xlsx_freeze_panes(xlsx_bytes: bytes, fods_xml: str | None) -> 
         return xml
     freeze_by_sheet: dict[str, dict[str, int]] = {}
     for sheet_name, entry_path in sheet_entries.items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        freeze = parse_freeze_pane_from_sheet_xml(entry_bytes.decode("utf-8", errors="replace"))
+        freeze = parse_freeze_pane_from_sheet_xml(_worksheet_shell(xlsx_bytes, entry_path))
         if freeze:
             freeze_by_sheet[sheet_name] = freeze
     return apply_freeze_panes_to_fods(xml, freeze_by_sheet)
@@ -19271,10 +19673,7 @@ def overlay_sheet_xlsx_split_panes(xlsx_bytes: bytes, fods_xml: str | None) -> s
     xml = fods_xml or ""
     split_by_sheet: dict[str, dict[str, float | int]] = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        split = parse_split_pane_from_sheet_xml(entry_bytes.decode("utf-8", errors="replace"))
+        split = parse_split_pane_from_sheet_xml(_worksheet_shell(xlsx_bytes, entry_path))
         if split:
             split_by_sheet[sheet_name] = split
     return apply_split_panes_to_fods(xml, split_by_sheet)
@@ -31369,6 +31768,37 @@ def _p1_optimize_rows_chunk(args) -> str:
         cursor = row_end
     pieces.append(table_body[cursor:])
     return "".join(pieces)
+
+
+# Chỉ cắt trước khi đắp nếu FODS phình vì ô chỉ-có-định-dạng (lan06: ~3000 ô/hàng).
+# lan14 ~21 ô/hàng là nội dung thật: thêm một lượt optimize đầy đủ làm chậm quá 5%.
+_TRIM_BEFORE_OVERLAY_MIN_CHARS = 20 * 1024 * 1024
+_TRIM_BEFORE_OVERLAY_MIN_CELLS = 100_000
+_TRIM_BEFORE_OVERLAY_MIN_CELLS_PER_ROW = 80
+
+
+def xlsx_trim_before_overlay_enabled() -> bool:
+    """Mặc định bật. VNO_XLSX_TRIM_BEFORE_OVERLAY=0 quay về đắp rồi mới cắt."""
+    return os.environ.get("VNO_XLSX_TRIM_BEFORE_OVERLAY", "1").strip() != "0"
+
+
+def fods_has_wide_style_tail(fods_xml: str | None) -> bool:
+    """True khi phần lớn ô là đuôi định dạng trải ngang, không phải lưới dữ liệu dày."""
+    if not fods_xml or len(fods_xml) < _TRIM_BEFORE_OVERLAY_MIN_CHARS:
+        return False
+    cells = fods_xml.count("<table:table-cell")
+    if cells < _TRIM_BEFORE_OVERLAY_MIN_CELLS:
+        return False
+    rows = fods_xml.count("<table:table-row")
+    if rows <= 0:
+        return False
+    return cells // rows >= _TRIM_BEFORE_OVERLAY_MIN_CELLS_PER_ROW
+
+
+def should_trim_fods_before_overlay(fods_xml: str | None) -> bool:
+    if not xlsx_trim_before_overlay_enabled():
+        return False
+    return fods_has_wide_style_tail(fods_xml)
 
 
 def optimize_fods_streaming(fods_xml: str, max_style_only_col_repeat: int = 64) -> str:
