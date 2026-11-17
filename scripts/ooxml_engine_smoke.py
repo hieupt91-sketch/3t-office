@@ -13,6 +13,13 @@ Không sửa tệp nguồn (lưu ra thư mục tạm). Mã thoát 0 = mọi ki�
 import argparse, json, os, platform, shutil, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
 
+# Console Windows mặc định dùng cp1252 nên in tiếng Việt lỗi UnicodeEncodeError; ép UTF-8 (thay ký tự không in được thay vì sập).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 DEFAULT_FIXTURES = Path(__file__).resolve().parents[1] / "ports/ios/OOXMLKit/Tests/OOXMLTestSupport/Fixtures"
 
 

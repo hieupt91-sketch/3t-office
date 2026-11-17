@@ -18,6 +18,13 @@ Tệp nguồn KHÔNG bị sửa: lưu ra thư mục tạm. Không gửi dữ li�
 import argparse, json, os, shutil, statistics, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
 
+# Console Windows mặc định dùng cp1252 nên in tiếng Việt lỗi UnicodeEncodeError; ép UTF-8 (thay ký tự không in được thay vì sập).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 
 def peak_rss_mb(proc):
     """RAM đỉnh (MB) của tiến trình con còn sống; None nếu không đọc được."""
