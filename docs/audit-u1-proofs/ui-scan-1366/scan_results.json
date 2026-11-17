@@ -1,0 +1,274 @@
+{
+  "writer": {
+    "app": "writer",
+    "tableMetrics": null,
+    "darkContrast": {
+      "bodyBg": "rgb(24, 24, 24)",
+      "ribbonBg": null,
+      "btnColor": null
+    },
+    "dialogHeights": {
+      "dialogRules": [
+        {
+          "selector": ".vno-font-dialog .vno-dialog-body",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-font-dialog .vno-fontdlg-grid .vno-dialog-input",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-input, .vno-dialog-box input:not([type=\"checkbox\"]):not([type=\"radio\"]):not([type=\"color\"]):not([type=\"range\"]), .vno-dialog-box select, .vno-dialog-box textarea",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": "[data-theme=\"dark\"] .vno-dialog-box .vno-dialog-input, [data-theme=\"dark\"] .vno-dialog-box input:not([type=\"checkbox\"]):not([type=\"radio\"]):not([type=\"color\"]):not([type=\"range\"]), [data-theme=\"dark\"] .vno-dialog-box select, [data-theme=\"dark\"] .vno-dialog-box textarea",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-input:focus, .vno-dialog-input:focus-visible, .vno-dialog-box input:focus, .vno-dialog-box select:focus, .vno-dialog-box textarea:focus",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-overlay",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-box",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-header",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-close-btn",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-close-btn:hover",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-close-btn:active",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-close-btn:focus-visible",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-body",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-footer",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-footer .vno-btn",
+          "maxHeight": "",
+          "height": "28px"
+        },
+        {
+          "selector": "[data-theme=\"dark\"] .vno-dialog-box [style*=\"color:#334155\"], [data-theme=\"dark\"] .vno-dialog-box [style*=\"color: #334155\"]",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": "[data-theme=\"dark\"] .vno-dialog-box [style*=\"color:#64748b\"], [data-theme=\"dark\"] .vno-dialog-box [style*=\"color: #64748b\"]",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-footer .vno-btn:hover:not(:disabled)",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-footer .vno-btn:active:not(:disabled)",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-table",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-table th",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-table th:last-child",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-table td",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-table td:last-child",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-dialog-table tr:hover td",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-error-reporting-dialog .vno-dialog-body",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-error-reporting-dialog .vno-dialog-body p",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-error-reporting-dialog .vno-dialog-body h3",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-error-reporting-dialog .vno-dialog-body ul",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-citation-dialog .vno-dialog-body",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-citation-dialog .vno-dialog-footer",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-caption-dialog .vno-dialog-body",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-caption-dialog .vno-dialog-footer",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": ".vno-merge-finish-overlay .vno-dialog-submit-btn:disabled",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": "[data-theme=\"dark\"] .vno-dialog-box #vno-para-preview",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": "[data-theme=\"dark\"] .vno-dialog-box #vno-para-preview #vno-para-preview-sample",
+          "maxHeight": "",
+          "height": ""
+        },
+        {
+          "selector": "[data-theme=\"dark\"] .vno-dialog-box #vno-para-preview > div[style*=\"color\"]",
+          "maxHeight": "",
+          "height": ""
+        }
+      ]
+    },
+    "common": {
+      "app": "writer",
+      "viewport": {
+        "innerWidth": 1366,
+        "innerHeight": 768
+      },
+      "ribbon": null,
+      "statusBar": {
+        "width": 1366,
+        "height": 28,
+        "top": 740,
+        "bottom": 768
+      },
+      "clippedElements": [],
+      "englishLabels": [],
+      "dialogOverflows": []
+    }
+  },
+  "sheet": {
+    "app": "sheet",
+    "darkMetrics": {
+      "bodyBg": "rgb(24, 24, 24)",
+      "gridBg": "rgb(30, 30, 30)",
+      "hasActiveSelection": false
+    },
+    "common": {
+      "app": "sheet",
+      "viewport": {
+        "innerWidth": 1366,
+        "innerHeight": 768
+      },
+      "ribbon": null,
+      "statusBar": {
+        "width": 1366,
+        "height": 28,
+        "top": 740,
+        "bottom": 768
+      },
+      "clippedElements": [
+        {
+          "text": "DanhSachSanPham_KV31032021-2038",
+          "tag": "BUTTON",
+          "scrollWidth": 269,
+          "clientWidth": 218,
+          "overflow": 51
+        }
+      ],
+      "englishLabels": [],
+      "dialogOverflows": []
+    }
+  },
+  "slides": {
+    "app": "slides",
+    "darkMetrics": {
+      "bodyBg": "rgb(24, 24, 24)",
+      "canvasBg": "rgb(248, 250, 252)"
+    },
+    "common": {
+      "app": "slides",
+      "viewport": {
+        "innerWidth": 1366,
+        "innerHeight": 768
+      },
+      "ribbon": null,
+      "statusBar": {
+        "width": 1366,
+        "height": 28,
+        "top": 740,
+        "bottom": 768
+      },
+      "clippedElements": [],
+      "englishLabels": [],
+      "dialogOverflows": []
+    }
+  }
+}
