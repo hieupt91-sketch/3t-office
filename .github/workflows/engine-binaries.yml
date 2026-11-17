@@ -1,7 +1,7 @@
 # Dựng sẵn `ooxml-engine` cho app desktop và kiểm bản dựng chạy được trên CHÍNH nền tảng đó (không phải cổng bắt buộc).
 #  - macOS: nhị phân universal (arm64 + x86_64) — một tệp chạy trên cả Mac Apple silicon và Intel.
-#  - Windows: liên kết tĩnh thư viện chuẩn Swift (`--static-swift-stdlib`) để `ooxml-engine.exe` KHÔNG cần gói kèm DLL runtime của Swift;
-#    smoke chạy lần thứ hai với PATH đã bỏ thư mục Swift để chứng minh điều đó. Windows là `continue-on-error` (thử nghiệm).
+#  - Windows: dựng `ooxml-engine.exe` (liên kết tĩnh thư viện chuẩn Swift) rồi gom đúng các DLL mà tiến trình NẠP khi chạy (đo thực nghiệm)
+#    vào cạnh exe; smoke chạy lần thứ hai với PATH sạch (chỉ thư mục hệ thống) để chứng minh thư mục `dist` tự chứa. `continue-on-error` (thử nghiệm).
 # Cả hai chạy `scripts/ooxml_engine_smoke.py` (thao tác thật qua stdio trên fixture, gồm tệp `<sst/>` tự đóng và tiền tố `x:`+BOM)
 # rồi tải nhị phân + SHA-256 lên artifact. App tìm engine ở `bin/` hoặc biến `OOXML_ENGINE_PATH` (xem docs/ooxml/ENGINE-PACKAGING.md).
 name: Engine binaries (macOS, Windows)
@@ -70,22 +70,45 @@ jobs:
       - name: Kiểm chạy thật (PATH đầy đủ)
         shell: pwsh
         run: python scripts/ooxml_engine_smoke.py --engine "$env:BIN"
-      - name: Kiểm chạy khi PATH đã BỎ thư mục Swift (chứng minh không cần DLL Swift)
-        shell: pwsh
-        run: |
-          $py = (Get-Command python).Source
-          $clean = "$env:SystemRoot\System32;$env:SystemRoot"
-          $env:PATH = $clean
-          & $py scripts/ooxml_engine_smoke.py --engine "$env:BIN"
-          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Engine KHÔNG chạy khi thiếu thư mục Swift trong PATH: cần gói kèm DLL runtime"; exit 1 }
-      - name: Đóng gói artifact
-        if: always()
+      # `--static-swift-stdlib` chỉ nhúng thư viện chuẩn Swift; Foundation vẫn là DLL (exe ~9,5 MB cho thấy chưa nhúng Foundation/ICU).
+      # Nên gom đúng các DLL mà tiến trình NẠP khi chạy (đo thực nghiệm, không đoán) vào cạnh exe, rồi kiểm lại với PATH sạch.
+      - name: Gom DLL runtime mà engine thực sự nạp vào thư mục dist
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item "$env:BIN" dist\ooxml-engine.exe
-          (Get-FileHash dist\ooxml-engine.exe -Algorithm SHA256).Hash + "  ooxml-engine.exe" | Out-File dist\ooxml-engine.sha256 -Encoding ascii
-          Get-Content dist\ooxml-engine.sha256
+          $psi = New-Object System.Diagnostics.ProcessStartInfo("$env:BIN")
+          $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          Start-Sleep -Seconds 3
+          $mods = @($proc.Modules | ForEach-Object { $_.FileName } | Sort-Object -Unique)
+          $proc.StandardInput.Close(); $null = $proc.WaitForExit(15000)
+          $self = (Resolve-Path dist\ooxml-engine.exe).Path
+          $copied = @()
+          foreach ($m in $mods) {
+            $inWindows = $m -match '\\Windows\\(System32|SysWOW64|WinSxS)\\'
+            $isCrt = $m -match '(vcruntime|msvcp|concrt|vcomp)\d*'
+            if ($m -eq "$env:BIN" -or $m -eq $self) { continue }
+            if (-not $inWindows -or $isCrt) { Copy-Item $m dist\ -Force; $copied += (Split-Path $m -Leaf) }
+          }
+          Write-Host "Module nạp: $($mods.Count); chép vào dist: $($copied.Count)"
+          $copied | ForEach-Object { Write-Host "  $_" }
+          $size = [math]::Round(((Get-ChildItem dist -File | Measure-Object Length -Sum).Sum)/1MB,1)
+          Write-Host "Kích thước thư mục dist: $size MB"
+          "### Engine Windows tự chứa`n- DLL kèm: $($copied.Count) ($($copied -join ', '))`n- Kích thước dist: $size MB" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Kiểm chạy bản dist khi PATH SẠCH (chỉ Windows) — chứng minh tự chứa
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & $py scripts/ooxml_engine_smoke.py --engine "$((Resolve-Path dist\ooxml-engine.exe).Path)"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Thư mục dist chưa tự chứa: engine vẫn thiếu DLL khi PATH sạch"; exit 1 }
+      - name: Băm SHA-256
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } | Out-File dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
