@@ -624,5 +624,249 @@ export async function runWriterUndoRedoTests() {
     results.push({ name: "Writer Undo/Redo: Lỗi Test 12 delta đoạn gõ", pass: false, error: err.message });
   }
 
+  // ===========================================================================
+  // Q82C — bất biến của hoàn tác theo delta khối.
+  // Hai lỗi của Q82B (tái hiện bằng CDP trên app thật trước khi sửa):
+  //  1. `writer-undo-caret` "Hai lần Ctrl+Z": còn 9 ký tự thay vì 8 — mốc nền của đoạn
+  //     còn sót lại sau một lần hoàn tác bằng ảnh chụp.
+  //  2. `claude-undo-caret-matrix` mục 2: "DongW hai" thay vì "DongYW hai" — `flushTyping`
+  //     thấy đã có delta thì bỏ qua ảnh chụp và KHÔNG đẩy gì, nên một Backspace sau ranh
+  //     giới từ cuối cùng mất hẳn khỏi lịch sử.
+  // Mock DOM của tệp này không có outerHTML/Range/Selection, nên dựng một DOM giả nhỏ
+  // riêng cho đúng phần logic delta khối.
+  // ===========================================================================
+  const fakeEl = (tag, html, { cls = "", kids = [], text = null } = {}) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: cls,
+      classList: { contains: (name) => String(cls).split(/\s+/).includes(name) },
+      children: kids,
+      parentElement: null,
+      get parentNode() { return this.parentElement; },
+      _html: html,
+      get outerHTML() { return this._html; },
+      set outerHTML(value) {
+        const parent = this.parentElement;
+        this._html = value;
+        if (!parent) return;
+        const index = parent.children.indexOf(this);
+        if (index >= 0) {
+          const next = fakeEl(this.tagName, value, { cls: this.className });
+          next.parentElement = parent;
+          parent.children[index] = next;
+        }
+      },
+      get textContent() { return text == null ? String(this._html).replace(/<[^>]*>/g, "") : text; },
+      querySelector: () => null,
+      contains(node) {
+        if (node === this) return true;
+        return this.children.some((child) => child.contains && child.contains(node));
+      }
+    };
+    for (const kid of kids) kid.parentElement = el;
+    return el;
+  };
+  const fakeAdapter = () => {
+    const env = createMockWriterEnvironment("<p>x</p>");
+    const adapter = new WriterAdapter(env.editorDom);
+    adapter._updateUndoRedoUI = () => {};
+    adapter._captureSelectionBookmark = () => null;
+    adapter._restoreSelectionBookmark = () => true;
+    return adapter;
+  };
+
+  // TEST 13: `flushTyping` phải ĐÓNG mốc đang mở — phần sửa sau ranh giới từ cuối cùng
+  // KHÔNG được mất khỏi lịch sử (gốc của lỗi "DongW hai").
+  try {
+    const adapter = fakeAdapter();
+    const container = fakeEl("div", "<div>Dong hai</div>");
+    const root = fakeEl("div", "<div>r</div>", { kids: [container] });
+    adapter.bodyDom = root;
+    adapter.headerDom = null;
+    adapter.footerDom = null;
+    adapter._lastSnapshot = { bodyHtml: "", headerHtml: null, footerHtml: null };
+    adapter._createSnapshot = () => ({ bodyHtml: "moc", headerHtml: null, footerHtml: null });
+    adapter._typingBoundaryStates.set(root, { container, html: "<div>DongY hai</div>", bookmark: null });
+    adapter._typingHasUncommittedChanges = true;
+    adapter._typingFragmentCountSinceSnapshot = 0;
+    adapter.flushTyping();
+    const top = adapter.undoStack[adapter.undoStack.length - 1];
+    results.push({
+      name: "Writer Undo/Redo Q82C: flushTyping đóng mốc đang mở, không làm mất sửa đổi",
+      pass: adapter.undoStack.length === 1 && top?.kind === "writer-typing-fragment"
+        && top.beforeChanged === "Y" && top.afterChanged === ""
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 13 Q82C flushTyping", pass: false, error: err.message });
+  }
+
+  // TEST 14: khôi phục bằng ảnh chụp phải XOÁ mốc đoạn đang giữ (gốc của lỗi "còn 9 ký tự").
+  try {
+    const adapter = fakeAdapter();
+    const container = fakeEl("div", "<div>a</div>");
+    const root = fakeEl("div", "<div>r</div>", { kids: [container] });
+    adapter.bodyDom = root;
+    adapter._typingBoundaryStates.set(root, { container, html: "<div>a</div>", bookmark: null });
+    adapter._typingFragmentCountSinceSnapshot = 3;
+    adapter._initZones = () => {};
+    adapter._restoreSnapshot({ bodyHtml: null, headerHtml: null, footerHtml: null, selection: null });
+    results.push({
+      name: "Writer Undo/Redo Q82C: khôi phục ảnh chụp xoá mốc đoạn cũ",
+      pass: adapter._typingBoundaryStates.get(root) === undefined
+        && adapter._typingFragmentCountSinceSnapshot === 0
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 14 Q82C xoá mốc", pass: false, error: err.message });
+  }
+
+  // TEST 15: khối delta = tổ tiên CAO NHẤT còn đủ nhẹ; gặp tổ tiên quá lớn thì dừng.
+  // Cần vậy để Enter (tạo đoạn anh em) vẫn nằm trong MỘT delta.
+  try {
+    const adapter = fakeAdapter();
+    const paragraph = fakeEl("p", "<p>abc</p>");
+    const span = fakeEl("span", "<span><p>abc</p></span>", { kids: [paragraph] });
+    const block = fakeEl("div", "<div><span><p>abc</p></span></div>", { cls: "western", kids: [span] });
+    const root = fakeEl("div", "<div>r</div>", { kids: [block] });
+    const chosen = adapter._pickBlockContainer(paragraph, root);
+    const paragraph2 = fakeEl("p", "<p>abc</p>");
+    const span2 = fakeEl("span", "<span><p>abc</p></span>", { kids: [paragraph2] });
+    const heavyBlock = fakeEl("div", "<div>" + "x".repeat(500 * 1024) + "</div>", { kids: [span2] });
+    const root2 = fakeEl("div", "<div>r</div>", { kids: [heavyBlock] });
+    const chosen2 = adapter._pickBlockContainer(paragraph2, root2);
+    results.push({
+      name: "Writer Undo/Redo Q82C: khối delta là tổ tiên cao nhất còn đủ nhẹ",
+      pass: chosen === block && chosen2 === span2
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 15 Q82C chọn khối", pass: false, error: err.message });
+  }
+
+  // TEST 16: delta vá đúng khối qua đường chỉ số, và đi đúng cả hai chiều.
+  try {
+    const adapter = fakeAdapter();
+    const target = fakeEl("div", "<div>Dong hai</div>");
+    const gap = fakeEl("div", "<div></div>", { cls: "vno-page-auto-gap" });
+    const root = fakeEl("div", "<div>r</div>", { kids: [gap, target] });
+    adapter.bodyDom = root;
+    const action = adapter._makeTypingFragmentAction(
+      root, target, "<div>DongY hai</div>", "<div>Dong hai</div>", null, null
+    );
+    // Dải ngăn trang tự sinh KHÔNG được tính vào đường chỉ số.
+    const pathOk = JSON.stringify(action.path) === "[0]";
+    const undoOk = adapter._applyTypingFragment(action, "before");
+    const afterUndo = adapter._blockFromPath(root, action.path).outerHTML;
+    const redoOk = adapter._applyTypingFragment(action, "after");
+    const afterRedo = adapter._blockFromPath(root, action.path).outerHTML;
+    results.push({
+      name: "Writer Undo/Redo Q82C: delta vá đúng khối, bỏ qua dải ngăn trang",
+      pass: pathOk && undoOk && redoOk
+        && afterUndo === "<div>DongY hai</div>" && afterRedo === "<div>Dong hai</div>"
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 16 Q82C vá delta", pass: false, error: err.message });
+  }
+
+  // TEST 17: kiểm tra toàn vẹn — khối không ở đúng phía đối diện thì TỪ CHỐI vá.
+  try {
+    const adapter = fakeAdapter();
+    const target = fakeEl("div", "<div>Dong BBB hai</div>");
+    const root = fakeEl("div", "<div>r</div>", { kids: [target] });
+    adapter.bodyDom = root;
+    const action = adapter._makeTypingFragmentAction(
+      root, target, "<div>Dong AAA hai</div>", "<div>Dong BBB hai</div>", null, null
+    );
+    // Phần thay đổi hai phía đều KHÁC RỖNG, nên phép kiểm độ dài một mình không đủ:
+    // nội dung mới dài y hệt mà khác chữ thì vẫn phải bị từ chối.
+    target._html = "<div>Dong CCC hai</div>";
+    const refusedSameLength = adapter._applyTypingFragment(action, "before");
+    const keptSameLength = target.outerHTML === "<div>Dong CCC hai</div>";
+    // Và trường hợp dài khác hẳn cũng phải bị từ chối.
+    target._html = "<div>Noi dung khac hoan toan</div>";
+    const refusedOtherLength = adapter._applyTypingFragment(action, "before");
+    results.push({
+      name: "Writer Undo/Redo Q82C: khối đã bị đổi thì từ chối vá delta",
+      pass: action.beforeChanged === "AAA" && action.afterChanged === "BBB"
+        && refusedSameLength === false && keptSameLength && refusedOtherLength === false
+        && target.outerHTML === "<div>Noi dung khac hoan toan</div>"
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 17 Q82C toàn vẹn", pass: false, error: err.message });
+  }
+
+  // TEST 19: delta không còn khớp tài liệu (bộ kiểm chính tả sửa khối, hay lệnh khác chạm
+  // vào) thì Ctrl+Z phải BỎ bước đó và dùng bước trước — không được thành vô hiệu.
+  try {
+    const adapter = fakeAdapter();
+    const sides = [];
+    adapter._createSnapshot = () => ({ bodyHtml: "moc", headerHtml: null, footerHtml: null });
+    adapter._commitAllOpenTypingFragments = () => false;
+    adapter.flushTyping = () => {};
+    // Bước dưới cùng áp được, hai bước trên đã lệch.
+    adapter._applyTypingFragment = (action, side) => {
+      sides.push(side);
+      return action.ok === true;
+    };
+    adapter.undoStack = [
+      { kind: "writer-typing-fragment", ok: true },
+      { kind: "writer-typing-fragment", ok: false },
+      { kind: "writer-typing-fragment", ok: false }
+    ];
+    adapter.redoStack = [{ kind: "writer-typing-fragment", ok: true }];
+    const ok = adapter.undo();
+    results.push({
+      name: "Writer Undo/Redo Q82C: delta lệch thì bỏ bước đó, Ctrl+Z vẫn có tác dụng",
+      pass: ok === true && adapter.undoStack.length === 0 && sides.length === 3
+        // Nhánh làm lại đã đứt vì có bước bị bỏ -> phải xoá, chỉ còn bước vừa hoàn tác.
+        && adapter.redoStack.length === 1 && adapter.redoStack[0].ok === true
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 19 Q82C bỏ delta lệch", pass: false, error: err.message });
+  }
+
+  // TEST 20: hết lịch sử thì Ctrl+Z trả false, không treo vòng lặp.
+  try {
+    const adapter = fakeAdapter();
+    adapter._commitAllOpenTypingFragments = () => false;
+    adapter.flushTyping = () => {};
+    adapter._applyTypingFragment = () => false;
+    adapter.undoStack = [
+      { kind: "writer-typing-fragment", ok: false },
+      { kind: "writer-typing-fragment", ok: false }
+    ];
+    const ok = adapter.undo();
+    results.push({
+      name: "Writer Undo/Redo Q82C: mọi delta đều lệch thì trả false, không treo",
+      pass: ok === false && adapter.undoStack.length === 0
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 20 Q82C het lich su", pass: false, error: err.message });
+  }
+
+  // TEST 18: hết thời gian gộp cụm gõ phải đi qua `flushTyping`, không gọi thẳng
+  // `recordSnapshot` — nếu không, cụm gõ đã có delta sẽ bị đẩy thêm một ảnh chụp TRƯỚC cả
+  // cụm, và Ctrl+Z nhảy lùi hết cả câu (đúng lỗi làm Q82 bị gỡ khỏi main).
+  try {
+    const adapter = fakeAdapter();
+    let flushed = 0;
+    let recorded = 0;
+    adapter.flushTyping = () => { flushed++; };
+    adapter.recordSnapshot = () => { recorded++; return false; };
+    const timers = [];
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn) => { timers.push(fn); return 0; };
+    try {
+      adapter._scheduleTypingSnapshot();
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    timers.forEach((fn) => fn());
+    results.push({
+      name: "Writer Undo/Redo Q82C: hết thời gian gộp cụm gõ đi qua flushTyping",
+      pass: flushed === 1 && recorded === 0
+    });
+  } catch (err) {
+    results.push({ name: "Writer Undo/Redo: Lỗi Test 18 Q82C debounce", pass: false, error: err.message });
+  }
+
   return results;
 }

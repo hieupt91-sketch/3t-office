@@ -368,6 +368,40 @@ function applyDescendingReplacements(text, replacements) {
   return pieces.join("");
 }
 
+// Q82B/Q82C — hoàn tác theo delta đoạn khi gõ.
+const WRITER_TYPING_PARAGRAPH_SELECTOR = "p,li,h1,h2,h3,h4,h5,h6";
+// Những `inputType` có thể sửa RA NGOÀI khối delta (dán, cắt, kéo thả, đổi kiểu danh sách):
+// phải đi đường ảnh chụp cả tài liệu.
+// Backspace/Delete KHÔNG nằm đây vì đa số nằm trong lòng một khối —
+// `_beforeInputNeedsFullBaseline` xét thêm vị trí con trỏ cho hai loại đó.
+// `insertParagraph`/`insertLineBreak` cũng KHÔNG nằm đây: Enter tạo đoạn mới ngay trong khối
+// chứa đoạn hiện tại nên một delta khối diễn tả được. Đo trên d24: để Enter đi đường ảnh
+// chụp làm p95 của phím lên 116 ms, cho đi đường delta thì còn 34 ms.
+const WRITER_STRUCTURAL_INPUT_TYPES = new Set([
+  "insertFromPaste", "insertFromPasteAsQuotation",
+  "insertFromDrop", "insertFromYank", "insertTranspose",
+  "insertOrderedList", "insertUnorderedList", "insertHorizontalRule", "insertLink",
+  "deleteByCut", "deleteByDrag", "deleteEntireSoftLine",
+  "deleteHardLineBackward", "deleteHardLineForward",
+  "deleteSoftLineBackward", "deleteSoftLineForward",
+  "deleteWordBackward", "deleteWordForward",
+  "historyUndo", "historyRedo"
+]);
+// Những `inputType` tạo/xóa đoạn ANH EM của đoạn đang sửa: delta phải lấy khối BỌC NGOÀI
+// đoạn, vì bản thân đoạn không chứa đoạn mới.
+const WRITER_SIBLING_INPUT_TYPES = new Set(["insertParagraph", "insertLineBreak"]);
+// Ngưỡng kích thước khối: lớn hơn thì chuỗi hóa không còn rẻ hơn đáng kể so với chụp,
+// mà lại giữ một bản HTML lớn trong mỗi bước lịch sử.
+const WRITER_BLOCK_DELTA_MAX_CHARS = 400 * 1024;
+const WRITER_BLOCK_DELTA_MAX_TEXT = 60000;
+// Thu KHONG phai noi dung, do cac bo phan khac tu them/bot KHONG dong bo trong long khoi:
+// the kiem chinh ta va dai ngan trang do dan trang chen. Neu de chung vao delta thi (a) moi
+// delta ghi truoc mot luot kiem chinh ta se thanh vo hieu, (b) con sinh ra buoc hoan tac
+// rong nghia cho chinh viec trang tri chinh ta. Do tren ban co dinh 62 trang: 8/9 delta bi
+// tu choi vi dung le nay.
+const WRITER_DELTA_UNWRAP_SELECTOR = '[class*="vno-spelling-"]';
+const WRITER_DELTA_DROP_SELECTOR = ".vno-page-auto-gap";
+
 export class WriterAdapter {
   constructor(editorDom) {
     this.editorDom = editorDom;
@@ -19973,6 +20007,10 @@ export class WriterAdapter {
       clearTimeout(this._typingDebounceTimer);
       this._typingDebounceTimer = null;
     }
+    // Q82C: đóng phần sửa SAU ranh giới từ cuối cùng thành một delta TRƯỚC khi xét nhánh
+    // dưới. Nếu không, Q82B bỏ qua ảnh chụp (vì đã có delta) và phần sửa đó — ví dụ một
+    // Backspace giữa dòng — biến mất hẳn khỏi lịch sử hoàn tác.
+    this._commitAllOpenTypingFragments();
     if (this._typingFragmentCountSinceSnapshot > 0) {
       // Word-boundary patches already represent this typing session in the
       // history stack. Keep the full snapshot only as a baseline for the next
@@ -20033,6 +20071,13 @@ export class WriterAdapter {
       return false;
     }
 
+    // Q82C: mot ảnh chụp vừa được đẩy nghĩa là có một lệnh rời rạc đã sửa tài liệu. Mốc
+    // delta đang mở (nếu có) giữ HTML từ TRƯỚC lệnh đó, nên lần hoàn tác sau sẽ đóng nó
+    // thành một delta chồng lên chính thay đổi của lệnh — Ctrl+Z khi đó chỉ lùi được nửa
+    // vời. Đo trên `writer-undo-matrix-full`: `writer.review.commentReply` và
+    // `writer.reference.tocInsert` báo "Đổi content: Có | Undo: Không".
+    this._typingBoundaryStates = new WeakMap();
+    this._typingFragmentCountSinceSnapshot = 0;
     this.undoStack.push(this._lastSnapshot);
     if (this.undoStack.length > this.maxUndoStack) {
       this.undoStack.shift();
@@ -20047,34 +20092,159 @@ export class WriterAdapter {
     return true;
   }
 
-  /** Record only the edited paragraph at a Vietnamese word boundary. */
-  recordTypingBoundary(root) {
-    if (!root || this._isUndoingRedoing || typeof window === "undefined") return false;
-    const selection = window.getSelection?.();
-    const anchor = selection?.anchorNode;
+  /** Đoạn đang có con trỏ, kèm vùng soạn thảo chứa nó. */
+  _caretParagraphAndRoot(node = null) {
+    if (typeof window === "undefined") return { paragraph: null, root: null };
+    let anchor = node;
+    if (!anchor) {
+      const selection = window.getSelection?.();
+      anchor = selection?.anchorNode;
+    }
     const anchorElement = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
-    const paragraph = anchorElement?.closest?.("p,li,h1,h2,h3,h4,h5,h6")
-      || root.querySelector?.("p,li,h1,h2,h3,h4,h5,h6");
-    if (!paragraph || !root.contains?.(paragraph)) return false;
-    if (!this._isTypingFragmentLightweight(paragraph)) {
+    const paragraph = anchorElement?.closest?.(WRITER_TYPING_PARAGRAPH_SELECTOR) || null;
+    if (!paragraph) return { paragraph: null, root: null };
+    const root = [this.bodyDom, this.headerDom, this.footerDom]
+      .find(candidate => candidate?.contains?.(paragraph)) || null;
+    return { paragraph: root ? paragraph : null, root };
+  }
+
+  /**
+   * Q82C bước 2: chọn KHỐI làm đơn vị delta — tổ tiên cao nhất của đoạn mà vẫn nằm dưới
+   * vùng soạn thảo, đủ nhỏ, và không chứa ảnh/đối tượng nhúng (thay outerHTML sẽ nạp lại).
+   *
+   * Vì sao cần: delta MỘT ĐOẠN không diễn tả được Enter hay Backspace nối đoạn, nên các
+   * thao tác đó phải chụp cả tài liệu — đo trên d24 (thân 9,7 triệu ký tự, chụp 47 ms)
+   * thì p95 của phím lên 116–131 ms. Lấy khối chứa đoạn (`DIV.western`, 46 KB, 0,1 ms)
+   * thì Enter và Backspace nối đoạn vẫn nằm trong MỘT khối, không phải chụp gì.
+   */
+  _pickBlockContainer(paragraph, root) {
+    if (!paragraph || !root || paragraph === root) return null;
+    if (!this._isTypingFragmentLightweight(paragraph)) return null;
+    // Lấy tổ tiên CAO NHẤT còn đủ nhẹ. Đoạn thật nằm trong `P → SPAN → DIV.western` (đo
+    // trên d24), nên không lọc theo tên thẻ: đặt lại bằng `outerHTML` thì trình duyệt
+    // phân tích đúng ngữ cảnh của thẻ cha, thẻ gì cũng được.
+    let chosen = paragraph;
+    let node = paragraph.parentElement;
+    while (node && node !== root) {
+      if (!this._isTypingFragmentLightweight(node)) break;
+      chosen = node;
+      node = node.parentElement;
+    }
+    // Phải nằm thật trong vùng soạn thảo (không phải cây rời).
+    return root.contains(chosen) ? chosen : null;
+  }
+
+  /** Thay đổi này có tạo/xóa đoạn ANH EM không? Khi đó delta phải là khối BỌC NGOÀI đoạn. */
+  _editAffectsSiblings(event, paragraph, container) {
+    const type = event?.inputType || "";
+    if (WRITER_SIBLING_INPUT_TYPES.has(type)) return container === paragraph;
+    return false;
+  }
+
+  /** Khối delta đang chứa con trỏ, kèm vùng soạn thảo. */
+  _caretBlockAndRoot(node = null) {
+    const { paragraph, root } = this._caretParagraphAndRoot(node);
+    if (!paragraph || !root) return { container: null, root: null };
+    const container = this._pickBlockContainer(paragraph, root);
+    return container ? { container, root } : { container: null, root: null };
+  }
+
+  /** Đường chỉ số con (bỏ qua dải ngăn trang tự sinh) từ vùng soạn thảo tới `element`. */
+  _blockPathFromRoot(root, element) {
+    const path = [];
+    let node = element;
+    while (node && node !== root) {
+      const parent = node.parentElement;
+      if (!parent) return null;
+      const index = WriterAdapter._stableChildren(parent).indexOf(node);
+      if (index < 0) return null;
+      path.unshift(index);
+      node = parent;
+    }
+    return node === root ? path : null;
+  }
+
+  _blockFromPath(root, path) {
+    if (!Array.isArray(path) || !path.length) return null;
+    let node = root;
+    for (const index of path) {
+      node = WriterAdapter._stableChildren(node)[index];
+      if (!node) return null;
+    }
+    return node;
+  }
+
+  /** Con của `element` sau khi bỏ các dải ngăn trang do dàn trang tự chèn/xóa. */
+  static _stableChildren(element) {
+    const children = element?.children ? [...element.children] : [];
+    return children.filter(child => !child.classList?.contains?.("vno-page-auto-gap"));
+  }
+
+  /**
+   * Q82C: MỞ mốc nền của đoạn đang sửa NGAY TRƯỚC khi thay đổi xảy ra (gọi từ `beforeinput`).
+   * Q82B chỉ mở mốc ở ranh giới từ ĐẦU TIÊN, nên mốc là "sau từ thứ nhất" và cụm gõ đầu
+   * không nằm trong delta nào — hai lần Ctrl+Z vì thế không về đúng chỗ.
+   * Nếu con trỏ đã sang đoạn khác thì đóng delta của đoạn cũ trước khi mở mốc mới.
+   */
+  _openTypingBoundaryBaseline() {
+    if (this._isUndoingRedoing) return null;
+    const { container, root } = this._caretBlockAndRoot();
+    if (!container || !root) {
+      const { root: paragraphRoot } = this._caretParagraphAndRoot();
+      if (paragraphRoot) this._typingBoundaryStates.delete(paragraphRoot);
+      return null;
+    }
+    const state = this._typingBoundaryStates.get(root);
+    if (state && state.container === container && root.contains(container)) return state;
+    if (state) this._commitOpenTypingFragment(root);
+    const fresh = { container, html: this._blockHtmlForDelta(container), bookmark: this._captureSelectionBookmark(root) };
+    this._typingBoundaryStates.set(root, fresh);
+    return fresh;
+  }
+
+  /**
+   * Đóng mốc đoạn đang mở của `root` thành một delta trong lịch sử hoàn tác.
+   * Khác `recordTypingBoundary`: không cần con trỏ còn ở đoạn đó, nên phần sửa sau ranh
+   * giới từ cuối cùng (ví dụ một Backspace) không bị mất khỏi lịch sử.
+   */
+  _commitOpenTypingFragment(root) {
+    if (this._isUndoingRedoing) return false;
+    const state = root && this._typingBoundaryStates.get(root);
+    const container = state?.container;
+    if (!container) return false;
+    if (!root.contains?.(container) || !this._isTypingFragmentLightweight(container)) {
       this._typingBoundaryStates.delete(root);
       return false;
     }
-
-    const state = this._typingBoundaryStates.get(root);
-    const currentHtml = paragraph.outerHTML;
-    const currentBookmark = this._captureSelectionBookmark(root);
-    if (!state || state.paragraph !== paragraph) {
-      this._typingBoundaryStates.set(root, { paragraph, html: currentHtml, bookmark: currentBookmark });
+    const currentHtml = this._blockHtmlForDelta(container);
+    if (currentHtml === state.html) return false;
+    const action = this._makeTypingFragmentAction(
+      root, container, state.html, currentHtml, state.bookmark, this._captureSelectionBookmark(root)
+    );
+    if (!action) {
+      this._typingBoundaryStates.delete(root);
       return false;
     }
-    if (state.html === currentHtml) return false;
-
-    this._pushTypingFragment(this._makeTypingFragmentAction(
-      root, paragraph, state.html, currentHtml, state.bookmark, currentBookmark
-    ));
-    this._typingBoundaryStates.set(root, { paragraph, html: currentHtml, bookmark: currentBookmark });
+    this._pushTypingFragment(action);
+    this._typingBoundaryStates.set(root, { container, html: currentHtml, bookmark: action.afterBookmark });
     return true;
+  }
+
+  /** Đóng mốc đang mở của cả ba vùng soạn thảo (thân, đầu trang, chân trang). */
+  _commitAllOpenTypingFragments() {
+    let committed = false;
+    for (const root of [this.bodyDom, this.headerDom, this.footerDom]) {
+      if (root && this._commitOpenTypingFragment(root)) committed = true;
+    }
+    return committed;
+  }
+
+  /** Record only the edited paragraph at a Vietnamese word boundary. */
+  recordTypingBoundary(root) {
+    if (!root || this._isUndoingRedoing || typeof window === "undefined") return false;
+    const committed = this._commitOpenTypingFragment(root);
+    this._openTypingBoundaryBaseline();
+    return committed;
   }
 
   _pushTypingFragment(action) {
@@ -20086,7 +20256,9 @@ export class WriterAdapter {
     this._updateUndoRedoUI();
   }
 
-  _makeTypingFragmentAction(root, paragraph, beforeHtml, afterHtml, beforeBookmark, afterBookmark) {
+  _makeTypingFragmentAction(root, container, beforeHtml, afterHtml, beforeBookmark, afterBookmark) {
+    const path = this._blockPathFromRoot(root, container);
+    if (!path) return null;
     let prefixLength = 0;
     const limit = Math.min(beforeHtml.length, afterHtml.length);
     while (prefixLength < limit && beforeHtml[prefixLength] === afterHtml[prefixLength]) prefixLength++;
@@ -20095,14 +20267,11 @@ export class WriterAdapter {
       && beforeHtml[beforeHtml.length - suffixLength - 1] === afterHtml[afterHtml.length - suffixLength - 1]) {
       suffixLength++;
     }
-    const paragraphSelector = "p,li,h1,h2,h3,h4,h5,h6";
-    const paragraphIndex = [...root.querySelectorAll(paragraphSelector)].indexOf(paragraph);
     return {
       kind: "writer-typing-fragment",
       root,
-      paragraph,
-      paragraphIndex,
-      paragraphTag: paragraph.tagName,
+      path,
+      containerTag: container.tagName,
       prefixLength,
       suffixLength,
       beforeChanged: beforeHtml.slice(prefixLength, beforeHtml.length - suffixLength),
@@ -20112,53 +20281,105 @@ export class WriterAdapter {
     };
   }
 
-  _isTypingFragmentLightweight(paragraph) {
-    if ((paragraph.textContent?.length || 0) > 12000) return false;
-    return !paragraph.querySelector?.("img,svg,canvas,object,iframe,video,audio");
+  /**
+   * HTML của khối dùng cho delta, đã bỏ những thứ không phải nội dung (thẻ kiểm chính tả,
+   * dải ngăn trang). Nhờ vậy delta không chết khi bộ kiểm chính tả chạy giữa lúc ghi và
+   * lúc áp, và cũng không sinh bước hoàn tác cho riêng việc trang trí chính tả.
+   * Khối sạch thì trả thẳng `outerHTML`, không nhân bản — đường gõ chữ không phải trả giá.
+   */
+  _blockHtmlForDelta(element) {
+    if (!element) return "";
+    const hasUnwrap = element.querySelector?.(WRITER_DELTA_UNWRAP_SELECTOR);
+    const hasDrop = element.querySelector?.(WRITER_DELTA_DROP_SELECTOR);
+    if (!hasUnwrap && !hasDrop) return element.outerHTML;
+    const clone = element.cloneNode(true);
+    clone.querySelectorAll(WRITER_DELTA_DROP_SELECTOR).forEach(node => node.remove());
+    clone.querySelectorAll(WRITER_DELTA_UNWRAP_SELECTOR).forEach(node => {
+      if (node.parentNode) node.replaceWith(...node.childNodes);
+    });
+    return clone.outerHTML;
   }
 
-  _commitTypingFragmentAtCaret() {
-    if (!this._typingHasUncommittedChanges || typeof window === "undefined") return false;
+  /** Khối đủ nhẹ để dựng delta: không quá lớn và không chứa đối tượng nhúng (thay HTML sẽ nạp lại). */
+  _isTypingFragmentLightweight(element) {
+    if (!element) return false;
+    if ((element.textContent?.length || 0) > WRITER_BLOCK_DELTA_MAX_TEXT) return false;
+    if (element.querySelector?.("img,svg,canvas,object,iframe,video,audio")) return false;
+    return (element.outerHTML?.length || 0) <= WRITER_BLOCK_DELTA_MAX_CHARS;
+  }
+
+  /**
+   * Q82C: thay đổi này có VƯỢT RA NGOÀI khối delta không? Dán, cắt, kéo thả, hay xóa ở sát
+   * mép khối có thể sửa cả khối bên cạnh — delta một khối không diễn tả được, phải đi đường
+   * ảnh chụp, và ảnh chụp đó phải được làm mới TRƯỚC khi thay đổi xảy ra.
+   */
+  _beforeInputNeedsFullBaseline(event) {
+    const type = event?.inputType || "";
+    if (!type) return true;
+    if (WRITER_STRUCTURAL_INPUT_TYPES.has(type)) return true;
+    if (typeof window === "undefined") return true;
     const selection = window.getSelection?.();
-    const anchor = selection?.anchorNode;
-    const anchorElement = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
-    const paragraph = anchorElement?.closest?.("p,li,h1,h2,h3,h4,h5,h6");
-    const root = [this.bodyDom, this.headerDom, this.footerDom].find(candidate => candidate?.contains?.(paragraph));
-    if (!root || !paragraph) return false;
-    if (!this._isTypingFragmentLightweight(paragraph)) {
-      this._typingBoundaryStates.delete(root);
-      return false;
+    if (!selection || !selection.rangeCount) return true;
+    const { paragraph, root } = this._caretParagraphAndRoot();
+    if (!paragraph || !root) return true;
+    const container = this._pickBlockContainer(paragraph, root);
+    if (!container) return true;
+    // Enter trong một đoạn mà không có khối bọc ngoài nào đủ nhẹ: đoạn mới nằm ngoài delta.
+    if (this._editAffectsSiblings(event, paragraph, container)) return true;
+    if (!selection.isCollapsed) {
+      // Vùng chọn vắt sang khối khác thì một delta khối không diễn tả được.
+      const focus = this._caretBlockAndRoot(selection.focusNode);
+      return focus.container !== container;
     }
-    const state = this._typingBoundaryStates.get(root);
-    if (!state || state.paragraph !== paragraph || state.html === paragraph.outerHTML) return false;
-    const bookmark = this._captureSelectionBookmark(root);
-    this._pushTypingFragment(this._makeTypingFragmentAction(
-      root, paragraph, state.html, paragraph.outerHTML, state.bookmark, bookmark
-    ));
-    this._typingBoundaryStates.set(root, { paragraph, html: paragraph.outerHTML, bookmark });
-    return true;
+    // Xóa ở sát mép VĂN BẢN của khối sẽ nối khối này với khối bên cạnh.
+    if (type === "deleteContentBackward" || type === "deleteContent") {
+      return this._isCaretAtParagraphEdge(container, "start");
+    }
+    if (type === "deleteContentForward") {
+      return this._isCaretAtParagraphEdge(container, "end");
+    }
+    return false;
+  }
+
+  /** Con trỏ đang ở sát đầu (hoặc cuối) phần VĂN BẢN của khối? Backspace/Delete khi đó nối hai khối. */
+  _isCaretAtParagraphEdge(block, side) {
+    try {
+      const selection = window.getSelection?.();
+      if (!selection?.rangeCount) return true;
+      const range = selection.getRangeAt(0);
+      const probe = block.ownerDocument.createRange();
+      probe.selectNodeContents(block);
+      if (side === "start") probe.setEnd(range.startContainer, range.startOffset);
+      else probe.setStart(range.endContainer, range.endOffset);
+      return probe.toString().length === 0;
+    } catch (_) {
+      return true;
+    }
   }
 
   _applyTypingFragment(action, side) {
-    const paragraphs = [...action.root.querySelectorAll("p,li,h1,h2,h3,h4,h5,h6")];
-    const paragraph = paragraphs[action.paragraphIndex];
-    if (!paragraph || paragraph.tagName !== action.paragraphTag) return false;
-    action.paragraph = paragraph;
-    const currentHtml = paragraph.outerHTML;
+    const container = this._blockFromPath(action.root, action.path);
+    if (!container || container.tagName !== action.containerTag || !container.parentNode) return false;
+    const currentHtml = this._blockHtmlForDelta(container);
     const changed = side === "before" ? action.beforeChanged : action.afterChanged;
-    if (action.prefixLength + action.suffixLength > currentHtml.length) return false;
+    const expected = side === "before" ? action.afterChanged : action.beforeChanged;
+    // Kiểm tra toàn vẹn: khối phải đang ở ĐÚNG phía đối diện của delta. Nếu đường chỉ số
+    // trỏ sai chỗ, hoặc có gì khác đã sửa khối này, thì dừng chứ không vá lệch.
+    if (currentHtml.length !== action.prefixLength + expected.length + action.suffixLength) return false;
+    if (currentHtml.slice(action.prefixLength, action.prefixLength + expected.length) !== expected) return false;
     const html = currentHtml.slice(0, action.prefixLength)
       + changed
       + (action.suffixLength ? currentHtml.slice(currentHtml.length - action.suffixLength) : "");
-    const template = action.root.ownerDocument.createElement("template");
-    template.innerHTML = html;
-    const replacement = template.content.firstElementChild;
-    if (!replacement || !paragraph.parentNode) return false;
-    paragraph.replaceWith(replacement);
-    action.paragraph = replacement;
+    const parent = container.parentNode;
+    const childIndex = [...parent.children].indexOf(container);
+    // Đặt qua outerHTML để trình duyệt phân tích ĐÚNG NGỮ CẢNH (li trong ul, td trong tr...),
+    // điều mà <template> không làm được.
+    container.outerHTML = html;
+    const replacement = parent.children[childIndex] || this._blockFromPath(action.root, action.path);
     const bookmark = side === "before" ? action.beforeBookmark : action.afterBookmark;
     this._restoreSelectionBookmark(bookmark, action.root);
-    this._typingBoundaryStates.set(action.root, { paragraph: replacement, html, bookmark });
+    if (replacement) this._typingBoundaryStates.set(action.root, { container: replacement, html, bookmark });
+    else this._typingBoundaryStates.delete(action.root);
     if (action.root.dispatchEvent && typeof Event === "function") {
       action.root.dispatchEvent(new Event("input", { bubbles: true }));
     }
@@ -20171,7 +20392,8 @@ export class WriterAdapter {
    * @returns {boolean}
    */
   undo() {
-    this._commitTypingFragmentAtCaret();
+    // Q82C: đóng mốc của CẢ BA vùng, không chỉ vùng con trỏ đang ở.
+    this._commitAllOpenTypingFragments();
     this.flushTyping();
 
     if (this.undoStack.length === 0) {
@@ -20179,23 +20401,33 @@ export class WriterAdapter {
       return false;
     }
 
-    const action = this.undoStack[this.undoStack.length - 1];
-    if (action?.kind === "writer-typing-fragment") {
-      this.undoStack.pop();
+    // Q82C: delta có thể không còn khớp tài liệu (bộ kiểm chính tả thêm/bớt thẻ
+    // `vno-spelling-error` không đồng bộ, hoặc một lệnh khác đã sửa đúng khối đó). Khi ấy
+    // BỎ bước đó và thử bước trước, chứ không để Ctrl+Z thành vô hiệu như Q82B.
+    let skipped = 0;
+    while (this.undoStack.length
+      && this.undoStack[this.undoStack.length - 1]?.kind === "writer-typing-fragment") {
+      const action = this.undoStack.pop();
       this._isUndoingRedoing = true;
+      let applied = false;
       try {
-        if (!this._applyTypingFragment(action, "before")) {
-          this.undoStack.push(action);
-          return false;
-        }
+        applied = this._applyTypingFragment(action, "before");
       } finally {
         this._isUndoingRedoing = false;
       }
+      if (!applied) { skipped++; continue; }
+      // Bỏ bước nào thì nhánh làm lại cũ không còn khớp nữa.
+      if (skipped) this.redoStack = [];
       this.redoStack.push(action);
       this._lastSnapshot = this._createSnapshot("Typing fragment undo baseline");
       this._typingFragmentCountSinceSnapshot = 0;
       this._updateUndoRedoUI();
       return true;
+    }
+    if (skipped) this.redoStack = [];
+    if (this.undoStack.length === 0) {
+      this._updateUndoRedoUI();
+      return false;
     }
 
     // flushTyping has already committed the current DOM and caret bookmark. Reuse
@@ -20231,23 +20463,27 @@ export class WriterAdapter {
       return false;
     }
 
-    const action = this.redoStack[this.redoStack.length - 1];
-    if (action?.kind === "writer-typing-fragment") {
-      this.redoStack.pop();
+    // Q82C: như ở `undo` — delta không còn khớp thì bỏ bước đó và thử bước sau.
+    while (this.redoStack.length
+      && this.redoStack[this.redoStack.length - 1]?.kind === "writer-typing-fragment") {
+      const action = this.redoStack.pop();
       this._isUndoingRedoing = true;
+      let applied = false;
       try {
-        if (!this._applyTypingFragment(action, "after")) {
-          this.redoStack.push(action);
-          return false;
-        }
+        applied = this._applyTypingFragment(action, "after");
       } finally {
         this._isUndoingRedoing = false;
       }
+      if (!applied) continue;
       this.undoStack.push(action);
       this._lastSnapshot = this._createSnapshot("Typing fragment redo baseline");
       this._typingFragmentCountSinceSnapshot = 0;
       this._updateUndoRedoUI();
       return true;
+    }
+    if (this.redoStack.length === 0) {
+      this._updateUndoRedoUI();
+      return false;
     }
 
     const currentSnapshot = this._lastSnapshot || this._createSnapshot("Current for Undo");
@@ -20376,6 +20612,10 @@ export class WriterAdapter {
    */
   _restoreSnapshot(snapshot) {
     if (!snapshot) return;
+    // Q82C: khôi phục bằng ảnh chụp thay toàn bộ innerHTML, nên mọi mốc đoạn đang giữ đều
+    // trỏ vào phần tử đã bị bỏ. Giữ lại sẽ làm lần commit delta sau so với HTML sai.
+    this._typingBoundaryStates = new WeakMap();
+    this._typingFragmentCountSinceSnapshot = 0;
     this._initZones();
 
     if (snapshot.headerHtml !== null && this.headerDom) {
@@ -20992,8 +21232,33 @@ export class WriterAdapter {
     const target = this.editorDom;
     if (!target || typeof target.addEventListener !== "function") return;
 
-    this._beforeInputSelectionHandler = () => {
-      if (this._isUndoingRedoing || this._typingHasUncommittedChanges || !this._lastSnapshot) return;
+    this._beforeInputSelectionHandler = (event) => {
+      if (this._isUndoingRedoing) return;
+      if (this._beforeInputNeedsFullBaseline(event)) {
+        // Q82C: thay đổi vượt ra ngoài khối delta. Chốt mọi thứ đang treo thành một bước
+        // lịch sử để `_lastSnapshot` đúng bằng trạng thái TRƯỚC thay đổi này, nhờ đó đường
+        // ảnh chụp đẩy ra được một bước hoàn tác chính xác; mốc khối cũ không còn giá trị.
+        // `flushTyping` lo việc đó khi có gì treo. Khi không có gì treo thì lần ghi trước
+        // đã để `_lastSnapshot` đúng rồi và chưa có `input` nào kể từ đó, nên chỉ cần cập
+        // nhật vị trí con trỏ — KHÔNG chuỗi hóa lại cả thân (đo trên d24: 80 ms mỗi lần).
+        this.flushTyping();
+        this._typingBoundaryStates = new WeakMap();
+        if (!this._lastSnapshot) return;
+        const bookmark = this._captureSelectionBookmark();
+        if (bookmark) this._lastSnapshot.selection = bookmark;
+        return;
+      }
+      // Enter / ngắt dòng / thay một vùng chọn là một việc rời rạc: đóng delta đang mở để
+      // nó thành bước lịch sử riêng, rồi mở mốc mới. Chỉ chuỗi hóa MỘT khối, không chụp.
+      const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
+      if (event?.inputType === "insertParagraph" || event?.inputType === "insertLineBreak"
+        || (selection && selection.rangeCount && !selection.isCollapsed)) {
+        const { root: caretRoot } = this._caretBlockAndRoot();
+        if (caretRoot) this._commitOpenTypingFragment(caretRoot);
+      }
+      // Gõ chữ / xóa trong lòng một khối: mở mốc nền của khối TRƯỚC khi thay đổi xảy ra.
+      this._openTypingBoundaryBaseline();
+      if (this._typingHasUncommittedChanges || !this._lastSnapshot) return;
       const currentHtml = this._snapshotBodyHtml();
       if (currentHtml === this._lastSnapshot.bodyHtml) {
         const bookmark = this._captureSelectionBookmark();
@@ -21559,7 +21824,10 @@ export class WriterAdapter {
     }
     this._typingDebounceTimer = setTimeout(() => {
       this._typingDebounceTimer = null;
-      this.recordSnapshot("Typing");
+      // Q82C: qua `flushTyping` chứ không gọi thẳng `recordSnapshot`. Khi cụm gõ đã có
+      // delta đoạn, `recordSnapshot` sẽ đẩy thêm ảnh chụp TRƯỚC cả cụm -> Ctrl+Z nhảy
+      // lùi hết cả câu (đúng lỗi làm Q82 bị gỡ khỏi main).
+      this.flushTyping();
     }, this._typingDebounceMs);
     // Đặt timer TRƯỚC: canUndo() thấy đang gõ dở thì trả true ngay, không phải serialize
     // cả tài liệu (ảnh nhúng ~10 MB HTML = ~80 ms mỗi lần ở phím đầu của mỗi cụm gõ).
