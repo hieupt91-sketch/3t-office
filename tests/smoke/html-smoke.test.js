@@ -209,7 +209,13 @@ export async function runHtmlSmokeTests() {
 
     // Headless Edge occasionally dumps the DOM before the modules have run when the machine is busy (other agents
     // running audits). Retry ONLY while the page has not mounted at all; a genuinely broken UI fails every attempt.
-    const dumpDomWithRetry = (url, virtualTimeBudget, mountedMarker) => {
+    //
+    // Vòng này TRƯỚC ĐÂY chỉ đợi một dấu hiệu duy nhất ("vno-shell") trong khi điều kiện đạt
+    // đòi thêm 9 dấu hiệu nữa. Máy tải nặng thì vỏ ứng dụng mount xong trước mà phần Writer
+    // chưa kịp, nên DOM nửa vời được nhận ngay lần thử đầu, bài kiểm tra đổ, và 4 lần thử còn
+    // lại không bao giờ chạy -> hỏng 2/5 lần chạy npm test. Nay đợi ĐỦ mọi dấu hiệu bắt buộc.
+    const dumpDomWithRetry = (url, virtualTimeBudget, mountedMarkers) => {
+      const markers = Array.isArray(mountedMarkers) ? mountedMarkers : [mountedMarkers];
       let last;
       for (let attempt = 0; attempt < 5; attempt++) {
         const budget = attempt === 0 ? virtualTimeBudget : Math.max(virtualTimeBudget, 15000);
@@ -220,13 +226,29 @@ export async function runHtmlSmokeTests() {
           "--dump-dom",
           url
         ], { encoding: "utf8", timeout: 35000, windowsHide: true });
-        if (last.status === 0 && (last.stdout || "").includes(mountedMarker)) break;
+        const dom = last.stdout || "";
+        if (last.status === 0 && markers.every((marker) => dom.includes(marker))) break;
       }
       return last;
     };
 
+    // Một danh sách duy nhất, dùng cho CẢ vòng thử lại và điều kiện đạt — để hai bên không
+    // lệch nhau nữa, vì chính chỗ lệch đó sinh ra lỗi chập chờn.
+    const WRITER_MOUNT_MARKERS = [
+      'id="vno-app-root"',
+      "vno-shell",
+      'data-app="writer"',
+      "vno-ribbon",
+      "vno-topbar",
+      "vno-writer-page",
+      "vno-writer-header",
+      "vno-writer-footer",
+      "vno-writer-body",
+      "writer.style.gallery"
+    ];
+
     try {
-      const proc = dumpDomWithRetry(fileUrl, 10000, "vno-shell");
+      const proc = dumpDomWithRetry(fileUrl, 10000, WRITER_MOUNT_MARKERS);
 
       const renderedDom = proc.stdout || "";
       const hasRoot = renderedDom.includes('id="vno-app-root"');

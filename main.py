@@ -5421,6 +5421,20 @@ class VnOfficeApi:
                 elif app_kind == "sheet":
                     # Overlay BEFORE the FODS leaves this process — SheetAdapter.parseFods
                     # must see table:structure-protected when the original XLSX is locked.
+                    # Wide style-only tails (lan06) are cut first so the overlay walks the kept
+                    # cells. VNO_XLSX_TRIM_BEFORE_OVERLAY=0 restores overlay-then-optimize.
+                    if (
+                        src_path.lower().endswith(".xlsx")
+                        and not _vno_open_legacy_enabled()
+                        and _ooxml_zip_patch().should_trim_fods_before_overlay(content)
+                    ):
+                        _notify_sheet_open_progress("Đang tối ưu dữ liệu, công thức và định dạng…", api=self)
+                        sheet_stage_started = time.perf_counter()
+                        content = _optimize_fods_for_sheet(content)
+                        _open_perf_log(
+                            "sheet_open_stage", (time.perf_counter() - sheet_stage_started) * 1000,
+                            phase="trim_before_overlay", chars=len(content),
+                        )
                     sheet_stage_started = time.perf_counter()
                     content = _apply_native_import_overlay(
                         src_path, content, app_kind,

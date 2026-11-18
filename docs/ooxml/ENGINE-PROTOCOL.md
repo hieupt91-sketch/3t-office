@@ -242,9 +242,15 @@ sequenceDiagram
   - `handle` (bắt buộc); `sheet` hoặc `sheetIndex` (tùy chọn).
   - `range` (ví dụ `"A1:H50"`): chỉ trả ô trong vùng; hoặc
   - `from` (hàng đầu, mặc định 1) và `count` (số hàng, mặc định 200).
-- **Trả về:** `{"cells": [...], "rowCount": <số hàng có trong tệp>, "lastRow": <số hàng lớn nhất>}`. Mỗi ô có cùng định dạng với `sheet.read`.
+  - `styleToColumn` (chỉ khi KHÔNG có `range`): biên cột của phần định dạng vùng rỗng; mặc định `clippedAtColumn` + 64, `0` = không cần.
+  - `fullWidth: true` (chỉ khi KHÔNG có `range`): trả MỌI ô của các hàng như trước khi có phép cắt cột. Chỉ để đối chiếu — chậm hàng chục tới hàng trăm lần trên tệp hàng rộng.
+- **Trả về:** `{"cells": [...], "rowCount": <số hàng có trong tệp>, "lastRow": <số hàng lớn nhất>}`. Mỗi ô có cùng định dạng với `sheet.read`. Khi KHÔNG có `range` và không đặt `fullWidth`, có thêm:
+  - `clippedAtColumn`: tới cột này thì trả theo TỪNG Ô. Đây là cột cuối có nội dung trong ĐÚNG cửa sổ hàng của lần gọi này (cửa sổ khác có thể cho số khác); cần con số bền cho cả sheet thì dùng `sheet.layout` với `contentBounds: true`.
+  - `styleRunsThroughColumn`: từ `clippedAtColumn` + 1 tới cột này, định dạng ô rỗng được trả theo DẢI. Xa hơn nữa KHÔNG có thông tin trong lần gọi này — hỏi lại với `styleToColumn` lớn hơn.
+  - `styleRuns`: mảng `{"r": hàng, "c1": cột đầu, "c2": cột cuối, "style": chỉ số định dạng, "numberFormat": mã, "isDate": true?}` — các ô RỖNG liền nhau cùng một định dạng, gộp thành một dải. Vắng mặt khi không có dải nào.
 - **Ngữ nghĩa:** kết quả giống hệt `sheet.read` cho cùng vùng (có test so khớp trên mọi fixture). Sau khi sheet bị sửa trong phiên, lệnh đọc từ bản đã sửa (lập lại ảnh chụp mỗi lần gọi, chậm hơn); khi chưa sửa, chỉ mục được dùng lại giữa các lần gọi.
-- **Hàng rộng — LUÔN truyền `range` có giới hạn cột khi vẽ màn hình:** `sheet.readRows` không có `range` trả MỌI ô của các hàng (kể cả ô trống có định dạng). Tệp có hàng 16.384 ô trống (nhiều công cụ ghi như vậy khi tô cả hàng): 60 hàng = ~983.000 ô, ~68 MB JSON, ~28 s (đo Linux, tệp tổng hợp 12,5 MB nén). Với `range` ("A1:AZ60") các ô ngoài cột bị bỏ TRƯỚC khi dựng DOM nên 60 hàng chỉ ~70 ms. Lấy bề rộng cần vẽ từ cột nhìn thấy (cộng lề), không từ `dimension`.
+- **Hàng rộng (ô trống có định dạng trải tới cột XFD) — ĐÃ CẮT SẴN, không cần tự truyền `range`:** ô bị cắt luôn là ô RỖNG và định dạng của chúng đi theo `styleRuns`, nên không mất dữ liệu — test `testStyleOnlyRunsCoverDroppedCellsExactlyOnEveryFixture` chứng minh dải bung ra trùng khít từng ô, từng chỉ số định dạng. Đo trên tệp khách thật (28 tệp LAN, mỗi sheet `readRows(1..200)` + `layout`): **521,03 s → 19,05 s**, không tệp nào chậm đi; `lan06` 318,33 → 3,91 s, `lan01` 181,87 → 2,60 s. Truyền `range` có giới hạn cột vẫn là đường nhanh nhất khi đã biết bề rộng cần vẽ.
+- **Giới hạn:** sheet có ô `<c>` thiếu thuộc tính `r` thì không gộp dải an toàn được — engine tự đọc ĐỦ BỀ RỘNG và không trả `clippedAtColumn`/`styleRuns`.
 - **Mở nhanh:** kết hợp với `open` có `"lazy": true` (hoãn kiểm tra toàn gói tới lúc lưu, không dựng bảng chuỗi trong RAM). Mặc định của `open` không đổi.
 
 ```json
@@ -273,6 +279,22 @@ sequenceDiagram
 - **Trả về:** `columns` (`min`, `max`, `width`, `hidden`, `customWidth`, `style`), `merges` (mọi ô gộp, dạng "A1:B2"), `frozenRows`, `frozenColumns` (chỉ khi `pane` ở trạng thái đóng băng), `autoFilter`, `dimension`, `defaultColumnWidth`, `defaultRowHeight`, `showGridLines`, `rows` (chỉ hàng TRONG cửa sổ có chiều cao/ẩn/định dạng hàng/outline khác mặc định: `r`, `height`, `hidden`, `customHeight`, `style`, `outlineLevel`), `rowCount`, `lastRow`.  **`contentBounds`** (chỉ khi truyền `"contentBounds": true`; quét byte cả sheet một lần, ~0,1 s cho 4,9 triệu ô, nhớ theo handle): `{"lastRow", "lastColumn"}` = hàng và cột CUỐI thật sự có giá trị/công thức/chuỗi, bỏ qua ô chỉ có định dạng (`0, 0` nếu không có). Dùng để chọn bề rộng `range` cho `sheet.readRows`: `dimension` và `lastRow` của tệp còn tính cả vùng ô trống có định dạng (nhiều công cụ tô cả hàng tới cột XFD; `lan01` có 2,7 triệu ô như vậy). Cùng ngữ nghĩa cắt "ô chỉ-có-định-dạng sau cột dữ liệu cuối" mà đường FODS đang dùng.
   **`unsupportedViewFeatures`** (mảng chuỗi): tính năng của sheet mà màn hình đầu dựng từ `readRows` + `layout` + `workbook.styles` KHÔNG vẽ được — `conditionalFormatting`, `dataValidations`, `drawing` (hình/biểu đồ), `legacyDrawing` (ghi chú/điều khiển cũ), `tableParts` (bảng Excel), `sparklines`; gồm cả định dạng có điều kiện/validation kiểu x14 trong `extLst`. Khác rỗng ⇒ giao diện nên rơi về đường đầy đủ (LibreOffice/FODS) thay vì hiện bản thiếu.
 - **Ngữ nghĩa:** kết quả khớp đường DOM (`Worksheet.mergedCells/columnWidth/rowHeight/autoFilterRange`) trên mọi fixture (test `SheetLayoutTests`). Độ rộng cột là đơn vị ký tự của Excel (như `<col width>`); cột không có trong `columns` dùng `defaultColumnWidth` (hoặc 8,43 nếu thiếu).
+
+### 4.1f. `sheet.drawings` / `sheet.drawingImage` (ảnh, biểu đồ, hình neo trong trang tính)
+- **Mã nguồn:** `sheetDrawings` / `sheetDrawingImage` trong `OOXMLBridge.swift`; lõi là `SheetDrawings.swift` (`Workbook.sheetDrawings(forSheetNamed:)`). Chỉ đọc; không dựng DOM phần dữ liệu ô — chỉ parse `xl/drawings/drawingN.xml`.
+- **Dùng khi:** `sheet.layout` báo `drawing` trong `unsupportedViewFeatures`. Đo trên 28 tệp LAN thật: `drawing` chặn **78/185 sheet**, và trong 14 tệp bị chặn ở sheet ĐẦU thì **11 tệp là do nó** — đọc được phần vẽ đưa tỉ lệ sheet đầu vẽ được từ 14/28 lên **24/28**.
+- **Tham số:** `handle`; `sheet` hoặc `sheetIndex`. `sheet.drawingImage` thêm `index` (lấy từ `sheet.drawings`).
+- **Trả về (`sheet.drawings`):** `{"count": N, "drawings": [...]}`. Mỗi phần tử:
+  - `index` — mã dùng cho `sheet.drawingImage`; `kind` — `picture` | `chart` | `graphicFrame` | `shape` | `group` | `connector` | `unknown`; `anchor` — `twoCell` | `oneCell` | `absolute`; `hidden`.
+  - `from` / `to` — `{"col", "colOffEMU", "row", "rowOffEMU"}`, **cột và hàng đánh số từ 1** (tệp lưu từ 0); `to` chỉ có với neo hai ô.
+  - `widthEMU` / `heightEMU` (neo một ô, neo tuyệt đối, và **mọi nhóm**), `xEMU` / `yEMU` (neo tuyệt đối), `editAs`, `name`, `description`.
+  - `imagePart` + `imageContentType` (ảnh), `chartPart` (biểu đồ).
+  - `parentIndex` — có với đối tượng NẰM TRONG một nhóm. Con của nhóm không có neo theo ô riêng: `xEMU`/`yEMU`/`widthEMU`/`heightEMU` của nó được tính sẵn **tương đối với khung của nhóm** (gốc 0,0 ở góc trái trên khung, kích thước khung là `widthEMU`/`heightEMU` của chính nhóm), đã ánh xạ qua `a:chOff`/`a:chExt`. Giao diện biết khung nhóm từ neo của nhóm nên đặt con được ngay, không cần bề rộng cột. Nhóm lồng nhau được bung đệ quy, toạ độ đều quy về khung nhóm NGOÀI CÙNG.
+- **Trả về (`sheet.drawingImage`):** `{"found": true, "base64": "…", "contentType": "image/png", "bytes": N}` hoặc `{"found": false}`. Chỉ trả phần ảnh mà CHÍNH phần vẽ của sheet đó tham chiếu — không phải lệnh đọc phần gói bất kỳ.
+- **Ngữ nghĩa:** số neo gốc và số ảnh khớp đúng XML trên mọi fixture (test `SheetDrawingsTests`) và trên 28 tệp khách thật (0 lệch). Phần vẽ hỏng được bỏ qua, không làm hỏng cả lần mở.
+- **Giới hạn đã biết:** tệp thật có ảnh **WMF/EMF** (`lan02`: `xl/media/image1.wmf`). Engine trả đúng byte, nhưng trình duyệt không vẽ được hai định dạng này — giao diện phải chuyển đổi hoặc rơi về đường đầy đủ cho sheet đó.
+
+---
 
 ### 4.1e. `workbook.styles` (chi tiết mọi định dạng ô)
 - **Mã nguồn:** `workbookStyles` trong `OOXMLBridge.swift`; lõi là `Workbook.cellFormatDetails()` (`StyleDetails.swift`).

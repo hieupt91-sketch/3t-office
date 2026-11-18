@@ -312,6 +312,29 @@ export async function runSheetQuickViewTests() {
     assert(shellStatus === "Đã nạp đầy đủ 100%", `application status: ${shellStatus}`);
   });
 
+  await test("Xem nhanh đặt tên tệp thật lên tab ngay, không để 'Bảng tính 1.xlsx'", () => {
+    const goi = [];
+    const view = new SheetQuickView({
+      shell: {
+        documentName: "Bảng tính 1.xlsx",
+        resetDocumentChrome: (...args) => { goi.push(args); },
+      },
+    });
+    view.sourcePath = "E:\\VN OFice\\file test\\lan\\lan06.xlsx";
+    assert(view._applyDocumentName(), "tên tệp được đặt lên tab");
+    equal(goi[0], ["lan06.xlsx", "", false], "không kéo ribbon về Trang đầu và không ghi Tệp gần đây");
+
+    // Đã đúng tên rồi thì không gọi lại — resetDocumentChrome xóa thông báo đang hiện.
+    goi.length = 0;
+    view.shell.documentName = "lan06.xlsx";
+    assert(!view._applyDocumentName() && goi.length === 0, "không gọi lại khi tên đã đúng");
+
+    // Không có shell (web/test) thì im lặng bỏ qua, không được ném lỗi.
+    const khongShell = new SheetQuickView();
+    khongShell.sourcePath = "E:\\a.xlsx";
+    assert(!khongShell._applyDocumentName(), "không có shell thì bỏ qua");
+  });
+
   return results;
 }
 

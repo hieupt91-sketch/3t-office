@@ -15,6 +15,13 @@ from pathlib import Path
 import docx, pptx
 from pptx.enum.shapes import PP_PLACEHOLDER
 
+# Console Windows mặc định dùng cp1252 nên in tiếng Việt lỗi UnicodeEncodeError; ép UTF-8 (thay ký tự không in được thay vì sập).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 
 def title_text(slide):
     """Tiêu đề theo LOẠI placeholder (title/ctrTitle) như engine; `shapes.title` của python-pptx còn nhận cả placeholder idx=0 loại body."""

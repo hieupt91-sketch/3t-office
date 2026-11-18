@@ -129,6 +129,8 @@ public final class OOXMLBridge {
         case "sheet.read": return try sheetRead(args)
         case "sheet.readRows": return try sheetReadRows(args)
         case "sheet.layout": return try sheetLayout(args)
+        case "sheet.drawings": return try sheetDrawings(args)
+        case "sheet.drawingImage": return try sheetDrawingImage(args)
         case "workbook.styles": return try workbookStyles(args)
         case "sheet.setValue": return try sheetSetValue(args)
         case "sheet.setValues": return try sheetSetValues(args)
@@ -1179,6 +1181,63 @@ public final class OOXMLBridge {
         return out
     }
 
+    /// `sheet.drawings` — ảnh/biểu đồ/hình neo trong sheet, kèm neo theo ô (cột/hàng từ 1, lệch tính bằng EMU).
+    ///
+    /// Vì sao có: `sheet.layout` báo `drawing` trong `unsupportedViewFeatures` nên giao diện phải rơi về đường đầy
+    /// đủ. Đo trên 28 tệp khách thật: `drawing` chặn **78/185 sheet**, và tính riêng sheet ĐẦU (sheet hiện ra khi
+    /// mở tệp) thì **11 trong 14 tệp bị chặn** là do nó — gỡ được nó thì tỉ lệ sheet đầu vẽ được đi từ 14/28 lên
+    /// 24/28. Lấy byte ảnh bằng `sheet.drawingImage` với `index` của đối tượng.
+    private func sheetDrawings(_ args: Args) throws -> [String: Any] {
+        let wb = try workbook(args)
+        let list: [SheetDrawing]
+        if let name = args.optString("sheet") {
+            list = try wb.sheetDrawings(forSheetNamed: name)
+        } else {
+            list = try wb.sheetDrawings(forSheetAt: args.optInt("sheetIndex") ?? 0)
+        }
+        func anchorJSON(_ a: SheetDrawing.Anchor?) -> Any {
+            guard let a else { return NSNull() }
+            return ["col": a.column, "colOffEMU": a.columnOffsetEMU,
+                    "row": a.row, "rowOffEMU": a.rowOffsetEMU] as [String: Any]
+        }
+        return ["count": list.count, "drawings": list.map { d -> [String: Any] in
+            var o: [String: Any] = ["index": d.index, "kind": d.kind.rawValue, "anchor": d.anchorKind.rawValue,
+                                    "from": anchorJSON(d.from), "to": anchorJSON(d.to), "hidden": d.hidden]
+            // Con của nhóm: toạ độ đã tính sẵn tương đối với KHUNG của nhóm `parentIndex`.
+            if let v = d.parentIndex { o["parentIndex"] = v }
+            if let v = d.editAs { o["editAs"] = v }
+            if let v = d.widthEMU { o["widthEMU"] = v }
+            if let v = d.heightEMU { o["heightEMU"] = v }
+            if let v = d.offsetXEMU { o["xEMU"] = v }
+            if let v = d.offsetYEMU { o["yEMU"] = v }
+            if let v = d.name { o["name"] = v }
+            if let v = d.descriptionText { o["description"] = v }
+            if let v = d.imagePart { o["imagePart"] = v }
+            if let v = d.imageContentType { o["imageContentType"] = v }
+            if let v = d.chartPart { o["chartPart"] = v }
+            return o
+        }]
+    }
+
+    /// `sheet.drawingImage` — byte của ảnh thuộc đối tượng vẽ thứ `index` (base64), kèm kiểu nội dung.
+    /// Chỉ trả phần ảnh mà CHÍNH phần vẽ của sheet đó tham chiếu — không phải lệnh đọc phần gói bất kỳ.
+    private func sheetDrawingImage(_ args: Args) throws -> [String: Any] {
+        let wb = try workbook(args)
+        let name: String
+        if let s = args.optString("sheet") {
+            name = s
+        } else {
+            let index = args.optInt("sheetIndex") ?? 0
+            guard wb.sheets.indices.contains(index) else { throw SpreadsheetError.sheetNotFound("#\(index)") }
+            name = wb.sheets[index].name
+        }
+        guard let hit = try wb.sheetDrawingImage(forSheetNamed: name, index: try args.int("index")) else {
+            return ["found": false]
+        }
+        return ["found": true, "base64": hit.data.base64EncodedString(),
+                "contentType": hit.contentType ?? NSNull(), "bytes": hit.data.count]
+    }
+
     /// `workbook.styles` — chi tiết mọi định dạng ô theo chỉ số `style` (phông, màu đã giải ra RGB, nền, viền, căn lề).
     private func workbookStyles(_ args: Args) throws -> [String: Any] {
         let wb = try workbook(args)
@@ -1273,20 +1332,67 @@ public final class OOXMLBridge {
         return (wb, reader)
     }
 
+    /// Khi KHÔNG hỏi `range` cụ thể: cắt theo CỘT NỘI DUNG CUỐI và trả định dạng vùng ngoài theo DẢI.
+    ///
+    /// Nhiều tệp tô định dạng cả hàng tới cột XFD. Đo trên tệp khách thật (`lan01` 6,9 MB chỉ 3.341 hàng): đọc đủ bề
+    /// rộng mất **202 giây** vì phải sinh 2.738.367 ô JSON cho 4.649 ô có nội dung — còn `lan14` 56.401 hàng chỉ mất
+    /// 1,37 giây. Cắt cột đưa 20 hàng của sheet đó từ 19,91 s xuống 0,05 s mà không mất định dạng, vì toàn bộ vùng
+    /// rỗng gộp lại chỉ còn vài trăm dải.
+    ///
+    /// `fullWidth: true` quay về đường đọc đủ bề rộng (dùng để chứng minh hai đường cho cùng dữ liệu ô).
+    /// `styleToColumn` là biên CỘT của phần định dạng vùng rỗng (mặc định `clippedAtColumn` + 64, đủ hơn một bề
+    /// rộng màn hình; `0` = không cần). Vùng rỗng của `lan06` là khối 10 cột lặp tới XFD nên không gộp được, phải
+    /// có biên này; ai cần xa hơn thì hỏi lại với `styleToColumn` lớn hơn và đọc `styleRunsThroughColumn`.
     private func sheetReadRows(_ args: Args) throws -> [String: Any] {
         let (wb, reader) = try rowReader(for: args)
         let cells: [Cell]
+        var clippedAtColumn: Int?
+        var styleRuns: [SheetRowReader.StyleRun] = []
+        var styleThroughColumn: Int?
         if let r = args.optString("range") {
             guard let range = CellRange(r) else { throw SpreadsheetError.invalidReference(r) }
             cells = try reader.cells(in: range)
         } else {
             let from = max(1, args.optInt("from") ?? 1)
             let count = max(1, args.optInt("count") ?? 200)
-            cells = try reader.cells(inRows: from...(from + count - 1))
+            let window = from...(from + count - 1)
+            // Cột nội dung cuối TRONG CỬA SỔ (không phải cả sheet): `contentBounds()` quét cả sheet, trên `lan14`
+            // 56.401 hàng tốn 0,069 s cho một thứ không dùng tới ở đây. Cắt theo con số của cửa sổ vẫn không mất
+            // dữ liệu — ô bị cắt luôn rỗng, định dạng của chúng đi theo `styleRuns`.
+            let lastColumn = args.optBool("fullWidth") == true ? nil : reader.contentLastColumn(inRows: window)
+            let through = min(16384, max(0, args.optInt("styleToColumn") ?? ((lastColumn ?? 0) + 64)))
+            // `styleOnlyRuns` trả nil khi không gộp được an toàn (ô thiếu `r`, hàng cấu trúc lạ) -> đọc đủ bề rộng.
+            if let lastColumn,
+               let runs = reader.styleOnlyRuns(inRows: window, beyondColumn: lastColumn, throughColumn: through) {
+                cells = lastColumn >= 1 ? try reader.cells(inRows: window, inColumns: 1...lastColumn) : []
+                clippedAtColumn = lastColumn
+                styleRuns = runs
+                styleThroughColumn = through
+            } else {
+                cells = try reader.cells(inRows: window)
+            }
         }
         let styles = wb.styles
         let infoCache = StyleInfoCache(styles)
-        return ["cells": cells.map { cellJSON($0, styles: infoCache) }, "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
+        var out: [String: Any] = ["cells": cells.map { cellJSON($0, styles: infoCache) },
+                                  "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
+        // Tới `clippedAtColumn` thì trả theo từng ô; từ đó tới `styleRunsThroughColumn` trả theo dải định dạng;
+        // xa hơn nữa KHÔNG có thông tin trong lần gọi này — hỏi lại với `styleToColumn` lớn hơn.
+        // `clippedAtColumn` tính theo ĐÚNG CỬA SỔ HÀNG của lần gọi này (cửa sổ khác có thể cho số khác); cần con số
+        // bền cho cả sheet thì dùng `sheet.layout` với `contentBounds: true`.
+        if let clippedAtColumn { out["clippedAtColumn"] = clippedAtColumn }
+        if let styleThroughColumn { out["styleRunsThroughColumn"] = styleThroughColumn }
+        if !styleRuns.isEmpty {
+            out["styleRuns"] = styleRuns.map { r -> [String: Any] in
+                var o: [String: Any] = ["r": r.row, "c1": r.firstColumn, "c2": r.lastColumn, "style": r.style]
+                if let info = infoCache.info(r.style) {
+                    o["numberFormat"] = info.code
+                    if info.isDate { o["isDate"] = true }
+                }
+                return o
+            }
+        }
+        return out
     }
 
     private func sheetRead(_ args: Args) throws -> [String: Any] {

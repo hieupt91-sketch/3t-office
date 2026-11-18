@@ -15,6 +15,13 @@ from pathlib import Path
 
 import openpyxl
 
+# Console Windows mặc định dùng cp1252 nên in tiếng Việt lỗi UnicodeEncodeError; ép UTF-8 (thay ký tự không in được thay vì sập).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 
 def run_save(engine, src, dst, delta):
     req = json.dumps({"id": 1, "op": "xlsx.save", "args": {"source_document_path": str(src), "target_path": str(dst), "delta": delta}})
