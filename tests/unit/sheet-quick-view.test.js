@@ -426,6 +426,107 @@ export async function runSheetQuickViewTests() {
     assert(!khongShell._applyDocumentName(), "không có shell thì bỏ qua");
   });
 
+  await test("XV2: chữ tràn ĐÚNG số ô trống rồi cắt, không đè lên dữ liệu thật", () => {
+    const view = new SheetQuickView();
+    const data = {
+      values: [["Trường Đại học Kinh tế Quốc dân", "", "", "Có chữ", "Sát bên"]],
+      strings: [["Trường Đại học Kinh tế Quốc dân", "", "", "Có chữ", "Sát bên"]],
+      col_widths: [2646, 2646, 2646, 2646, 2646]
+    };
+    assert(view._oTrong(data, 0, 1, 5) && view._oTrong(data, 0, 2, 5), "B và C trống");
+    assert(!view._oTrong(data, 0, 3, 5), "D có chữ");
+    assert(!view._oTrong(data, 0, 9, 5), "ô ngoài cửa sổ coi như không trống");
+    assert(view._demOTrong(data, 0, 0, 5, 1) === 2, "A có đúng 2 ô trống bên phải rồi dừng");
+    assert(view._demOTrong(data, 0, 4, 5, -1) === 0, "E bị D chặn ngay");
+
+    // Số 0 là GIÁ TRỊ, không phải ô trống — lỗi kinh điển khi kiểm bằng falsy.
+    const coSoKhong = { values: [["dài", 0]], strings: [["dài", "0"]] };
+    assert(!view._oTrong(coSoKhong, 0, 1, 2), "ô chứa số 0 không phải ô trống");
+
+    // Bề rộng lớp chữ = ô của mình + đúng phần trống, không hơn.
+    const taoTd = () => {
+      const td = { className: "", classList: { add() {} }, style: {}, children: [],
+        textContent: "Trường Đại học Kinh tế Quốc dân",
+        appendChild(child) { this.children.push(child); } };
+      return td;
+    };
+    const doc = { createElement: () => ({ className: "", style: {}, textContent: "" }) };
+    view.document = doc;
+    const td = taoTd();
+    assert(view._choChuTran(td, data, 0, 0, 5), "A được tràn");
+    const px = Math.round(2646 * 96 / 2540);
+    assert(td.children[0].style.width === `${px * 3}px`,
+      `rộng 3 cột (A + B + C), nhận ${td.children[0].style.width}`);
+    assert(td.children[0].style.left === "0px", "không lấn sang trái");
+
+    const tdKhongTran = taoTd();
+    assert(!view._choChuTran(tdKhongTran, data, 0, 4, 5), "E hai bên đều kín thì không tràn");
+    assert(tdKhongTran.children.length === 0, "không bọc lớp chữ khi không tràn");
+  });
+
+  await test("XV2: hai ô không cùng tràn vào một ô trống, và tràn theo căn lề", () => {
+    const view = new SheetQuickView();
+    view.document = { createElement: () => ({ className: "", style: {}, textContent: "" }) };
+    const taoTd = () => ({ className: "", classList: { add() {} }, style: {}, children: [],
+      textContent: "dài", appendChild(child) { this.children.push(child); } });
+    // A có chữ, B trống, C có chữ — đúng tình huống làm chữ chồng nhau trên lan14.
+    const data = { values: [["Phòng thi:", "", "DEC.TXLLNL1105.004"]],
+      strings: [["Phòng thi:", "", "DEC.TXLLNL1105.004"]], col_widths: [2646, 2646, 2646] };
+    const daChiem = [false, false, false];
+
+    const tdA = taoTd();
+    assert(view._choChuTran(tdA, data, 0, 0, 3, daChiem, "left"), "A căn trái tràn sang B");
+    assert(daChiem[1] === true, "B đã bị A chiếm");
+
+    const tdC = taoTd();
+    assert(!view._choChuTran(tdC, data, 0, 2, 3, daChiem, "right"),
+      "C căn phải KHÔNG được tràn vào B vì A đã chiếm");
+    assert(tdC.children.length === 0, "C giữ nguyên, không chồng chữ lên A");
+
+    // Căn trái thì không bao giờ tràn ngược sang trái.
+    const data2 = { values: [["", "giữa", ""]], strings: [["", "giữa", ""]],
+      col_widths: [2646, 2646, 2646] };
+    const tdTrai = taoTd();
+    view._choChuTran(tdTrai, data2, 0, 1, 3, [false, false, false], "left");
+    assert(tdTrai.children[0].style.left === "0px", "căn trái: không lấn sang trái");
+    const tdPhai = taoTd();
+    view._choChuTran(tdPhai, data2, 0, 1, 3, [false, false, false], "right");
+    assert(tdPhai.children[0].style.left === `${-Math.round(2646 * 96 / 2540)}px`,
+      "căn phải: lấn sang trái đúng một cột");
+  });
+
+  await test("XV2: ô gộp đến sau được vá vào lưới đang hiển thị", async () => {
+    let soLanVe = 0;
+    const view = new SheetQuickView();
+    view.active = true;
+    view.activeSheet = 0;
+    view._renderWindow = async (r0, c0, data) => {
+      soLanVe++;
+      view._cuaSoDangVe = { r0, c0, data };
+    };
+    const data = { values: [["x"]], merges: [], merges_pending: true };
+    view._cuaSoDangVe = { r0: 0, c0: 0, data };
+
+    assert(!(await view.applyMerges({ merges: [] })), "không có ô gộp thì bỏ qua");
+    assert(!(await view.applyMerges({ sheet: 3, merges: [{ r0: 0, c0: 0, r1: 0, c1: 2 }] })),
+      "ô gộp của sheet khác thì bỏ qua");
+    assert(!(await view.applyMerges({ r0: 40, merges: [{ r0: 0, c0: 0, r1: 0, c1: 2 }] })),
+      "cửa sổ đã cuộn đi chỗ khác thì bỏ qua");
+    assert(soLanVe === 0, "chưa vẽ lại lần nào ở các trường hợp trên");
+
+    assert(await view.applyMerges({ sheet: 0, r0: 0, c0: 0, merges: [{ r0: 0, c0: 0, r1: 0, c1: 2 }] }),
+      "đúng sheet và đúng cửa sổ thì vá vào");
+    assert(soLanVe === 1, "vẽ lại đúng một lần");
+    equal(view._cuaSoDangVe.data.merges, [{ r0: 0, c0: 0, r1: 0, c1: 2 }], "ô gộp đã vào dữ liệu");
+    assert(view._cuaSoDangVe.data.merges_pending === false, "hết trạng thái chờ");
+
+    // Đang gõ trong ô thì không được vẽ lại dưới tay người dùng.
+    view.editor = {};
+    assert(!(await view.applyMerges({ merges: [{ r0: 1, c0: 0, r1: 1, c1: 1 }] })),
+      "đang sửa ô thì hoãn");
+    assert(soLanVe === 1, "không vẽ lại khi đang gõ");
+  });
+
   return results;
 }
 

@@ -24,6 +24,11 @@ _CELL_REF = re.compile(r"^([A-Z]+)([1-9][0-9]*)$")
 _DIMENSION_REF = re.compile(r"^[A-Z]+([1-9][0-9]*):([A-Z]+)([1-9][0-9]*)$")
 _MERGE_REF_ATTR = re.compile(r"<[^>]*mergeCell\b[^>]*\bref=\"([^\"]+)\"", re.IGNORECASE)
 # 2646 hmm ↔ 8,43 ký tự Excel; 529 hmm ↔ 15 pt. JS đổi hmm → px bằng * 96 / 2540.
+#: Sheet to hơn mức này (byte SAU giải nén) thì KHÔNG quét `<mergeCells>` trong lần dựng
+#: cửa sổ đầu — vẽ trước cho nhanh, ô gộp vá sau. 8 MB chọn theo số đo 28 tệp LAN: mọi tệp
+#: dưới ngưỡng này quét ô gộp hết dưới 25 ms, còn lan14 (65 MB) tốn 183 ms.
+_MERGE_INLINE_LIMIT_BYTES = 8 * 1024 * 1024
+
 _DEFAULT_COL_HMM = 2646
 _DEFAULT_ROW_HMM = 529
 _HMM_PER_CHAR = _DEFAULT_COL_HMM / 8.43
@@ -204,6 +209,120 @@ def _scan_merge_bytes(chunk: bytes, state: dict[str, Any]) -> bool:
     return False
 
 
+#: Bảng màu chỉ số cũ của Excel (`<color indexed="N"/>`). 0–7 lặp lại ở 8–15 theo đặc tả;
+#: 64/65 là "tự động" (màu hệ thống) nên trả None thay vì đoán đen/trắng.
+_INDEXED_COLORS = [
+    0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF,
+    0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0xFF00FF, 0x00FFFF,
+    0x800000, 0x008000, 0x000080, 0x808000, 0x800080, 0x008080, 0xC0C0C0, 0x808080,
+    0x9999FF, 0x993366, 0xFFFFCC, 0xCCFFFF, 0x660066, 0xFF8080, 0x0066CC, 0xCCCCFF,
+    0x000080, 0xFF00FF, 0xFFFF00, 0x00FFFF, 0x800080, 0x800000, 0x008080, 0x0000FF,
+    0x00CCFF, 0xCCFFFF, 0xCCFFCC, 0xFFFF99, 0x99CCFF, 0xFF99CC, 0xCC99FF, 0xFFCC99,
+    0x3366FF, 0x33CCCC, 0x99CC00, 0xFFCC00, 0xFF9900, 0xFF6600, 0x666699, 0x969696,
+    0x003366, 0x339966, 0x003300, 0x333300, 0x993300, 0x993366, 0x333399, 0x333333,
+]
+
+#: Thứ tự chỉ số `theme="N"` của XLSX KHÁC thứ tự thẻ trong `<a:clrScheme>`: hai cặp đầu
+#: đảo nhau (0=lt1, 1=dk1, 2=lt2, 3=dk2), từ 4 trở đi là accent1..6, hlink, folHlink.
+_THEME_ORDER = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3",
+                "accent4", "accent5", "accent6", "hlink", "folHlink"]
+
+
+def _rgb_from_hex(text: str | None) -> int | None:
+    """`FFRRGGBB` hoặc `RRGGBB` → số nguyên 0xRRGGBB (bỏ kênh alpha)."""
+    if not text:
+        return None
+    value = text.strip()
+    if len(value) == 8:
+        value = value[2:]
+    if len(value) != 6:
+        return None
+    try:
+        return int(value, 16)
+    except ValueError:
+        return None
+
+
+def _apply_tint(rgb: int, tint: float) -> int:
+    """Áp `tint` của màu theme.
+
+    Excel tính tint trong không gian HLS. Đây là phép XẤP XỈ tuyến tính trên từng kênh —
+    lệch vài phần trăm sắc độ. Bản vẽ này chỉ sống vài giây trước khi mô hình đầy đủ thay
+    thế nên chấp nhận được; ghi rõ ở đây để sau không ai tưởng đã làm đúng đặc tả.
+    """
+    if not tint:
+        return rgb
+    out = 0
+    for shift in (16, 8, 0):
+        channel = (rgb >> shift) & 0xFF
+        if tint > 0:
+            channel = channel + (255 - channel) * tint
+        else:
+            channel = channel * (1 + tint)
+        out |= max(0, min(255, int(round(channel)))) << shift
+    return out
+
+
+def _load_theme_colors(package: zipfile.ZipFile) -> list[int]:
+    """Bảng màu theme theo đúng thứ tự chỉ số của XLSX; rỗng nếu tệp không có theme."""
+    name = next((n for n in package.namelist()
+                 if n.lower().startswith("xl/theme/") and n.lower().endswith(".xml")), None)
+    if name is None:
+        return []
+    try:
+        root = ET.fromstring(package.read(name))
+    except (KeyError, ET.ParseError):
+        return []
+    scheme = next((node for node in root.iter() if _local_tag(node.tag) == "clrScheme"), None)
+    if scheme is None:
+        return []
+    by_name: dict[str, int] = {}
+    for slot in list(scheme):
+        key = _local_tag(slot.tag)
+        for child in slot:
+            tag = _local_tag(child.tag)
+            if tag == "srgbClr":
+                rgb = _rgb_from_hex(child.attrib.get("val"))
+            elif tag == "sysClr":
+                rgb = _rgb_from_hex(child.attrib.get("lastClr"))
+            else:
+                continue
+            if rgb is not None:
+                by_name[key] = rgb
+            break
+    return [by_name.get(key, 0) for key in _THEME_ORDER] if by_name else []
+
+
+def _color_value(node: "ET.Element | None", theme: list[int]) -> int | None:
+    """`<color>` của XLSX → số nguyên 0xRRGGBB; None nếu là màu tự động hoặc không rõ."""
+    if node is None:
+        return None
+    if _truthy(node.attrib.get("auto")):
+        return None
+    rgb = _rgb_from_hex(node.attrib.get("rgb"))
+    if rgb is None and node.attrib.get("indexed") is not None:
+        try:
+            index = int(node.attrib["indexed"])
+        except (TypeError, ValueError):
+            index = -1
+        if 0 <= index < len(_INDEXED_COLORS):
+            rgb = _INDEXED_COLORS[index]
+    if rgb is None and node.attrib.get("theme") is not None and theme:
+        try:
+            index = int(node.attrib["theme"])
+        except (TypeError, ValueError):
+            index = -1
+        if 0 <= index < len(theme):
+            rgb = theme[index]
+    if rgb is None:
+        return None
+    try:
+        tint = float(node.attrib.get("tint", "0") or 0)
+    except (TypeError, ValueError):
+        tint = 0.0
+    return _apply_tint(rgb, tint)
+
+
 def _load_cell_num_fmts(package: zipfile.ZipFile) -> list[str]:
     """Map cellXfs index → Excel format code. styles.xml is small; the sheet is not."""
     try:
@@ -255,20 +374,146 @@ def _load_cell_num_fmts(package: zipfile.ZipFile) -> list[str]:
     return resolved
 
 
-def _format_blocks(fmt_grid: list[list[str]]) -> list[dict[str, Any]]:
+def _load_cell_appearance(package: zipfile.ZipFile) -> list[dict[str, Any]]:
+    """cellXfs index → dáng vẻ ô (phông, đậm/nghiêng, màu chữ, màu nền, căn lề).
+
+    Chỉ đọc `styles.xml` (và `theme1.xml`) — cả hai đều nhỏ, đọc MỘT lần cho cả tệp, nên
+    chi phí không phụ thuộc số ô. Khóa trả về trùng tên với `viewFormatToStyle` của
+    `sheet-quick-view.js` đã có sẵn, để không phải viết thêm lớp chuyển đổi nào.
+    """
+    try:
+        root = ET.fromstring(package.read("xl/styles.xml"))
+    except (KeyError, ET.ParseError):
+        return []
+    theme = _load_theme_colors(package)
+
+    def section(name: str) -> list[ET.Element]:
+        parent = next((node for node in root.iter() if _local_tag(node.tag) == name), None)
+        return list(parent) if parent is not None else []
+
+    fonts: list[dict[str, Any]] = []
+    for font in section("fonts"):
+        info: dict[str, Any] = {}
+        for child in font:
+            tag = _local_tag(child.tag)
+            val = child.attrib.get("val")
+            if tag == "b" and val != "0":
+                info["weight"] = 700
+            elif tag == "i" and val != "0":
+                info["posture"] = "italic"
+            elif tag == "u" and val != "none":
+                info["underline"] = 1
+            elif tag == "strike" and val != "0":
+                info["strike"] = 1
+            elif tag == "sz" and val:
+                try:
+                    info["size"] = float(val)
+                except ValueError:
+                    pass
+            elif tag in {"name", "rFont"} and val:
+                info["font"] = val
+            elif tag == "color":
+                color = _color_value(child, theme)
+                if color is not None:
+                    info["color"] = color
+        fonts.append(info)
+
+    fills: list[int | None] = []
+    for fill in section("fills"):
+        pattern = next((c for c in fill if _local_tag(c.tag) == "patternFill"), None)
+        if pattern is None or pattern.attrib.get("patternType") in {None, "none"}:
+            fills.append(None)
+            continue
+        fg = next((c for c in pattern if _local_tag(c.tag) == "fgColor"), None)
+        bg = next((c for c in pattern if _local_tag(c.tag) == "bgColor"), None)
+        # patternType="solid": màu HIỂN THỊ nằm ở fgColor, không phải bgColor — chỗ này
+        # ngược trực giác và là lỗi kinh điển khi đọc XLSX.
+        color = _color_value(fg, theme)
+        if color is None:
+            color = _color_value(bg, theme)
+        fills.append(color)
+
+    def xf_appearance(xf: ET.Element) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if xf.attrib.get("applyFont") not in {"0", "false"}:
+            try:
+                out.update(fonts[int(xf.attrib.get("fontId", "0"))])
+            except (TypeError, ValueError, IndexError):
+                pass
+        if xf.attrib.get("applyFill") not in {"0", "false"}:
+            try:
+                fill = fills[int(xf.attrib.get("fillId", "0"))]
+            except (TypeError, ValueError, IndexError):
+                fill = None
+            if fill is not None:
+                out["bg"] = fill
+        alignment = next((c for c in xf if _local_tag(c.tag) == "alignment"), None)
+        if alignment is not None and xf.attrib.get("applyAlignment") not in {"0", "false"}:
+            if alignment.attrib.get("horizontal"):
+                out["halign"] = alignment.attrib["horizontal"]
+            if alignment.attrib.get("vertical"):
+                out["valign"] = alignment.attrib["vertical"]
+            if _truthy(alignment.attrib.get("wrapText")):
+                out["wrap"] = True
+        return out
+
+    style_xfs = section("cellStyleXfs")
+    resolved: list[dict[str, Any]] = []
+    for xf in section("cellXfs"):
+        info: dict[str, Any] = {}
+        # Định dạng của KIỂU Ô là nền, định dạng riêng của ô đè lên.
+        xf_id = xf.attrib.get("xfId")
+        if xf_id is not None and style_xfs:
+            try:
+                info.update(xf_appearance(style_xfs[int(xf_id)]))
+            except (TypeError, ValueError, IndexError):
+                pass
+        info.update(xf_appearance(xf))
+        resolved.append(info)
+    return resolved
+
+
+def _format_blocks(
+    fmt_grid: list[list[Any]],
+    num_fmts: list[str] | None = None,
+    looks: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Gộp các ô LIỀN NHAU cùng một định dạng thành một khối.
+
+    Ô trong lưới là CHỈ SỐ `cellXfs` (hoặc mã định dạng số dạng chuỗi, cho mã gọi cũ và
+    cho test). Gộp theo khóa giúp payload không phình: một hàng tiêu đề 20 ô cùng kiểu
+    chỉ còn một khối.
+    """
+    num_fmts = num_fmts or []
+    looks = looks or []
+
+    def describe(key: Any) -> dict[str, Any]:
+        if isinstance(key, str):
+            return {"numFmt": key}
+        out: dict[str, Any] = {}
+        if 0 <= key < len(looks):
+            out.update(looks[key])
+        if 0 <= key < len(num_fmts):
+            code = num_fmts[key]
+            if code and code != "General":
+                out["numFmt"] = code
+        return out
+
     blocks: list[dict[str, Any]] = []
     for row_index, row in enumerate(fmt_grid):
         col = 0
         width = len(row)
         while col < width:
-            code = row[col]
-            if not code:
+            key = row[col]
+            if key == "" or key is None:
                 col += 1
                 continue
             end = col
-            while end + 1 < width and row[end + 1] == code:
+            while end + 1 < width and row[end + 1] == key:
                 end += 1
-            blocks.append({"r0": row_index, "c0": col, "r1": row_index, "c1": end, "numFmt": code})
+            described = describe(key)
+            if described:
+                blocks.append({"r0": row_index, "c0": col, "r1": row_index, "c1": end, **described})
             col = end + 1
     return blocks
 
@@ -322,6 +567,16 @@ def parse_xlsx_preview(
             raise ValueError("The active XLSX worksheet is missing.")
         shared_strings = _read_shared_strings(package)
         xf_codes = _load_cell_num_fmts(package)
+        xf_looks = _load_cell_appearance(package)
+        # `<mergeCells>` nằm SAU `<sheetData>`, nên muốn biết ô gộp thì phải giải nén hết
+        # sheet. Trên lan14 (65 MB sau giải nén) riêng việc đó tốn ~183 ms, gấp 6,7 lần cả
+        # phần dựng cửa sổ. Với sheet lớn: VẼ TRƯỚC, báo `merges_pending`, rồi giao diện
+        # gọi `parse_xlsx_preview_merges` ở luồng nền và vá ô gộp vào sau.
+        try:
+            sheet_bytes = package.getinfo(sheet_target).file_size
+        except KeyError:
+            sheet_bytes = 0
+        scan_merges_now = sheet_bytes <= _MERGE_INLINE_LIMIT_BYTES
 
         row_count = col_count = 1
         dimension_ref = None
@@ -475,10 +730,13 @@ def parse_xlsx_preview(
                     xf_index = col_xf[local_col] if local_col < len(col_xf) else None
                 if xf_index is None:
                     xf_index = row_xf
-                if xf_index is not None and 0 <= xf_index < len(xf_codes):
-                    code = xf_codes[xf_index]
-                    if code and code != "General":
-                        row_fmts[local_col] = code
+                # Lưới giữ CHỈ SỐ cellXfs chứ không phải mã định dạng: một chỉ số mang
+                # đủ cả định dạng số lẫn phông/màu/căn lề, và gộp khối chính xác hơn.
+                if xf_index is not None and 0 <= xf_index < max(len(xf_codes), len(xf_looks)):
+                    code = xf_codes[xf_index] if xf_index < len(xf_codes) else ""
+                    look = xf_looks[xf_index] if xf_index < len(xf_looks) else {}
+                    if (code and code != "General") or look:
+                        row_fmts[local_col] = xf_index
             return row_index
 
         with package.open(sheet_target) as sheet_stream:
@@ -488,6 +746,8 @@ def parse_xlsx_preview(
             while True:
                 chunk = sheet_stream.read(65536)
                 if past_window:
+                    if not scan_merges_now:
+                        break
                     if chunk and _scan_merge_bytes(chunk, merge_state):
                         break
                     if not chunk:
@@ -582,8 +842,10 @@ def parse_xlsx_preview(
                 "row_heights": row_heights,
                 "col_hidden": col_hidden,
                 "row_hidden": row_hidden,
-                "formats": _format_blocks(fmt_grid),
+                "formats": _format_blocks(fmt_grid, xf_codes, xf_looks),
                 "merges": merges,
+                # Giao diện đọc cờ này để biết còn phải hỏi ô gộp ở luồng nền.
+                "merges_pending": not scan_merges_now,
                 "sheet_rows": row_count,
                 "sheet_cols": col_count,
             },
@@ -591,6 +853,63 @@ def parse_xlsx_preview(
             "rows": preview_rows,
             "cols": preview_cols,
         }
+
+
+def parse_xlsx_preview_merges(
+    source_path: str | Path,
+    *,
+    sheet_index: int | None = None,
+    max_rows: int = 40,
+    max_cols: int = 20,
+    start_row: int = 0,
+    start_col: int = 0,
+) -> dict[str, Any]:
+    """CHỈ đọc `<mergeCells>` của một sheet, cắt về đúng cửa sổ đang vẽ.
+
+    Dùng cho sheet lớn, nơi `parse_xlsx_preview` trả `merges_pending: True` để vẽ ngay.
+    Không dựng ô, không đọc chuỗi chia sẻ, không đọc định dạng — chỉ chạy dọc tệp tìm
+    đuôi `<mergeCells>`.
+    """
+    row_limit = max(1, min(int(max_rows), 200))
+    col_limit = max(1, min(int(max_cols), 100))
+    start_row = max(0, int(start_row))
+    start_col = max(0, int(start_col))
+    with zipfile.ZipFile(source_path) as package:
+        names = set(package.namelist())
+        workbook = ET.fromstring(package.read("xl/workbook.xml"))
+        relationships = ET.fromstring(package.read("xl/_rels/workbook.xml.rels"))
+        targets = {
+            relation.attrib.get("Id", ""): relation.attrib.get("Target", "")
+            for relation in relationships.findall(f"{{{_PKG_REL_NS}}}Relationship")
+            if relation.attrib.get("TargetMode", "").lower() != "external"
+        }
+        sheet_elements = workbook.findall(f"{{{_MAIN_NS}}}sheets/{{{_MAIN_NS}}}sheet")
+        if not sheet_elements:
+            raise ValueError("The XLSX workbook contains no worksheets.")
+        view = workbook.find(f"{{{_MAIN_NS}}}bookViews/{{{_MAIN_NS}}}workbookView")
+        try:
+            index = int(view.attrib.get("activeTab", "0")) if view is not None else 0
+        except (TypeError, ValueError):
+            index = 0
+        if sheet_index is not None:
+            index = int(sheet_index)
+        index = max(0, min(index, len(sheet_elements) - 1))
+        target = _resolve_sheet_target(targets.get(sheet_elements[index].attrib.get(f"{{{_REL_NS}}}id", ""), ""))
+        if target not in names:
+            raise ValueError("The active XLSX worksheet is missing.")
+        state: dict[str, Any] = {}
+        with package.open(target) as stream:
+            while True:
+                chunk = stream.read(262144)
+                if not chunk:
+                    break
+                if _scan_merge_bytes(chunk, state):
+                    break
+        captured = state.get("captured")
+        merges = _merges_from_xml_bytes(
+            bytes(captured), start_row, start_col, row_limit, col_limit
+        ) if captured else []
+    return {"merges": merges}
 
 
 def parse_xlsx_preview_window(
