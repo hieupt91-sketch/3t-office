@@ -22,7 +22,24 @@ Smoke phát hiện nhanh: thiếu DLL/runtime, sai kiến trúc, lỗi mã hóa 
 
 ## Chưa làm / chưa kiểm (nói rõ)
 - Windows: kích thước 63,7 MB do Foundation/ICU; giảm được nếu liên kết tĩnh Foundation (cần kiểm toolchain Windows có thư viện tĩnh) — chưa làm. Chạy trên máy người dùng cuối còn phụ thuộc Visual C++ Redistributable nếu không gói CRT (CI đã gói `vcruntime140`, `msvcp140`).
-- **Giấy phép khi gói kèm:** DLL kèm theo gồm Swift runtime, Foundation, ICU (`_FoundationICU.dll`) và CRT Visual C++ — cần chủ dự án/agent Windows đưa vào danh mục kiểm giấy phép (`scripts/check-licenses.mjs`) và kiểm điều khoản phân phối lại trước khi phát hành; em chưa kiểm và không tự quyết phần pháp lý.
-- Chưa ký số (Authenticode trên Windows, codesign + notarize trên macOS): app đóng gói cần ký cả engine; Gatekeeper/SmartScreen có thể chặn tệp tải xuống chưa ký.
+- **Giấy phép khi gói kèm — đã rà 18/11/2026 (Windows).** Ba nhóm, ràng buộc khác hẳn nhau:
+  - **Swift runtime + Foundation (12 DLL): Apache-2.0 kèm Runtime Library Exception.** Không vướng với sản
+    phẩm đóng mã — điều khoản ngoại lệ sinh ra đúng để như vậy. Đã khai trong
+    `scripts/audit-licenses/components.json`, toàn văn ở `THIRD-PARTY-NOTICES` mục 15. Cổng
+    `node scripts/audit-licenses/check-licenses.mjs` PASS.
+  - **ICU (`_FoundationICU.dll`, 35,9 MB): giấy phép Unicode v3**, kiểu cho phép; nghĩa vụ duy nhất là giữ
+    thông báo bản quyền. Đã khai; `THIRD-PARTY-NOTICES` mục 16.
+  - **CRT Visual C++ (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`): KHÔNG ĐƯỢC GÓI KÈM** cho
+    tới khi chủ dự án quyết. Thuộc tính tệp ghi rõ "Microsoft Corporation / Microsoft® Visual Studio®".
+    Microsoft chỉ cho phát tán "Distributable Code" này cho **người có giấy phép Visual Studio hợp lệ**;
+    bản dựng hiện sinh ra trên máy CI của GitHub nên quyền đó không đứng tên 3T. Hai đường gỡ:
+    (a) bộ cài gọi gói **Visual C++ Redistributable chính thức** của Microsoft (gói nằm trong bộ cài nên
+    vẫn cài được offline, và Windows Update vá lỗi bảo mật CRT hộ); (b) cài Visual Studio trên máy dựng
+    của 3T để quyền phát tán đứng tên mình. Chưa chốt ⇒ **bước đóng gói phải loại ba tệp này ra.**
+- **Chưa ký số.** Authenticode (Windows) và codesign + notarize (macOS). Rà 18/11: dịch vụ ký trên mây của
+  Microsoft (Trusted Signing / Artifact Signing) **không dùng được** — chỉ nhận pháp nhân Mỹ/Canada và đòi
+  lịch sử thuế từ 3 năm. Còn lại là mua chứng thư OV/EV từ CA thương mại (hoặc đại lý trong nước), khóa
+  bắt buộc nằm trong token phần cứng/HSM từ 06/2023 nên **không ký tự động trên CI bằng token USB được**.
+  macOS: tài khoản tổ chức cần mã D-U-N-S, tên pháp nhân phải khớp bản ghi D&B. Chủ dự án quyết, chưa mua.
 - Chưa tích hợp vào quy trình đóng gói app (`bin/`): cần agent Windows/Mac nhận artifact vào bộ cài.
 - Bộ đối chiếu Microsoft Office cho Mac (`tests/macos/oracle/engine_office_check.sh`) vẫn chặn ở quyền Automation (-1712); Windows chưa cho COM (#11). Chưa có kiểm bằng Office thật ở cả hai nền tảng.

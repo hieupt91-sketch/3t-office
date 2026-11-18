@@ -18,7 +18,7 @@ const FALLBACK_ABOUT_INFO = {
   ],
   components: [
     { name: "Python", version: "3.12", license: "PSF License", purpose: "Ngôn ngữ nền tảng & logic ứng dụng" },
-    { name: "LibreOffice Core", version: "7.6+", license: "MPL-2.0", purpose: "Xử lý tài liệu" },
+    { name: "LibreOffice Core", version: "26.2", license: "MPL-2.0", purpose: "Xử lý tài liệu" },
     { name: "pywebview", version: "5.x", license: "BSD-3-Clause", purpose: "Khung hiển thị cửa sổ desktop native độc lập" },
     { name: "pythonnet & clr_loader", version: "3.x", license: "MIT", purpose: "Cầu nối Windows .NET / WebView2" },
     { name: "cffi & pycparser", version: "1.x", license: "MIT / BSD-3-Clause", purpose: "Giao tiếp nhị phân C native" },

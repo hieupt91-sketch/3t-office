@@ -167,6 +167,24 @@
       "source": "https://developer.microsoft.com/microsoft-edge/webview2/",
       "version": "154.x",
       "via": "Khong dong goi trong goi pilot; cai san tren Windows 11 hoac cai kem bo cai"
+    },
+    {
+      "kind": "runtime",
+      "license": "Apache-2.0",
+      "name": "Swift runtime + swift-corelibs-foundation (ooxml-engine)",
+      "note": "SPDX day du: 'Apache-2.0 WITH Swift-exception'. Runtime Library Exception cho phep phan phoi chuong trinh lien ket voi cac thu vien nay ma khong phat sinh nghia vu cong bo ma nguon cua chuong trinh - do la ly do ton tai cua dieu khoan do, nen khong vuong gi voi san pham dong ma. 12 DLL tren Windows: swiftCore, swift_Concurrency, swift_RegexParser, swift_StringProcessing, swiftDispatch, swiftWinSDK, swiftCRT, dispatch, BlocksRuntime, Foundation, FoundationEssentials, FoundationInternationalization. Toan van: THIRD-PARTY-NOTICES muc 15.",
+      "source": "https://swift.org/LICENSE.txt",
+      "version": "Swift 6.1.3 (ban dung tren CI)",
+      "via": "Di kem ooxml-engine trong bo cai (docs/ooxml/ENGINE-PACKAGING.md). CHUA dong goi tinh den 18/11/2026."
+    },
+    {
+      "kind": "runtime",
+      "license": "Unicode-3.0",
+      "name": "ICU (_FoundationICU)",
+      "note": "Thu vien quoc te hoa cua Foundation; tren Windows la _FoundationICU.dll (35,9 MB, chiem 56% goi engine). Giay phep Unicode v3, kieu cho phep; nghia vu duy nhat la giu thong bao ban quyen. Toan van: THIRD-PARTY-NOTICES muc 16.",
+      "source": "https://www.unicode.org/copyright.html",
+      "version": "theo swift-foundation-icu cua Swift 6.1.3",
+      "via": "Di kem ooxml-engine trong bo cai. CHUA dong goi tinh den 18/11/2026."
     }
   ],
   "schema_version": 1,
