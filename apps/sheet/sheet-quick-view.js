@@ -228,6 +228,11 @@ export class SheetQuickView {
     if (this.active) await this.closeView();
     this.docId = String(payload.doc_id);
     this.sourcePath = String(payload.sourcePath || "");
+    // Tên trên tab và trên thanh tiêu đề phải là tệp đang mở NGAY từ lúc xem nhanh.
+    // Trước đây tab vẫn ghi "Bảng tính 1.xlsx" suốt thời gian nạp đầy đủ — với tệp
+    // 10,7 MB (lan06) là hơn một phút nhìn sai tên tệp (ảnh chụp app thật 18/11).
+    // Gọi TRƯỚC updateProgress vì resetDocumentChrome xóa thông báo đang hiện.
+    this._applyDocumentName();
     this._closed = false;
     this.sheets = payload.sheets;
     this.activeSheet = Math.max(0, Number(payload.sheet) || 0);
@@ -244,6 +249,20 @@ export class SheetQuickView {
       window.__vnoSheetQuickViewShownAt = performance.now();
       window.dispatchEvent(new CustomEvent("vno:sheet-quick-view-ready", { detail: { docId: this.docId } }));
     }
+    return true;
+  }
+
+  /**
+   * Đặt tên tài liệu trên tab theo tệp đang xem nhanh. Dùng lại
+   * `shell.resetDocumentChrome` của Shared Platform: truyền homeTabId rỗng để KHÔNG
+   * kéo ribbon về tab Trang đầu (người dùng có thể đang đứng ở tab khác) và
+   * recordRecent=false vì luồng mở thật mới là chỗ ghi Tệp gần đây.
+   */
+  _applyDocumentName() {
+    const name = String(this.sourcePath || "").split(/[\\/]/).pop();
+    if (!name || typeof this.shell?.resetDocumentChrome !== "function") return false;
+    if (this.shell.documentName === name) return false;
+    this.shell.resetDocumentChrome(name, "", false);
     return true;
   }
 
