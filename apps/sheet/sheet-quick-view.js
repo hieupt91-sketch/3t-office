@@ -233,6 +233,7 @@ export class SheetQuickView {
     this.editorCell = null;
     this._historyReplayed = false;
     this._windowHandler = payload => this.open(payload);
+    this._mergeHandler = payload => this.applyMerges(payload);
     this._engineAttachHandler = payload => this.attachEngine(payload);
     this._windowClickHandler = event => {
       if (!this.active || !this.root?.contains?.(event.target)) return;
@@ -274,6 +275,7 @@ export class SheetQuickView {
   install() {
     if (typeof window === "undefined") return;
     window.__vnoSheetQuickViewOpen = this._windowHandler;
+    window.__vnoSheetQuickViewApplyMerges = this._mergeHandler;
     window.__vnoSheetQuickViewAttachEngine = this._engineAttachHandler;
     window.__vnoSheetQuickViewController = this;
     window.addEventListener("keydown", this._windowShortcutHandler, true);
@@ -322,6 +324,88 @@ export class SheetQuickView {
     if (!name || typeof this.shell?.resetDocumentChrome !== "function") return false;
     if (this.shell.documentName === name) return false;
     this.shell.resetDocumentChrome(name, "", false);
+    return true;
+  }
+
+  /**
+   * Vá ô gộp vào lưới ĐANG hiển thị.
+   *
+   * Với sheet lớn, `parse_xlsx_preview` trả `merges_pending` và vẽ ngay cho nhanh
+   * (lan14: 214,8 → 38,6 ms); ô gộp được quét ở luồng nền rồi gửi vào đây. Bỏ qua nếu
+   * xem nhanh đã đóng, đã chuyển sang UNO, hoặc người dùng đang gõ trong ô.
+   */
+  async applyMerges(payload) {
+    if (!this.active || this._closed || this.editor) return false;
+    const merges = Array.isArray(payload?.merges) ? payload.merges : null;
+    if (!merges || !merges.length) return false;
+    if (payload.sheet != null && Number(payload.sheet) !== this.activeSheet) return false;
+    const current = this._cuaSoDangVe;
+    if (!current?.data) return false;
+    if (payload.r0 != null && Number(payload.r0) !== current.r0) return false;
+    if (payload.c0 != null && Number(payload.c0) !== current.c0) return false;
+    current.data.merges = merges;
+    current.data.merges_pending = false;
+    await this._renderWindow(current.r0, current.c0, current.data);
+    return true;
+  }
+
+  /** Ô (r, c) trong cửa sổ có TRỐNG không? Ngoài cửa sổ coi như KHÔNG trống. */
+  _oTrong(data, r, c, cols) {
+    if (c < 0 || c >= cols) return false;
+    const giaTri = data.values?.[r]?.[c];
+    if (giaTri !== "" && giaTri !== null && giaTri !== undefined) return false;
+    const chu = data.strings?.[r]?.[c];
+    return chu === "" || chu === null || chu === undefined;
+  }
+
+  /** Số ô TRỐNG liền nhau tính từ (r, c) theo một hướng, dừng ở ô đầu tiên có dữ liệu. */
+  _demOTrong(data, r, c, cols, buoc) {
+    let n = 0;
+    for (let i = c + buoc; this._oTrong(data, r, i, cols); i += buoc) n++;
+    return n;
+  }
+
+  /**
+   * Cho chữ tràn sang ô trống bên cạnh, như Excel — và CẮT ở ô có dữ liệu đầu tiên.
+   *
+   * Bản đầu của tôi chỉ đặt `overflow: visible` nên chữ tràn vô hạn và ĐÈ LÊN dữ liệu ở
+   * xa hơn: ảnh chụp lan14 hiện ra "Ngày th09/01/2022", "Thời gia25/05/2021". Nên phần
+   * chữ phải nằm trong một lớp con có BỀ RỘNG đúng bằng vùng trống thật sự.
+   */
+  _choChuTran(td, data, r, c, cols, daChiem = null, canLe = "") {
+    const rong = index => {
+      const hidden = data.col_hidden?.[index];
+      return hidden ? 0 : Math.max(24, Math.round((Number(data.col_widths?.[index]) || 2646) * 96 / 2540));
+    };
+    const conTrong = index => this._oTrong(data, r, index, cols) && !(daChiem && daChiem[index]);
+    // Hướng tràn theo CĂN LỀ, như Excel: căn trái tràn sang phải, căn phải tràn sang
+    // trái, căn giữa tràn cả hai. Không có luật này thì hai ô hai bên cùng tràn vào một
+    // ô trống ở giữa và chữ chồng lên nhau — đúng lỗi ảnh chụp lan14 lần đầu cho thấy.
+    const sangPhai = canLe !== "right";
+    const sangTrai = canLe === "right" || canLe === "center";
+    let traiPx = 0;
+    if (sangTrai) {
+      for (let i = c - 1; conTrong(i); i--) {
+        traiPx += rong(i);
+        if (daChiem) daChiem[i] = true;
+      }
+    }
+    let phaiPx = 0;
+    if (sangPhai) {
+      for (let i = c + 1; conTrong(i); i++) {
+        phaiPx += rong(i);
+        if (daChiem) daChiem[i] = true;
+      }
+    }
+    if (!traiPx && !phaiPx) return false;
+    const chu = this.document.createElement("span");
+    chu.className = "vno-sheet-quick-spill";
+    chu.textContent = td.textContent;
+    chu.style.left = `${-traiPx}px`;
+    chu.style.width = `${traiPx + rong(c) + phaiPx}px`;
+    td.textContent = "";
+    td.appendChild(chu);
+    td.classList.add("is-spill");
     return true;
   }
 
@@ -432,6 +516,8 @@ export class SheetQuickView {
 
   async _renderWindow(r0, c0, data) {
     if (!this.layer || !this.viewport) return;
+    // Nhớ cửa sổ đang vẽ để khi ô gộp của sheet lớn về tới (luồng nền) thì vẽ lại đúng chỗ.
+    this._cuaSoDangVe = { r0, c0, data };
     const sheet = this.sheets[this.activeSheet] || { rows: 1, cols: 1 };
     const spacer = this.root.querySelector(".vno-sheet-quick-spacer");
     spacer.style.width = `${Math.max(this.viewport.clientWidth || 1, Number(sheet.cols || 1) * DEFAULT_COL_WIDTH + 44)}px`;
@@ -484,6 +570,9 @@ export class SheetQuickView {
       rowHeader.className = "vno-sheet-quick-row-header";
       rowHeader.textContent = String(r0 + r + 1);
       tr.appendChild(rowHeader);
+      // Mỗi ô trống chỉ được MỘT ô bên cạnh tràn vào; duyệt trái sang phải nên ô bên
+      // trái giành trước, giống thứ tự vẽ của Excel.
+      const oDaChiem = new Array(cols).fill(false);
       for (let c = 0; c < cols; c++) {
         if (skip[r]?.[c]) continue;
         const td = this.document.createElement("td");
@@ -506,6 +595,12 @@ export class SheetQuickView {
         if (style) Object.assign(td.style, cellCss(style));
         const styleOverride = this.styleOverrides.get(overrideKey);
         if (styleOverride) Object.assign(td.style, cellCss(styleOverride));
+        // Excel cho chữ TRÀN sang các ô trống bên cạnh khi ô không bật xuống dòng và
+        // không bị gộp. Không làm thì trên lan14 "TRƯỜNG ĐẠI HỌC KINH TẾ QUỐC DÂN" bị
+        // cắt cụt trong đúng một cột hẹp dù hai bên trống trơn (ảnh chụp app thật 18/11).
+        if (td.textContent && !(td.colSpan > 1) && style?.whiteSpace !== "pre-wrap") {
+          this._choChuTran(td, data, r, c, cols, oDaChiem, String(style?.textAlign || ""));
+        }
         if (this.selected.row === r0 + r + 1 && this.selected.col === c0 + c) td.classList.add("is-selected");
         tr.appendChild(td);
       }

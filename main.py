@@ -4411,6 +4411,37 @@ class VnOfficeApi:
         finally:
             ready_event.set()
 
+    def _patch_sheet_quick_view_merges(self, path, sheet_index):
+        """Quét `<mergeCells>` của sheet lớn ở luồng nền rồi vá vào xem nhanh đang hiển thị.
+
+        Chạy sau khi màn hình đầu đã vẽ, nên người dùng không phải chờ nó. Mọi lỗi ở đây
+        chỉ làm mất ô gộp trong vài giây xem nhanh — tuyệt đối không được làm hỏng luồng
+        mở tệp, nên nuốt lỗi và ghi nhật ký gỡ rối.
+        """
+        started = time.perf_counter()
+        try:
+            result = _sheet_xlsx_preview().parse_xlsx_preview_merges(path, sheet_index=sheet_index)
+            merges = result.get("merges") or []
+            if not merges:
+                return
+            window = _active_window(self)
+            if window is None:
+                return
+            payload = {"sheet": sheet_index, "r0": 0, "c0": 0, "merges": merges}
+            window.evaluate_js(
+                "window.__vnoSheetQuickViewApplyMerges?.("
+                + json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+                + ")"
+            )
+            _open_perf_log(
+                "sheet_quick_view_merges_patched", (time.perf_counter() - started) * 1000,
+                merges=len(merges),
+            )
+        except Exception as exc:
+            logging.getLogger("vnoffice.sheet").debug(
+                "Quick view merge scan failed: %s", type(exc).__name__
+            )
+
     def _open_sheet_quick_view_if_enabled(self, source_path):
         """Paint a bounded local XLSX viewport before waiting for UNO or full FODS conversion."""
         if not _view_first_enabled():
@@ -4451,6 +4482,16 @@ class VnOfficeApi:
                         + ")"
                     )
                     _open_perf_log("sheet_quick_view_first_window_source", source="xlsx-zip")
+                    # Sheet lớn: cửa sổ đầu được vẽ TRƯỚC khi biết ô gộp (`<mergeCells>`
+                    # nằm sau `sheetData`, phải giải nén hết sheet mới tới). Quét nốt ở
+                    # luồng nền rồi vá vào lưới đang hiển thị.
+                    if preview["window"].get("merges_pending"):
+                        threading.Thread(
+                            target=self._patch_sheet_quick_view_merges,
+                            args=(path, int(preview["sheet"])),
+                            daemon=True,
+                            name="VNO Sheet preview merges",
+                        ).start()
                     ready_event = threading.Event()
                     threading.Thread(
                         target=self._attach_sheet_quick_view_engine,
