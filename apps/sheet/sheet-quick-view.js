@@ -7,6 +7,7 @@
  */
 
 import { documentFontStack } from "../../platform/fonts/font-stack.js";
+import { formatByCode } from "./excel-format-code.js";
 
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_COL_WIDTH = 100;
@@ -70,6 +71,64 @@ export function mapFormatBlocks(blocks, rowCount, colCount) {
     }
   }
   return mapped;
+}
+
+export function mapNumFmtBlocks(blocks, rowCount, colCount) {
+  const mapped = Array.from({ length: rowCount }, () => Array(colCount).fill(""));
+  for (const block of blocks || []) {
+    const numFmt = block?.numFmt != null ? String(block.numFmt) : "";
+    if (!numFmt || /^general$/i.test(numFmt.trim())) continue;
+    const r0 = Math.max(0, Number(block.r0) || 0);
+    const c0 = Math.max(0, Number(block.c0) || 0);
+    const r1 = Math.min(rowCount - 1, Number(block.r1) || 0);
+    const c1 = Math.min(colCount - 1, Number(block.c1) || 0);
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) mapped[row][col] = numFmt;
+    }
+  }
+  return mapped;
+}
+
+export function mapMergeSpans(merges, rowCount, colCount) {
+  const skip = Array.from({ length: rowCount }, () => Array(colCount).fill(false));
+  const span = Array.from({ length: rowCount }, () => Array(colCount).fill(null));
+  for (const block of merges || []) {
+    const r0 = Math.max(0, Number(block.r0) || 0);
+    const c0 = Math.max(0, Number(block.c0) || 0);
+    const r1 = Math.min(rowCount - 1, Number(block.r1) || 0);
+    const c1 = Math.min(colCount - 1, Number(block.c1) || 0);
+    if (r1 < r0 || c1 < c0) continue;
+    const rowSpan = r1 - r0 + 1;
+    const colSpan = c1 - c0 + 1;
+    if (rowSpan === 1 && colSpan === 1) continue;
+    span[r0][c0] = { rowSpan, colSpan };
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) {
+        if (row !== r0 || col !== c0) skip[row][col] = true;
+      }
+    }
+  }
+  return { skip, span };
+}
+
+function identityNumberFormat(numFmt) {
+  const text = String(numFmt || "").trim();
+  return !text || /^general$/i.test(text);
+}
+
+export function formatQuickViewDisplay(raw, formatted, numFmt, { useLocalNumFmt = false } = {}) {
+  const nearest = typeof raw === "number" ? Math.round(raw) : raw;
+  const value = typeof raw === "number"
+    && Math.abs(raw - nearest) <= Number.EPSILON * Math.max(1, Math.abs(raw)) * 8 ? nearest : raw;
+  if (typeof value === "string") {
+    return { value, display: value };
+  }
+  if (useLocalNumFmt && typeof value === "number" && !identityNumberFormat(numFmt)) {
+    const coded = formatByCode(value, numFmt);
+    if (coded != null && coded !== "") return { value, display: coded };
+  }
+  const display = formatted !== undefined && formatted !== "" ? String(formatted).trim() : value;
+  return { value, display: display == null ? "" : display };
 }
 
 export class ViewWindowCache {
@@ -380,6 +439,9 @@ export class SheetQuickView {
     const rows = Array.isArray(data.values) ? data.values.length : 0;
     const cols = rows ? data.values[0].length : 0;
     const styles = mapFormatBlocks(data.formats, rows, cols);
+    const numFmts = mapNumFmtBlocks(data.formats, rows, cols);
+    const { skip, span } = mapMergeSpans(data.merges, rows, cols);
+    const useLocalNumFmt = String(this.docId || "").startsWith("xlsx-preview-");
     const table = this.document.createElement("table");
     table.className = "vno-sheet-quick-table";
     table.setAttribute("role", "grid");
@@ -390,13 +452,16 @@ export class SheetQuickView {
     const rowHeadCol = this.document.createElement("col");
     rowHeadCol.style.width = "44px";
     colgroup.appendChild(rowHeadCol);
+    let tablePx = 44;
     for (let c = 0; c < cols; c++) {
       const col = this.document.createElement("col");
       const hidden = !!data.col_hidden?.[c];
       const px = hidden ? 0 : Math.max(24, Math.round((Number(data.col_widths?.[c]) || 2646) * 96 / 2540));
+      tablePx += px;
       col.style.width = `${px}px`;
       colgroup.appendChild(col);
     }
+    table.style.width = `${tablePx}px`;
     table.appendChild(colgroup);
     const thead = this.document.createElement("thead");
     const headerRow = this.document.createElement("tr");
@@ -420,23 +485,20 @@ export class SheetQuickView {
       rowHeader.textContent = String(r0 + r + 1);
       tr.appendChild(rowHeader);
       for (let c = 0; c < cols; c++) {
+        if (skip[r]?.[c]) continue;
         const td = this.document.createElement("td");
         td.className = "vno-sheet-quick-cell";
         td.dataset.row = String(r0 + r + 1);
         td.dataset.col = String(c0 + c);
+        const merge = span[r]?.[c];
+        if (merge?.rowSpan > 1) td.rowSpan = merge.rowSpan;
+        if (merge?.colSpan > 1) td.colSpan = merge.colSpan;
         if (data.col_hidden?.[c]) td.dataset.sourceHidden = "true";
         const raw = data.values?.[r]?.[c];
-        // UNO doubles can contain binary tails (10598500.000000002) that the
-        // established FODS route canonicalizes to the integer. Match that model.
-        const nearest = typeof raw === "number" ? Math.round(raw) : raw;
-        const value = typeof raw === "number"
-          && Math.abs(raw - nearest) <= Number.EPSILON * Math.max(1, Math.abs(raw)) * 8 ? nearest : raw;
+        const { value, display } = formatQuickViewDisplay(
+          raw, data.strings?.[r]?.[c], numFmts[r]?.[c], { useLocalNumFmt }
+        );
         td.dataset.value = value == null ? "" : String(value);
-        const formatted = data.strings?.[r]?.[c];
-        // Calc's getString() includes alignment padding for numeric formats.
-        // The real Sheet renderer does not; string cells retain intentional spaces.
-        const display = typeof value === "string" ? value
-          : (formatted !== undefined && formatted !== "" ? String(formatted).trim() : value);
         const overrideKey = this._cellKey(this.activeSheet, r0 + r + 1, c0 + c);
         const valueOverride = this.valueOverrides.get(overrideKey);
         td.textContent = valueOverride !== undefined ? valueOverride : (display == null ? "" : String(display));

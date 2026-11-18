@@ -22,6 +22,32 @@ _MAX_SHARED_STRINGS = 1_000_000
 _MAX_SHARED_STRING_CHARS = 64 * 1024 * 1024
 _CELL_REF = re.compile(r"^([A-Z]+)([1-9][0-9]*)$")
 _DIMENSION_REF = re.compile(r"^[A-Z]+([1-9][0-9]*):([A-Z]+)([1-9][0-9]*)$")
+_MERGE_REF_ATTR = re.compile(r"<[^>]*mergeCell\b[^>]*\bref=\"([^\"]+)\"", re.IGNORECASE)
+# 2646 hmm ↔ 8,43 ký tự Excel; 529 hmm ↔ 15 pt. JS đổi hmm → px bằng * 96 / 2540.
+_DEFAULT_COL_HMM = 2646
+_DEFAULT_ROW_HMM = 529
+_HMM_PER_CHAR = _DEFAULT_COL_HMM / 8.43
+_HMM_PER_POINT = 2540 / 72
+# Mã dựng sẵn ECMA 0–49. 14 và các mã ngày 27–36 theo locale vi-VN (Excel vi-VN:
+# 14 = dd/mm/yyyy) để serial ngày hiện thành chuỗi ngày, không còn số thô.
+_BUILTIN_NUM_FMTS = {
+    0: "General", 1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00",
+    5: '"$"#,##0_);("$"#,##0)', 6: '"$"#,##0_);[Red]("$"#,##0)',
+    7: '"$"#,##0.00_);("$"#,##0.00)', 8: '"$"#,##0.00_);[Red]("$"#,##0.00)',
+    9: "0%", 10: "0.00%", 11: "0.00E+00", 12: "# ?/?", 13: "# ??/??",
+    14: "dd/mm/yyyy", 15: "d-mmm-yy", 16: "d-mmm", 17: "mmm-yy",
+    18: "h:mm AM/PM", 19: "h:mm:ss AM/PM", 20: "h:mm", 21: "h:mm:ss",
+    22: "dd/mm/yyyy h:mm", 23: "General", 24: "General", 25: "General", 26: "General",
+    27: "dd/mm/yyyy", 28: "dd/mm/yyyy", 29: "dd/mm/yyyy", 30: "dd/mm/yyyy", 31: "dd/mm/yyyy",
+    32: "h:mm:ss", 33: "h:mm:ss", 34: "h:mm:ss", 35: "h:mm:ss", 36: "dd/mm/yyyy",
+    37: "#,##0 ;(#,##0)", 38: "#,##0 ;[Red](#,##0)",
+    39: "#,##0.00;(#,##0.00)", 40: "#,##0.00;[Red](#,##0.00)",
+    41: '_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)',
+    42: '_($* #,##0_);_($* (#,##0);_(* "-"_);_(@_)',
+    43: '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)',
+    44: '_($* #,##0.00_);_($* (#,##0.00);_(* "-"??_);_(@_)',
+    45: "mm:ss", 46: "[h]:mm:ss", 47: "mmss.0", 48: "##0.0E+0", 49: "@",
+}
 
 
 def _column_number(label: str) -> int:
@@ -82,6 +108,171 @@ def _parse_dimension(reference: str | None) -> tuple[int, int] | None:
     return int(match.group(2)), _column_number(match.group(1))
 
 
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _chars_to_hmm(width_chars: float) -> int:
+    return max(0, int(round(float(width_chars) * _HMM_PER_CHAR)))
+
+
+def _points_to_hmm(points: float) -> int:
+    return max(0, int(round(float(points) * _HMM_PER_POINT)))
+
+
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"1", "true"}
+
+
+def _cell_rc(reference: str) -> tuple[int, int] | None:
+    match = _CELL_REF.fullmatch(str(reference or "").strip())
+    if match is None:
+        return None
+    return int(match.group(2)) - 1, _column_number(match.group(1)) - 1
+
+
+def _clip_rect(
+    r0: int, c0: int, r1: int, c1: int, start_row: int, start_col: int, row_limit: int, col_limit: int
+) -> dict[str, int] | None:
+    wr0 = max(r0, start_row)
+    wc0 = max(c0, start_col)
+    wr1 = min(r1, start_row + row_limit - 1)
+    wc1 = min(c1, start_col + col_limit - 1)
+    if wr0 > wr1 or wc0 > wc1:
+        return None
+    return {"r0": wr0 - start_row, "c0": wc0 - start_col, "r1": wr1 - start_row, "c1": wc1 - start_col}
+
+
+def _parse_merge_ref(reference: str) -> tuple[int, int, int, int] | None:
+    parts = str(reference or "").split(":")
+    start = _cell_rc(parts[0])
+    end = _cell_rc(parts[-1]) if len(parts) > 1 else start
+    if start is None or end is None:
+        return None
+    r0, c0 = start
+    r1, c1 = end
+    if r1 < r0:
+        r0, r1 = r1, r0
+    if c1 < c0:
+        c0, c1 = c1, c0
+    return r0, c0, r1, c1
+
+
+def _merges_from_xml_bytes(
+    blob: bytes, start_row: int, start_col: int, row_limit: int, col_limit: int
+) -> list[dict[str, int]]:
+    merges: list[dict[str, int]] = []
+    text = blob.decode("utf-8", errors="ignore")
+    for ref in _MERGE_REF_ATTR.findall(text):
+        parsed = _parse_merge_ref(ref)
+        if parsed is None:
+            continue
+        clipped = _clip_rect(*parsed, start_row, start_col, row_limit, col_limit)
+        if clipped is not None:
+            merges.append(clipped)
+    return merges
+
+
+def _scan_merge_bytes(chunk: bytes, state: dict[str, Any]) -> bool:
+    """Feed worksheet bytes; return True once the mergeCells block is complete."""
+    if state.get("done"):
+        return True
+    captured: bytearray = state.setdefault("captured", bytearray())
+    if state.get("capturing"):
+        captured.extend(chunk)
+        blob = bytes(captured)
+        if b"</mergeCells>" in blob or b"</mergeCells >" in blob:
+            state["done"] = True
+            return True
+        if b"/>" in blob[:400] and b"mergeCell" not in blob[blob.find(b"mergeCells") + 10:400]:
+            state["done"] = True
+            return True
+        if len(captured) > 2_000_000:
+            state["done"] = True
+            return True
+        return False
+    data = state.get("tail", b"") + chunk
+    idx = data.find(b"mergeCells")
+    if idx >= 0:
+        start = data.rfind(b"<", 0, idx)
+        state["capturing"] = True
+        captured.extend(data[start if start >= 0 else idx:])
+        state["tail"] = b""
+        return _scan_merge_bytes(b"", state)
+    keep = 16
+    state["tail"] = data[-keep:] if len(data) > keep else data
+    return False
+
+
+def _load_cell_num_fmts(package: zipfile.ZipFile) -> list[str]:
+    """Map cellXfs index → Excel format code. styles.xml is small; the sheet is not."""
+    try:
+        styles_xml = package.read("xl/styles.xml")
+    except KeyError:
+        return []
+    root = ET.fromstring(styles_xml)
+    codes = dict(_BUILTIN_NUM_FMTS)
+    for node in root.iter():
+        if _local_tag(node.tag) != "numFmt":
+            continue
+        try:
+            fmt_id = int(node.attrib.get("numFmtId", ""))
+        except (TypeError, ValueError):
+            continue
+        format_code = node.attrib.get("formatCode")
+        if format_code is not None:
+            codes[fmt_id] = format_code
+
+    def xf_entries(section: str) -> list[tuple[int, str | None, str | None]]:
+        parent = None
+        for node in root.iter():
+            if _local_tag(node.tag) == section:
+                parent = node
+                break
+        if parent is None:
+            return []
+        entries: list[tuple[int, str | None, str | None]] = []
+        for xf in list(parent):
+            if _local_tag(xf.tag) != "xf":
+                continue
+            try:
+                num_id = int(xf.attrib.get("numFmtId", "0"))
+            except (TypeError, ValueError):
+                num_id = 0
+            entries.append((num_id, xf.attrib.get("applyNumberFormat"), xf.attrib.get("xfId")))
+        return entries
+
+    style_xfs = xf_entries("cellStyleXfs")
+    cell_xfs = xf_entries("cellXfs")
+    resolved: list[str] = []
+    for num_id, apply, xf_id in cell_xfs:
+        if apply in {"0", "false"} and xf_id is not None and style_xfs:
+            try:
+                num_id = style_xfs[int(xf_id)][0]
+            except (TypeError, ValueError, IndexError):
+                pass
+        resolved.append(codes.get(num_id, "General"))
+    return resolved
+
+
+def _format_blocks(fmt_grid: list[list[str]]) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    for row_index, row in enumerate(fmt_grid):
+        col = 0
+        width = len(row)
+        while col < width:
+            code = row[col]
+            if not code:
+                col += 1
+                continue
+            end = col
+            while end + 1 < width and row[end + 1] == code:
+                end += 1
+            blocks.append({"r0": row_index, "c0": col, "r1": row_index, "c1": end, "numFmt": code})
+            col = end + 1
+    return blocks
+
+
 def parse_xlsx_preview(
     source_path: str | Path,
     max_rows: int = 40,
@@ -130,80 +321,226 @@ def parse_xlsx_preview(
         if sheet_target not in names:
             raise ValueError("The active XLSX worksheet is missing.")
         shared_strings = _read_shared_strings(package)
+        xf_codes = _load_cell_num_fmts(package)
 
         row_count = col_count = 1
         dimension_ref = None
         values: list[list[Any]] = []
         formulas: list[list[str]] = []
         strings: list[list[str]] = []
-        with package.open(sheet_target) as sheet_stream:
-            last_row_index = 0
-            stop_row = start_row + row_limit
-            for _, element in ET.iterparse(sheet_stream, events=("end",)):
-                if element.tag == f"{{{_MAIN_NS}}}dimension":
-                    dimension_ref = element.attrib.get("ref")
-                    dimensions = _parse_dimension(dimension_ref)
-                    if dimensions:
-                        row_count, col_count = dimensions
-                    element.clear()
-                elif element.tag == f"{{{_MAIN_NS}}}row":
+        fmt_grid: list[list[str]] = []
+        default_col_hmm = _DEFAULT_COL_HMM
+        default_row_hmm = _DEFAULT_ROW_HMM
+        col_widths_raw: list[int | None] = [None] * col_limit
+        col_hidden_raw = [False] * col_limit
+        col_xf: list[int | None] = [None] * col_limit
+        row_heights_raw: list[int | None] = [None] * row_limit
+        row_hidden_raw = [False] * row_limit
+        merges: list[dict[str, int]] = []
+        last_row_index = 0
+        stop_row = start_row + row_limit
+        row_tag = f"{{{_MAIN_NS}}}row"
+        cell_tag = f"{{{_MAIN_NS}}}c"
+        dimension_tag = f"{{{_MAIN_NS}}}dimension"
+        format_pr_tag = f"{{{_MAIN_NS}}}sheetFormatPr"
+        col_tag = f"{{{_MAIN_NS}}}col"
+        merge_tag = f"{{{_MAIN_NS}}}mergeCell"
+        value_tag = f"{{{_MAIN_NS}}}v"
+        formula_tag = f"{{{_MAIN_NS}}}f"
+        text_tag = f"{{{_MAIN_NS}}}t"
+
+        def ensure_row(local_row: int) -> None:
+            nonlocal col_count
+            while len(values) <= local_row:
+                width = min(max(col_count - start_col, 1), col_limit)
+                values.append([""] * width)
+                formulas.append([""] * width)
+                strings.append([""] * width)
+                fmt_grid.append([""] * width)
+
+        def handle_col(element: ET.Element) -> None:
+            try:
+                min_c = int(element.attrib.get("min", "1"))
+                max_c = int(element.attrib.get("max", str(min_c)))
+            except (TypeError, ValueError):
+                return
+            window_lo = start_col + 1
+            window_hi = start_col + col_limit
+            lo = max(min_c, window_lo)
+            hi = min(max_c, window_hi)
+            if lo > hi:
+                return
+            width_attr = element.attrib.get("width")
+            hmm = None
+            if width_attr:
+                try:
+                    hmm = _chars_to_hmm(float(width_attr))
+                except (TypeError, ValueError):
+                    hmm = None
+            hidden = _truthy(element.attrib.get("hidden"))
+            style_attr = element.attrib.get("style")
+            xf_index = None
+            if style_attr:
+                try:
+                    xf_index = int(style_attr)
+                except (TypeError, ValueError):
+                    xf_index = None
+            for column_1 in range(lo, hi + 1):
+                local_col = column_1 - start_col - 1
+                if hmm is not None:
+                    col_widths_raw[local_col] = hmm
+                if hidden:
+                    col_hidden_raw[local_col] = True
+                if xf_index is not None:
+                    col_xf[local_col] = xf_index
+
+        def handle_row(element: ET.Element) -> int:
+            nonlocal last_row_index, col_count
+            try:
+                row_index = int(element.attrib.get("r", ""))
+            except ValueError:
+                row_index = 0
+            if row_index < 1:
+                row_index = last_row_index + 1
+            last_row_index = row_index
+            if not (start_row < row_index <= stop_row):
+                return row_index
+            local_row = row_index - start_row - 1
+            height_attr = element.attrib.get("ht")
+            if height_attr:
+                try:
+                    row_heights_raw[local_row] = _points_to_hmm(float(height_attr))
+                except (TypeError, ValueError):
+                    pass
+            if _truthy(element.attrib.get("hidden")):
+                row_hidden_raw[local_row] = True
+            row_xf = None
+            row_style = element.attrib.get("s")
+            if row_style:
+                try:
+                    row_xf = int(row_style)
+                except (TypeError, ValueError):
+                    row_xf = None
+            ensure_row(local_row)
+            row_values = values[local_row]
+            row_formulas = formulas[local_row]
+            row_strings = strings[local_row]
+            row_fmts = fmt_grid[local_row]
+            for cell in element.findall(cell_tag):
+                reference = _CELL_REF.fullmatch(cell.attrib.get("r", ""))
+                if reference is None:
+                    continue
+                row_from_ref = int(reference.group(2))
+                column = _column_number(reference.group(1)) - 1
+                if row_from_ref != row_index or column < start_col or column >= start_col + col_limit:
+                    continue
+                local_col = column - start_col
+                if local_col >= len(row_values):
+                    if dimension_ref:
+                        continue
+                    extra = local_col + 1 - len(row_values)
+                    row_values.extend([""] * extra)
+                    row_formulas.extend([""] * extra)
+                    row_strings.extend([""] * extra)
+                    row_fmts.extend([""] * extra)
+                    col_count = max(col_count, column + 1)
+                value_node = cell.find(value_tag)
+                formula_node = cell.find(formula_tag)
+                raw_value = value_node.text if value_node is not None and value_node.text is not None else ""
+                cell_type = cell.attrib.get("t", "")
+                value: Any = raw_value
+                if cell_type == "s" and raw_value:
+                    string_index = int(raw_value)
+                    if string_index < 0 or string_index >= len(shared_strings):
+                        raise ValueError("The XLSX cell refers to a missing shared string.")
+                    value = shared_strings[string_index]
+                elif cell_type == "inlineStr":
+                    value = "".join(node.text or "" for node in cell.iter() if node.tag == text_tag)
+                elif cell_type == "b":
+                    value = raw_value == "1"
+                elif cell_type in {"", "n"} and raw_value:
+                    value = _numeric_value(raw_value)
+                row_values[local_col] = value
+                row_strings[local_col] = value if isinstance(value, str) else ("TRUE" if value is True else "FALSE" if value is False else str(value))
+                if formula_node is not None and formula_node.text:
+                    row_formulas[local_col] = "=" + formula_node.text
+                xf_index = None
+                style_attr = cell.attrib.get("s")
+                if style_attr:
                     try:
-                        row_index = int(element.attrib.get("r", ""))
-                    except ValueError:
-                        row_index = 0
-                    if row_index < 1:
-                        row_index = last_row_index + 1
-                    last_row_index = row_index
-                    if start_row < row_index <= stop_row:
-                        local_row = row_index - start_row - 1
-                        while len(values) <= local_row:
-                            width = min(max(col_count - start_col, 1), col_limit)
-                            values.append([""] * width)
-                            formulas.append([""] * width)
-                            strings.append([""] * width)
-                        row_values = values[local_row]
-                        row_formulas = formulas[local_row]
-                        row_strings = strings[local_row]
-                        for cell in element.findall(f"{{{_MAIN_NS}}}c"):
-                            reference = _CELL_REF.fullmatch(cell.attrib.get("r", ""))
-                            if reference is None:
-                                continue
-                            row_from_ref = int(reference.group(2))
-                            column = _column_number(reference.group(1)) - 1
-                            if row_from_ref != row_index or column < start_col or column >= start_col + col_limit:
-                                continue
-                            local_col = column - start_col
-                            if local_col >= len(row_values):
-                                if dimension_ref:
-                                    continue
-                                extra = local_col + 1 - len(row_values)
-                                row_values.extend([""] * extra)
-                                row_formulas.extend([""] * extra)
-                                row_strings.extend([""] * extra)
-                                col_count = max(col_count, column + 1)
-                            value_node = cell.find(f"{{{_MAIN_NS}}}v")
-                            formula_node = cell.find(f"{{{_MAIN_NS}}}f")
-                            raw_value = value_node.text if value_node is not None and value_node.text is not None else ""
-                            cell_type = cell.attrib.get("t", "")
-                            value: Any = raw_value
-                            if cell_type == "s" and raw_value:
-                                string_index = int(raw_value)
-                                if string_index < 0 or string_index >= len(shared_strings):
-                                    raise ValueError("The XLSX cell refers to a missing shared string.")
-                                value = shared_strings[string_index]
-                            elif cell_type == "inlineStr":
-                                value = "".join(node.text or "" for node in cell.iter() if node.tag == f"{{{_MAIN_NS}}}t")
-                            elif cell_type == "b":
-                                value = raw_value == "1"
-                            elif cell_type in {"", "n"} and raw_value:
-                                value = _numeric_value(raw_value)
-                            row_values[local_col] = value
-                            row_strings[local_col] = value if isinstance(value, str) else ("TRUE" if value is True else "FALSE" if value is False else str(value))
-                            if formula_node is not None and formula_node.text:
-                                row_formulas[local_col] = "=" + formula_node.text
-                    element.clear()
-                    if row_index >= stop_row:
+                        xf_index = int(style_attr)
+                    except (TypeError, ValueError):
+                        xf_index = None
+                if xf_index is None:
+                    xf_index = col_xf[local_col] if local_col < len(col_xf) else None
+                if xf_index is None:
+                    xf_index = row_xf
+                if xf_index is not None and 0 <= xf_index < len(xf_codes):
+                    code = xf_codes[xf_index]
+                    if code and code != "General":
+                        row_fmts[local_col] = code
+            return row_index
+
+        with package.open(sheet_target) as sheet_stream:
+            pull = ET.XMLPullParser(events=("end",))
+            past_window = False
+            merge_state: dict[str, Any] = {}
+            while True:
+                chunk = sheet_stream.read(65536)
+                if past_window:
+                    if chunk and _scan_merge_bytes(chunk, merge_state):
                         break
+                    if not chunk:
+                        break
+                    continue
+                if chunk:
+                    pull.feed(chunk)
+                else:
+                    pull.close()
+                for _, element in pull.read_events():
+                    tag = element.tag
+                    if tag == dimension_tag:
+                        dimension_ref = element.attrib.get("ref")
+                        dimensions = _parse_dimension(dimension_ref)
+                        if dimensions:
+                            row_count, col_count = dimensions
+                        element.clear()
+                    elif tag == format_pr_tag:
+                        default_col = element.attrib.get("defaultColWidth")
+                        default_row = element.attrib.get("defaultRowHeight")
+                        if default_col:
+                            try:
+                                default_col_hmm = _chars_to_hmm(float(default_col))
+                            except (TypeError, ValueError):
+                                pass
+                        if default_row:
+                            try:
+                                default_row_hmm = _points_to_hmm(float(default_row))
+                            except (TypeError, ValueError):
+                                pass
+                        element.clear()
+                    elif tag == col_tag:
+                        handle_col(element)
+                        element.clear()
+                    elif tag == merge_tag:
+                        parsed = _parse_merge_ref(element.attrib.get("ref", ""))
+                        if parsed is not None:
+                            clipped = _clip_rect(*parsed, start_row, start_col, row_limit, col_limit)
+                            if clipped is not None:
+                                merges.append(clipped)
+                        element.clear()
+                    elif tag == row_tag:
+                        if not past_window:
+                            row_index = handle_row(element)
+                            if row_index >= stop_row:
+                                past_window = True
+                        element.clear()
+                if not chunk:
+                    break
+            if merge_state.get("captured") and not merges:
+                merges = _merges_from_xml_bytes(
+                    bytes(merge_state["captured"]), start_row, start_col, row_limit, col_limit
+                )
 
         row_count = max(1, row_count)
         col_count = max(1, col_count)
@@ -215,9 +552,21 @@ def parse_xlsx_preview(
             values.append([""] * preview_cols)
             formulas.append([""] * preview_cols)
             strings.append([""] * preview_cols)
+            fmt_grid.append([""] * preview_cols)
         values = [(row[:preview_cols] + [""] * max(0, preview_cols - len(row))) for row in values[:preview_rows]]
         formulas = [(row[:preview_cols] + [""] * max(0, preview_cols - len(row))) for row in formulas[:preview_rows]]
         strings = [(row[:preview_cols] + [""] * max(0, preview_cols - len(row))) for row in strings[:preview_rows]]
+        fmt_grid = [(row[:preview_cols] + [""] * max(0, preview_cols - len(row))) for row in fmt_grid[:preview_rows]]
+        col_widths = [
+            col_widths_raw[index] if index < len(col_widths_raw) and col_widths_raw[index] is not None else default_col_hmm
+            for index in range(preview_cols)
+        ]
+        row_heights = [
+            row_heights_raw[index] if index < len(row_heights_raw) and row_heights_raw[index] is not None else default_row_hmm
+            for index in range(preview_rows)
+        ]
+        col_hidden = [bool(col_hidden_raw[index]) if index < len(col_hidden_raw) else False for index in range(preview_cols)]
+        row_hidden = [bool(row_hidden_raw[index]) if index < len(row_hidden_raw) else False for index in range(preview_rows)]
         active_name = active_sheet.attrib.get("name", f"Sheet{active_index + 1}")
         sheets[active_index].update({"rows": row_count, "cols": col_count, "dimensions_known": bool(dimension_ref)})
         return {
@@ -229,11 +578,12 @@ def parse_xlsx_preview(
                 "values": values,
                 "formulas": formulas,
                 "strings": strings,
-                "col_widths": [2646] * preview_cols,
-                "row_heights": [529] * preview_rows,
-                "col_hidden": [False] * preview_cols,
-                "row_hidden": [False] * preview_rows,
-                "formats": [],
+                "col_widths": col_widths,
+                "row_heights": row_heights,
+                "col_hidden": col_hidden,
+                "row_hidden": row_hidden,
+                "formats": _format_blocks(fmt_grid),
+                "merges": merges,
                 "sheet_rows": row_count,
                 "sheet_cols": col_count,
             },
@@ -246,7 +596,7 @@ def parse_xlsx_preview(
 def parse_xlsx_preview_window(
     source_path: str | Path, sheet_index: int, r0: int, c0: int, r1: int, c1: int
 ) -> dict[str, Any]:
-    """Read one bounded 40×20 viewport, used until the UNO preview session attaches."""
+    """Read one bounded 40x20 viewport, used until the UNO preview session attaches."""
     first_row, first_col = max(0, int(r0)), max(0, int(c0))
     last_row, last_col = int(r1), int(c1)
     if last_row < first_row or last_col < first_col:

@@ -95,7 +95,7 @@
   position: relative;
   height: 26px;
   min-width: 24px;
-  max-width: 480px;
+  max-width: none;
   padding: 2px 5px;
   overflow: hidden;
   border-right: 1px solid #e5e7eb;
@@ -103,6 +103,12 @@
   background-clip: padding-box;
   text-overflow: clip;
   cursor: default;
+}
+
+.vno-sheet-quick-cell[colspan],
+.vno-sheet-quick-cell[rowspan] {
+  max-width: none;
+  vertical-align: middle;
 }
 
 .vno-sheet-quick-cell.is-selected {

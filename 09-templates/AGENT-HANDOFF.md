@@ -1,4 +1,25 @@
 # Agent Handoff
+TASK: GROK-XV1 — xem nhanh Sheet hiện sai: ngày thành số, mất ô gộp, mất bề rộng cột
+AGENT/ROLE: Grok / Sheet quick view
+BRANCH: grok/xv1-xem-nhanh-dinh-dang
+WORKTREE: E:\VNOffice-grok-xv1
+OBJECTIVE: `xlsx_preview.py` trả formats (kèm numFmt), merges, col_widths, row_heights cho cửa sổ 40×20; `sheet-quick-view.js` định dạng bằng excel-format-code.js và vẽ ô gộp. Giữ tốc độ parse lan06 ≤ 1850 ms.
+FINDINGS: lan06 sheet3 VAT Nhập uncompressed 76 MB, dimension A1:XFD375, `<col min="11" max="16384">`, mergeCells ở cuối file (`A1:F1`, `A2:F2`). E4 serial 43773 + numFmtId 14. Excel serial 43773 = 04/11/2019 (phiếu ghi 19/11/2019; 19/11/2019 là serial 43788). Cắt `max` cột về cửa sổ trước khi lặp. Sau hàng cửa sổ: XMLPullParser ngừng feed, quét thô `mergeCells` trên cùng luồng zip (không dựng cây hàng XFD còn lại).
+IMPLEMENTATION SUMMARY: Parser đọc styles.xml → cellXfs.numFmtId (builtin vi-VN 14 = dd/mm/yyyy + numFmts tùy chỉnh), `<cols>`/`ht`/`sheetFormatPr`, mergeCells cắt cửa sổ. JS `formatByCode` chỉ trên đường `xlsx-preview-*`; UNO vẫn ưu tiên `strings`. Ô gốc merge dùng colspan/rowspan; bảng đặt width = tổng cột để không bị co. Export `formatNumberSection`. Không sửa sheet-grid, ooxml_zip_patch, main.py.
+FILES CHANGED: apps/sheet/xlsx_preview.py; apps/sheet/sheet-quick-view.js; apps/sheet/sheet-quick-view.css; apps/sheet/excel-format-code.js; tests/test_xlsx_preview.py; tests/unit/sheet-quick-view.test.js; docs/tickets-1811/xv1-xem-nhanh-dinh-dang/*.png; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: git fetch + reset origin/vn-main; đo parse_xlsx_preview 28 tệp LAN mỗi lần một tiến trình Python riêng (trước và sau); pytest tests/test_xlsx_preview.py; node sheet-quick-view unit; CDP launchApp chụp lan06/lan01 trước (stash) và sau; tự mở PNG nhìn; npm test.
+BUILD RESULT: NOT RUN — không đổi build.
+TEST RESULTS: PASS — pytest tests/test_xlsx_preview.py 9 passed (5 cũ + 4 mới: builtin/custom numFmt, merge clip, col max=16384, row ht mặc định). JS quick-view 26/26 gồm ngày serial, #,##0, ô gộp, không numFmt giữ hành vi cũ, UNO strings ưu tiên. npm test 3929/3929 PASS, 0 FAIL (mốc vn-main 3922 + 7 test JS mới).
+PERF (ms, một tiến trình/file): lan06 1240,3 → 1375,9 (+11,0%, dưới 1850). lan01 11,5 → 16,0. lan14 32,2 → 215,4 (mergeCells sau 65 MB sheetData; zlib phần đuôi). Bảng 28 tệp trong FINDINGS/ảnh. Tệp nhỏ tăng vài–20 ms tuyệt đối; % so với nền 3–12 ms vượt 30% — ghi rõ, không giấu.
+SCREENSHOTS (tự mở nhìn): docs/tickets-1811/xv1-xem-nhanh-dinh-dang/lan06-before.png — A1/A2 bẻ nhiều dòng trong cột A hẹp, E hiện 43773, 250000 không phân cách. lan06-after.png — A1:F1 một dòng "Bảng Nhập VAT", A2 một dòng, C rộng tên hàng một dòng, Ngày Nhập 04/11/2019 và 23/11/2019, 0000088, cột J 716 px. lan01-before.png — lệ phí 3102000, cột gần bằng nhau, tên bẻ dòng. lan01-after.png — 3,102,000; họ tên một dòng; cột C 263 px / H 210 px.
+KNOWN FAILURES: Không FAIL test. lan14 (và sheet khổ lớn khác) chậm hơn 30% tương đối vì phải giải nén tới mergeCells sau sheetData. Serial 43773 hiện 04/11/2019 đúng Excel, khác số 19/11/2019 trong phiếu.
+RISKS: XMLPullParser + quét đuôi trên sheet 60–76 MB thêm ~0,1–0,2 s. Builtin 14 theo vi-VN (dd/mm/yyyy), không phải mm-dd-yy ECMA. Cột width=0 (ẩn) vẫn vào mảng, JS min 24 px trừ khi hidden.
+DEPENDENCIES/BLOCKERS: None.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Review rồi merge grok/xv1-xem-nhanh-dinh-dang. Không push từ phiếu này.
+
+---
+# Agent Handoff
 TASK: GROK-S6 — overlay đọc 3,5 triệu ô XLSX chỉ-có-định-dạng (lan06)
 AGENT/ROLE: Grok / Sheet open path
 BRANCH: grok/s5-fods-trim

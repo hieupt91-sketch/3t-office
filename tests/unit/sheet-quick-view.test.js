@@ -1,7 +1,10 @@
 import {
   ViewWindowCache,
   captureQuickViewState,
+  formatQuickViewDisplay,
   mapFormatBlocks,
+  mapMergeSpans,
+  mapNumFmtBlocks,
   quickViewColumnLabel,
   restoreQuickViewState,
   SheetQuickView,
@@ -310,6 +313,94 @@ export async function runSheetQuickViewTests() {
     view.updateProgress("Đã nạp đầy đủ", 100);
     assert(view.status.textContent === "Đã nạp đầy đủ 100%", `quick-view status: ${view.status.textContent}`);
     assert(shellStatus === "Đã nạp đầy đủ 100%", `application status: ${shellStatus}`);
+  });
+
+  await test("Xem nhanh đổi serial ngày Excel thành chuỗi ngày khi có numFmt", () => {
+    const first = formatQuickViewDisplay(43773, "43773", "dd/mm/yyyy", { useLocalNumFmt: true });
+    assert(first.display === "04/11/2019", `Excel serial 43773 is 4/11/2019, got ${first.display}`);
+    const brief = formatQuickViewDisplay(43788, "43788", "dd/mm/yyyy", { useLocalNumFmt: true });
+    assert(brief.display === "19/11/2019", `Excel serial 43788 is 19/11/2019, got ${brief.display}`);
+  });
+
+  await test("Xem nhanh áp dụng #,##0 thành số có dấu phân cách", () => {
+    const { display } = formatQuickViewDisplay(1234, "1234", "#,##0", { useLocalNumFmt: true });
+    assert(display === "1,234", `thousands format, got ${display}`);
+  });
+
+  await test("Xem nhanh không có numFmt giữ nguyên hành vi cũ", () => {
+    const number = formatQuickViewDisplay(43773, "43773", "", { useLocalNumFmt: true });
+    assert(number.display === "43773" && number.value === 43773, "missing numFmt keeps the raw formatted string");
+    const uno = formatQuickViewDisplay(43773, "19/11/2019", "dd/mm/yyyy", { useLocalNumFmt: false });
+    assert(uno.display === "19/11/2019", "UNO strings stay authoritative after attachEngine");
+    const text = formatQuickViewDisplay("0000088", "ignored", "0000000", { useLocalNumFmt: true });
+    assert(text.display === "0000088", "string cells keep their stored text");
+  });
+
+  await test("Xem nhanh ô gộp: ô trên-trái trải, ô bị phủ không vẽ", () => {
+    const { skip, span } = mapMergeSpans([{ r0: 0, c0: 0, r1: 0, c1: 5 }, { r0: 1, c0: 0, r1: 1, c1: 1 }], 3, 6);
+    assert(span[0][0].colSpan === 6 && span[0][0].rowSpan === 1, "A1:F1 spans six columns");
+    assert(skip[0][1] && skip[0][5] && !skip[0][0], "covered cells of the first merge are skipped");
+    assert(span[1][0].colSpan === 2 && skip[1][1] && !skip[1][0], "A2:B2 spans two columns");
+    assert(!skip[2][0] && span[2][0] == null, "unmerged cells stay as single cells");
+    const empty = mapMergeSpans([], 2, 2);
+    assert(!empty.skip[0][0] && empty.span[0][0] == null, "no merges keeps the old grid");
+  });
+
+  await test("Xem nhanh mapNumFmtBlocks ghi mã lên đúng ô", () => {
+    const mapped = mapNumFmtBlocks([{ r0: 0, c0: 4, r1: 0, c1: 4, numFmt: "dd/mm/yyyy" }, { r0: 0, c0: 0, r1: 0, c1: 0, numFmt: "General" }], 1, 5);
+    assert(mapped[0][4] === "dd/mm/yyyy", "date format lands on column E");
+    assert(mapped[0][0] === "", "General does not replace the old display path");
+  });
+
+  await test("Xem nhanh vẽ colspan cho ô gộp trên đường XLSX cục bộ", async () => {
+    const created = [];
+    const spacer = { style: {} };
+    const doc = {
+      createElement(tag) {
+        const el = {
+          tagName: tag, children: [], style: {}, dataset: {}, className: "", textContent: "",
+          classList: { add() {}, remove() {} },
+          setAttribute() {},
+          appendChild(child) { this.children.push(child); return child; }
+        };
+        Object.defineProperty(el, "colSpan", {
+          configurable: true,
+          get() { return this._cs || 1; },
+          set(value) { this._cs = value; }
+        });
+        Object.defineProperty(el, "rowSpan", {
+          configurable: true,
+          get() { return this._rs || 1; },
+          set(value) { this._rs = value; }
+        });
+        created.push(el);
+        return el;
+      }
+    };
+    const layer = { child: null, replaceChildren(node) { this.child = node; } };
+    const view = new SheetQuickView({ documentRef: doc, timers: { setTimeout, clearTimeout } });
+    view.docId = "xlsx-preview-local";
+    view.layer = layer;
+    view.viewport = { clientWidth: 800, clientHeight: 400 };
+    view.root = { querySelector: () => spacer };
+    view.sheets = [{ name: "Data", rows: 10, cols: 10 }];
+    await view._renderWindow(0, 0, {
+      values: [["Bảng Nhập VAT", "", "x"], ["hint", "", ""], ["1", "2", 43773]],
+      strings: [["Bảng Nhập VAT", "", "x"], ["hint", "", ""], ["1", "2", "43773"]],
+      formulas: [["", "", ""], ["", "", ""], ["", "", ""]],
+      formats: [{ r0: 2, c0: 2, r1: 2, c1: 2, numFmt: "dd/mm/yyyy" }],
+      merges: [{ r0: 0, c0: 0, r1: 0, c1: 1 }],
+      col_widths: [2646, 2646, 2646],
+      row_heights: [529, 529, 529],
+      col_hidden: [false, false, false],
+      row_hidden: [false, false, false]
+    });
+    const tds = created.filter(el => el.className === "vno-sheet-quick-cell");
+    assert(tds[0].textContent === "Bảng Nhập VAT" && tds[0].colSpan === 2, "origin cell spans the merge");
+    const dateCell = tds.find(el => el.dataset.row === "3" && el.dataset.col === "2");
+    assert(dateCell?.textContent === "04/11/2019", `local numFmt formats the date, got ${dateCell?.textContent}`);
+    const row1Cells = tds.filter(el => el.dataset.row === "1");
+    assert(row1Cells.length === 2, `merged row omits the covered cell, got ${row1Cells.length}`);
   });
 
   await test("Xem nhanh đặt tên tệp thật lên tab ngay, không để 'Bảng tính 1.xlsx'", () => {
