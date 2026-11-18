@@ -304,7 +304,14 @@ export async function runFullUndoMatrix() {
   const session = await launchApp("writer", {
     localAppData: process.env.VNO_CDP_LOCALAPPDATA
   });
-  const reportPath = path.join(repoRoot, "docs", "AUDIT-DOC-UNDO-FULL-1610.md");
+  // Báo cáo ghi theo NGÀY CHẠY, không đè lên bản 16/10. Trước đây mọi lần chạy đều ghi đè
+  // `AUDIT-DOC-UNDO-FULL-1610.md`, tức xóa mất một bản ghi lịch sử và làm người đọc tưởng
+  // số của bản cũ đã đổi (đã vấp đúng chuyện này hai lần, 17 và 18/11).
+  const ngayChay = new Date();
+  const tenTheoNgay = String(ngayChay.getDate()).padStart(2, "0")
+    + String(ngayChay.getMonth() + 1).padStart(2, "0");
+  const reportPath = process.env.UNDO_MATRIX_REPORT
+    || path.join(repoRoot, "docs", `AUDIT-DOC-UNDO-FULL-${tenTheoNgay}.md`);
 
   try {
     const { cdp } = session;
@@ -539,7 +546,8 @@ export async function runFullUndoMatrix() {
     console.log(`================================================================================\n`);
 
     // Ghi báo cáo Markdown docs/AUDIT-DOC-UNDO-FULL-1610.md
-    let md = `# BÁO CÁO TOÀN DIỆN MA TRẬN HOÀN TÁC / LÀM LẠI (CTRL+Z / CTRL+Y) VN WRITER (16/10)\n\n`;
+    const nhanNgay = `${String(ngayChay.getDate()).padStart(2, "0")}/${String(ngayChay.getMonth() + 1).padStart(2, "0")}`;
+    let md = `# BÁO CÁO TOÀN DIỆN MA TRẬN HOÀN TÁC / LÀM LẠI (CTRL+Z / CTRL+Y) VN WRITER (${nhanNgay})\n\n`;
     md += `**Thời gian thực thi:** ${new Date().toISOString()}\n`;
     md += `**Môi trường:** Ứng dụng Desktop VN Writer (WebView2 / remote-debugging port CDP)\n`;
     md += `**Phương thức kiểm thử:** Chrome DevTools Protocol (\`tests/live/cdp/session.mjs\`, \`actions.mjs\`, phím thật \`Ctrl+Z\`, \`Ctrl+Y\` qua CDP Input)\n`;
