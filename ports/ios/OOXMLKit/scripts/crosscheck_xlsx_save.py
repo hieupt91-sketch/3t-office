@@ -10,10 +10,11 @@ Tệp nguồn không bị sửa. Không mạng.
 
   python3 scripts/crosscheck_xlsx_save.py --engine .build/release/ooxml-engine [--libreoffice] [--rounds 5] file.xlsx|dir ...
 """
-import argparse, json, random, shutil, subprocess, sys, tempfile, zipfile
+import argparse, datetime, json, random, shutil, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
 import openpyxl
+from openpyxl.utils.datetime import CALENDAR_WINDOWS_1900, to_excel
 
 # Console Windows mặc định dùng cp1252 nên in tiếng Việt lỗi UnicodeEncodeError; ép UTF-8 (thay ký tự không in được thay vì sập).
 for _stream in (sys.stdout, sys.stderr):
@@ -109,6 +110,17 @@ def main():
                     if type(cell).__name__ == "MergedCell":
                         continue  # openpyxl không trả giá trị của ô không phải ô đầu vùng gộp (giới hạn bộ đọc, ô vẫn có trong tệp)
                     got = cell.value
+                    # Ô ĐÍCH CÓ SẴN ĐỊNH DẠNG NGÀY: openpyxl tự đổi số thành datetime theo
+                    # numFmt của ô, nên so thẳng với float sẽ báo sai. Đổi ngược về số sê-ri
+                    # của Excel rồi mới so. (Đo trên máy Windows 18/11: 3/140 lần lưu bị báo
+                    # sai kiểu này — lan20!B335 ghi 1459.25, tệp lưu ra đúng `<v>1459.25</v>`
+                    # với numFmt `[$-409]d\-mmm\-yyyy;@`, nhưng openpyxl trả datetime
+                    # 1903-12-29 06:00. Engine ghi đúng; bộ kiểm sai.)
+                    if kind == "v" and isinstance(want, (int, float)) and isinstance(got, (datetime.datetime, datetime.date, datetime.time, datetime.timedelta)):
+                        try:
+                            got = to_excel(got, getattr(wb, "epoch", CALENDAR_WINDOWS_1900))
+                        except Exception:
+                            pass
                     if got != want and not (kind == "v" and isinstance(want, float) and isinstance(got, (int, float)) and abs(got - want) < 1e-9):
                         bad.append(f"{label}: {sheet}!{ref} = {got!r}, mong {want!r}")
                 if a.libreoffice:
