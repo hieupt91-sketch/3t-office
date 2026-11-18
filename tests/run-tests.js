@@ -41,6 +41,7 @@ import { runI18nHardcodedEnglishTests } from "./unit/i18n-hardcoded-english.test
 import { runSyntaxCheckTests } from "./unit/syntax-check.test.js";
 import { runLicenseGateTests } from "./unit/license-gate.test.js";
 import { runQ84UiPolishTests } from "./unit/q84-ui-polish.test.js";
+import { runG2OoxmlCheckTests } from "./unit/g2-ooxml-check.test.js";
 import { runHtmlSmokeTests } from "./smoke/html-smoke.test.js";
 import { runAiServiceTests } from "./unit/ai-service.test.js";
 import { runApiKeyManagerTests } from "./unit/api-key-manager.test.js";
@@ -677,7 +678,8 @@ async function runAll() {
     { title: "275. Unit Tests — SLIDES-2-3110 (a thanh nhấn sau mở lại, b vừa vùng nhìn, c hình dựng sẵn ở hình thu nhỏ/trình chiếu, d chữ hình căn giữa khi lưu)", runner: runSlides23110Tests },
     { title: "276. Unit Tests — Tệp bị thay đổi từ bên ngoài khi lưu (S1)", runner: runSaveExternalChangeTests },
     { title: "278. Unit Tests — G1 Cổng giấy phép dependency (lớp riêng, INBOX-MAC #18)", runner: runLicenseGateTests },
-    { title: "279. Unit Tests — Q84 Sửa 4 lỗi giao diện từ đợt rà Q81", runner: runQ84UiPolishTests }
+    { title: "279. Unit Tests — Q84 Sửa 4 lỗi giao diện từ đợt rà Q81", runner: runQ84UiPolishTests },
+    { title: "280. Unit Tests — G2 Cổng kiểm tệp OOXML ghi ra, giai đoạn 1 (phiếu #58)", runner: runG2OoxmlCheckTests }
   ];
 
   for (const suite of suites) {
