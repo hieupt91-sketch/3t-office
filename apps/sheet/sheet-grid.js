@@ -18883,11 +18883,76 @@ export class SheetGridController {
   }
 
   _rangeContains(range, col, row) {
+    // `this.cols` là danh sách NHÃN CỘT đầy đủ (mặc định tới XFD — 16.384 phần tử), nên ba
+    // lần `indexOf` ở đây là ba lượt quét tuyến tính cho MỖI lần gọi. Hàm này được gọi cho
+    // mỗi ô đang hiện × mỗi quy tắc định dạng có điều kiện, nên nó nằm thẳng trên đường gõ
+    // một ô: CPU profile trong app desktop thật (`lan14`, 1,49 triệu ô, gõ một ô rồi Enter)
+    // cho `_rangeContains` **128 ms = 21%** toàn bộ CPU của luồng giao diện.
+    //
+    // Chỗ đắt KHÔNG phải cột của ô (dữ liệu thật nằm ở A…AW nên `indexOf` tìm thấy ngay),
+    // mà là cột CUỐI của vùng: quy tắc áp cho cả cột có `end.c = "XFD"` → `indexOf` quét
+    // trọn 16.384 phần tử. Lần sửa đầu của tôi đổi sang `_columnNumber()` (số học) thì GÕ
+    // nhanh hơn nhưng CUỘN CHẬM ĐI (152 → 213 ms), vì `_columnNumber()` phải
+    // `String().toUpperCase().split("")` — cấp phát một mảng mỗi lời gọi, đắt hơn một
+    // `indexOf` chỉ đi vài bước cho cột đầu bảng. Nên dùng bảng tra dựng sẵn: O(1), không
+    // cấp phát, và giữ ĐÚNG ngữ nghĩa của `indexOf` (kể cả trả -1 cho cột ngoài danh sách).
+    const bounds = this._rangeBoundsCached(range);
+    const colIndex = this._columnIndexInCols(col);
+    return colIndex >= bounds.c0 && colIndex <= bounds.c1 && row >= bounds.r0 && row <= bounds.r1;
+  }
+
+  /**
+   * Khung số (cột đầu/cuối, hàng đầu/cuối) của một vùng, nhớ tạm trong MỘT lượt vẽ.
+   *
+   * Vì sao cần: `_refreshVisibleRuleVisuals()` kiểm MỌI ô đang hiện với MỌI quy tắc định
+   * dạng có điều kiện, và `conditionalRuleMatches()` mở đầu bằng `context.contains(...)`
+   * cho mọi loại quy tắc. Trên tệp khách `lan14` sheet đang mở có **547 quy tắc** và
+   * **821 ô đang hiện** → khoảng **449.000** lần kiểm vùng cho MỖI ký tự người dùng gõ,
+   * mỗi lần lại chuẩn hóa vùng và cấp phát đối tượng mới. Bài chẩn đoán tách bạch
+   * (`claude-sheet-edit-attribution.desktop.mjs`) đo được bước vẽ lại quy tắc chiếm
+   * **96 ms / 113 ms = 85%** thời gian một lần gõ ô.
+   *
+   * Vì sao nhớ tạm thế này an toàn: bộ nhớ tạm CHỈ sống trong một lượt vẽ đồng bộ
+   * (`_refreshVisibleRuleVisuals()` tạo rồi xoá ngay), mà lượt đó chỉ ĐỌC các vùng. Ngoài
+   * lượt vẽ thì `_cfBoundsCache` là null nên mọi lời gọi tính lại từ đầu — không có đường
+   * nào dùng được khung số đã lạc hậu.
+   */
+  _rangeBoundsCached(range) {
+    const cache = this._cfBoundsCache;
+    if (cache && range && typeof range === "object") {
+      const hit = cache.get(range);
+      if (hit) return hit;
+    }
     const normalized = this._normalizeRange(range);
-    const colIndex = this.cols.indexOf(col);
-    return colIndex >= this.cols.indexOf(normalized.start.c) &&
-      colIndex <= this.cols.indexOf(normalized.end.c) &&
-      row >= normalized.start.r && row <= normalized.end.r;
+    const bounds = {
+      c0: this._columnIndexInCols(normalized.start.c),
+      c1: this._columnIndexInCols(normalized.end.c),
+      r0: normalized.start.r,
+      r1: normalized.end.r
+    };
+    if (cache && range && typeof range === "object") cache.set(range, bounds);
+    return bounds;
+  }
+
+  /**
+   * Thay cho `this.cols.indexOf(label)`: cùng kết quả (−1 khi không có), nhưng O(1).
+   *
+   * Bảng tra được dựng lại khi `this.cols` đổi. `this.cols` hoặc được GÁN mảng mới
+   * (`sheet-grid.js` các chỗ gán `this.cols = …`) hoặc được `push` thêm một nhãn
+   * (thêm cột) — cả hai trường hợp đều đổi hoặc danh tính mảng hoặc độ dài, nên khóa theo
+   * cặp (danh tính, độ dài) là đủ và không thể dùng bảng cũ đã lạc hậu.
+   */
+  _columnIndexInCols(label) {
+    const cols = this.cols;
+    if (this._colIndexMemoFor !== cols || this._colIndexMemoLen !== cols.length) {
+      const map = new Map();
+      for (let index = 0; index < cols.length; index += 1) map.set(cols[index], index);
+      this._colIndexMemo = map;
+      this._colIndexMemoFor = cols;
+      this._colIndexMemoLen = cols.length;
+    }
+    const hit = this._colIndexMemo.get(label);
+    return hit === undefined ? -1 : hit;
   }
 
   _getSelectionRanges() {
@@ -19084,10 +19149,13 @@ export class SheetGridController {
   }
 
   _conditionalCellVisual(col, row) {
+    const rules = this.conditionalFormattingBySheet[this.activeSheet] || [];
+    // Sheet không có quy tắc nào thì không cần dựng ngữ cảnh (6 closure) lẫn đọc giá trị ô.
+    if (!rules.length) return {};
     const value = this.cellsData.get(`${col}${row}`)?.val ?? "";
     const context = this._conditionalContext();
     const visual = {};
-    for (const rule of this.conditionalFormattingBySheet[this.activeSheet] || []) {
+    for (const rule of rules) {
       if (!conditionalRuleMatches(rule, value, col, row, context)) continue;
       if (["dataBar", "colorScale2", "colorScale3", "iconSet"].includes(rule.type)) {
         Object.assign(visual, conditionalVisual(rule, value, context));
@@ -19203,10 +19271,18 @@ export class SheetGridController {
   _refreshVisibleRuleVisuals() {
     if (!this.container?.querySelectorAll) return;
     this._cfRenderCache = new Map();
-    this.container.querySelectorAll(".vno-grid-cell[data-coord]").forEach(dom => {
-      this._applyRuleVisuals(dom, dom.dataset.col, Number(dom.dataset.row));
-    });
-    this._cfRenderCache = null;
+    // Nhớ tạm khung số của các vùng trong đúng lượt vẽ này — xem `_rangeBoundsCached()`.
+    this._cfBoundsCache = new Map();
+    try {
+      this.container.querySelectorAll(".vno-grid-cell[data-coord]").forEach(dom => {
+        this._applyRuleVisuals(dom, dom.dataset.col, Number(dom.dataset.row));
+      });
+    } finally {
+      // Phải xoá kể cả khi một ô lỗi, nếu không bộ nhớ tạm sống sang lượt sau và có thể
+      // trả về khung số của vùng đã thay đổi.
+      this._cfRenderCache = null;
+      this._cfBoundsCache = null;
+    }
   }
 
   _showValidationDropdown(cell, col, row) {
