@@ -20197,6 +20197,16 @@ export class WriterAdapter {
     this._typingHasUncommittedChanges = false;
     this.isDirty = true;
     this._updateUndoRedoUI();
+    // Dàn trang sống (và trường NUMPAGES "Trang X / N" trong đầu/chân trang mà nó suy ra)
+    // trước đây CHỈ được hẹn bởi sự kiện "input" trên bodyDom — tức chỉ khi người dùng GÕ.
+    // Lệnh sửa DOM bằng JS (ngắt mục, ngắt cột, phong bì, nhãn...) không phát "input", nên
+    // sau khi chèn một dấu ngắt mục tài liệu đã có 2 trang mà chân trang vẫn ghi "Trang 1 / 1"
+    // cho tới khi người dùng gõ chữ tiếp theo. Ngược lại `_restoreSnapshot()` CÓ phát "input",
+    // nên Ctrl+Y lại cập nhật đúng "1 / 2" — chính sự lệch pha đó làm 6 lệnh bị ma trận hoàn
+    // tác chấm FAIL ở đúng trường `footerHtml` (đo 19/11: sau áp dụng NUMPAGES=1, sau Redo
+    // NUMPAGES=2). Hẹn ở đây là chỗ duy nhất mọi lệnh rời rạc đều đi qua, vẫn gom cụm theo
+    // debounce nên không thêm lần tính nào cho luồng gõ chữ.
+    this._schedulePaginationRecompute?.();
     return true;
   }
 
@@ -20865,6 +20875,14 @@ export class WriterAdapter {
     // trong unit test (vd tests/unit/writer-undo-redo.test.js) không khai báo `children`,
     // nên phải kiểm tra trước khi Array.from(), nếu không sẽ crash toàn bộ suite Undo/Redo.
     if (!this.bodyDom.children || typeof this.bodyDom.querySelectorAll !== "function") return;
+    // Có mock DOM khai báo `children` và `querySelectorAll` nhưng phần tử con lại không có
+    // `classList` thật (DOMTokenList) — khi đó `el.classList.contains(...)` ở các bước dưới
+    // sẽ ném lỗi. Trước đây không ai vấp vì unit test không bao giờ phát sự kiện "input" nên
+    // hàm này không hề chạy; từ khi `recordSnapshot()` hẹn lần dàn trang (sửa chân trang
+    // NUMPAGES lệch pha giữa áp dụng và Ctrl+Y) thì timer đó nổ giữa một test khác và làm
+    // đứng cả bộ `npm test`. Dàn trang chỉ là bước HIỂN THỊ nên bỏ qua an toàn.
+    const mauCon = this.bodyDom.children[0];
+    if (mauCon && typeof mauCon.classList?.contains !== "function") return;
     this._paginating = true;
     const originalPageSetup = this.pageSetup;
     try {

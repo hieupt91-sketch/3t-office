@@ -290,6 +290,36 @@ function truongLech(a, b) {
   return khoa.filter(k => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
 }
 
+/**
+ * Chờ lần dàn trang sống (`_recomputeLivePagination`) chạy xong rồi mới chụp trạng thái.
+ *
+ * Lý do: trường `NUMPAGES` ("Trang X / N") trong đầu/chân trang là giá trị SUY RA từ lần dàn
+ * trang, và lần đó bị gom cụm theo debounce `max(250, chi_phí_lần_trước × 8)` ms — một quyết
+ * định hiệu năng có chủ ý (tính lại dàn trang là đồng bộ, ~270 ms ở tài liệu dài). Chụp cứng
+ * ở mốc 250/300 ms nghĩa là hai lần chụp "sau khi áp dụng" và "sau Redo" rơi vào HAI ĐIỂM
+ * KHÁC NHAU trên cùng một đường ổn định, nên ma trận báo lệch `footerHtml` dù Undo/Redo khôi
+ * phục đúng. Đây là lỗi của phép đo, không phải của tài liệu: phép so sánh bên dưới vẫn so
+ * ĐẦY ĐỦ mọi trường như trước, chỉ dịch điểm lấy mẫu sang lúc giá trị suy ra đã chốt.
+ */
+async function choDanTrangOnDinh(cdp, hanMs = 3000) {
+  const moc = Date.now();
+  while (Date.now() - moc < hanMs) {
+    const dangCho = await cdp.evaluate(`(() => {
+      const a = window.__vnoAppInstance?.adapter;
+      return Boolean(a && (a._paginationDebounceTimer || a._paginating));
+    })()`);
+    if (!dangCho) return true;
+    await sleep(60);
+  }
+  return false;
+}
+
+/** Chụp trạng thái tài liệu sau khi dàn trang đã ổn định. */
+async function chupTrangThai(cdp) {
+  await choDanTrangOnDinh(cdp);
+  return JSON.parse(await cdp.evaluate(GET_DOC_STATE_EXPR));
+}
+
 function isStateEqual(a, b) {
   if (!a || !b) return false;
   return a.html === b.html &&
@@ -468,8 +498,7 @@ export async function runFullUndoMatrix() {
         await sleep(150);
       }
 
-      const beforeStateStr = await cdp.evaluate(GET_DOC_STATE_EXPR);
-      const beforeState = JSON.parse(beforeStateStr);
+      const beforeState = await chupTrangThai(cdp);
 
       // Thực thi lệnh qua CommandBus
       let busRes;
@@ -482,8 +511,7 @@ export async function runFullUndoMatrix() {
       }
       await sleep(250);
 
-      const afterStateStr = await cdp.evaluate(GET_DOC_STATE_EXPR);
-      const afterState = JSON.parse(afterStateStr);
+      const afterState = await chupTrangThai(cdp);
       const changed = !isStateEqual(beforeState, afterState);
 
       // Hoàn tác (Ctrl+Z)
@@ -491,8 +519,7 @@ export async function runFullUndoMatrix() {
       await press(cdp, "z", { ctrl: true });
       await sleep(300);
 
-      const undoStateStr = await cdp.evaluate(GET_DOC_STATE_EXPR);
-      const undoState = JSON.parse(undoStateStr);
+      const undoState = await chupTrangThai(cdp);
       const undoOk = isStateEqual(undoState, beforeState);
       const caretOk = undoState.inBody;
 
@@ -501,8 +528,7 @@ export async function runFullUndoMatrix() {
       await press(cdp, "y", { ctrl: true });
       await sleep(300);
 
-      const redoStateStr = await cdp.evaluate(GET_DOC_STATE_EXPR);
-      const redoState = JSON.parse(redoStateStr);
+      const redoState = await chupTrangThai(cdp);
       const redoOk = isStateEqual(redoState, afterState);
 
       let status = "FAIL";
@@ -525,8 +551,19 @@ export async function runFullUndoMatrix() {
         // Nói RÕ trường nào lệch. Trước đây báo cáo chỉ ghi "Redo không tái lập lại trạng
         // thái", nên ai đọc cũng phải tự dựng lại bài thử để đoán — mất hàng giờ mà vẫn
         // không tái hiện được (18–19/11). Một dòng này tiết kiệm cả buổi.
+        const lech = truongLech(redoState, afterState);
         reason = "Redo (Ctrl+Y) không tái lập lại trạng thái sau khi áp dụng — lệch ở: "
-          + (truongLech(redoState, afterState).join(", ") || "(không xác định)");
+          + (lech.join(", ") || "(không xác định)");
+        // In NGUYÊN VĂN giá trị của trường lệch (cắt 120 ký tự). Trước đây báo cáo chỉ nói
+        // "lệch ở footerHtml" nên hai lượt sửa (18–19/11) đều đoán sai nguyên nhân. Một dòng
+        // này chỉ ra ngay chân trang nhảy sang nội dung nào.
+        for (const k of lech) {
+          const cat = v => (v == null ? "(null)" : String(v).slice(0, 400));
+          console.log(`        ↳ ${k} | sau khi áp dụng: ${JSON.stringify(cat(afterState[k]))}`);
+          console.log(`        ↳ ${k} | sau Redo       : ${JSON.stringify(cat(redoState[k]))}`);
+          console.log(`        ↳ ${k} | sau Undo       : ${JSON.stringify(cat(undoState[k]))}`);
+          console.log(`        ↳ ${k} | trước lệnh     : ${JSON.stringify(cat(beforeState[k]))}`);
+        }
       } else if (!caretOk) {
         status = "FAIL";
         reason = "Sau Undo con trỏ bị rơi ra ngoài vùng soạn thảo";
