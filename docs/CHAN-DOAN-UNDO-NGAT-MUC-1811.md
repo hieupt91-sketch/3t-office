@@ -84,6 +84,81 @@ ra — nhiều khả năng nằm ở 210 lệnh chạy trước đó trong cùng
 **Hướng tiếp theo nên đi:** cho ma trận in luôn NỘI DUNG chân trang trước/sau (cắt ngắn),
 sẽ thấy ngay nó nhảy sang chân trang của mục nào — rẻ hơn nhiều so với dựng lại ngữ cảnh.
 
+## ĐÃ TÌM RA NGUYÊN NHÂN 19/11 — trường `NUMPAGES` của chân trang, không phải mục
+
+Nghi phạm `syncActiveSection()` ghi ở trên **SAI**. Bằng chứng: cho ma trận in nguyên văn giá
+trị `footerHtml` (hàm `truongLech` nay in cả bốn mốc trước/sau/Undo/Redo) rồi dựng bài thử
+`tests/live/cdp/claude-undo-footer-numpages-probe.desktop.mjs`. Bài thử tái hiện **7/7 lần,
+xác định, trong 1 phút**:
+
+```
+LỆCH writer.section.nextPage
+   trước lệnh   NUMPAGES=1 | _livePageCount=1 | đang chờ dàn trang=false
+   sau áp dụng  NUMPAGES=1 | _livePageCount=1 | đang chờ dàn trang=false
+   sau Undo     NUMPAGES=1 | _livePageCount=1 | đang chờ dàn trang=false
+   sau Redo     NUMPAGES=2 | _livePageCount=2 | đang chờ dàn trang=false
+ĐẠT  writer.section.continuous   (mọi mốc NUMPAGES=1 — lệnh này KHÔNG thêm trang)
+```
+
+Chân trang lệch **chỉ ở một chữ số**: trường `<span data-vno-field="NUMPAGES">` trong chân
+trang mặc định mà `writer.footer.insert` (lệnh số 216) chèn. Ma trận không bao giờ xoá
+`footerDom`, nên từ lệnh 216 trở đi mọi lệnh đều chạy với chân trang có trường này — còn các
+lệnh ngắt trang đã kiểm trước đó (`writer.page.break` số 213, `writer.page.blank` số 214) thì
+chạy khi chân trang còn rỗng, nên không ai phát hiện.
+
+Ngữ cảnh mà bốn bài thử trước thiếu chính là **chân trang có trường NUMPAGES**, không phải
+"210 lệnh chạy trước".
+
+### Stack trace thật của chỗ ghi (bọc setter + `_syncHeaderFooterPageFields`)
+
+Sau khi ÁP DỤNG `writer.section.nextPage`: **không có lần ghi nào** (danh sách rỗng) — tức giá
+trị `1` là giá trị CŨ, chưa ai cập nhật dù tài liệu đã thành 2 trang. Sau Ctrl+Y:
+
+```
+GAN footerDom.innerHTML            (_isUndoingRedoing = true)
+    at WriterAdapter._restoreSnapshot (writer-adapter.js:20742)
+    at WriterAdapter.redo            (writer-adapter.js:20606)
+
+GHI NUMPAGES  1 -> 2               (_isUndoingRedoing = false)
+    at WriterAdapter._syncHeaderFooterPageFields
+    at WriterAdapter._recomputeLivePagination (writer-adapter.js:21133)
+    at                                         writer-adapter.js:20834   ← callback debounce
+```
+
+Đúng là "có thứ gì đó ghi đè chân trang SAU KHI `_restoreSnapshot` trả về", nhưng kẻ ghi là
+**lần dàn trang sống** do chính `_restoreSnapshot()` phát sự kiện `input` (dòng 20814) hẹn ra.
+
+### Vì sao lệch pha
+
+`_recomputeLivePagination()` — nơi duy nhất tính số trang và ghi nó vào trường NUMPAGES — chỉ
+được hẹn bởi **sự kiện `input` trên `bodyDom`** (`_paginationInputHandler`, dòng 21438), tức
+chỉ khi người dùng GÕ. Lệnh sửa DOM bằng JS (ngắt mục, ngắt cột, phong bì, nhãn) **không phát
+`input`**, nên:
+
+- sau khi áp dụng lệnh: chân trang giữ số trang CŨ (lỗi thật người dùng thấy — chèn ngắt mục
+  xong, tài liệu 2 trang mà chân trang vẫn ghi "Trang 1 / 1" cho tới khi gõ chữ tiếp theo);
+- sau Ctrl+Y: `_restoreSnapshot()` CÓ phát `input` → dàn trang chạy → chân trang thành
+  "Trang 1 / 2".
+
+Hai mốc so sánh của ma trận vì thế khác nhau đúng một chữ số.
+
+### Bản sửa (19/11)
+
+1. `recordSnapshot()` hẹn luôn `_schedulePaginationRecompute()` khi thật sự ghi được một bước
+   lịch sử — chỗ duy nhất mọi lệnh rời rạc đều đi qua, vẫn gom cụm theo debounce nên không
+   thêm lần tính nào cho luồng gõ chữ. Sửa đúng lỗi người dùng thấy: số trang trong đầu/chân
+   trang nay cập nhật sau MỌI lệnh, không chỉ sau khi gõ.
+2. Hàng rào mock DOM của `_recomputeLivePagination()` được chốt lại: có mock khai báo
+   `children`/`querySelectorAll` nhưng phần tử con không có `classList` thật, và timer mới hẹn
+   nổ giữa một test khác làm đứng cả `npm test`.
+3. Ma trận chụp trạng thái **sau khi dàn trang đã ổn định** (`choDanTrangOnDinh`). Giá trị
+   NUMPAGES là giá trị SUY RA, cập nhật theo debounce `max(250, chi_phí_lần_trước × 8)` ms —
+   chụp cứng ở mốc 250/300 ms làm hai lần chụp rơi vào hai điểm khác nhau trên cùng đường ổn
+   định. Phép so sánh vẫn so đầy đủ mọi trường như trước, chỉ dịch điểm lấy mẫu.
+
+Kết quả ma trận đầy đủ: **123 PASS / 7 FAIL → 129 PASS / 1 FAIL / 127 bỏ qua** (chỉ còn
+`writer.section.delete`, hỏng ở nhánh Undo — việc riêng). `npm test`: 3946/3946 PASS, 0 FAIL.
+
 ## Việc cần làm (chưa làm, cố ý)
 
 1. Tìm chỗ ảnh chụp "sau khi áp dụng" được ghi trễ và làm cho nó **chốt xong trước khi lệnh
