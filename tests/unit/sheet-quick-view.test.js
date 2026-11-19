@@ -450,14 +450,26 @@ export async function runSheetQuickViewTests() {
         appendChild(child) { this.children.push(child); } };
       return td;
     };
-    const doc = { createElement: () => ({ className: "", style: {}, textContent: "" }) };
+    const doc = {
+      createElement: () => ({
+        className: "", style: {}, textContent: "", children: [],
+        appendChild(child) { this.children.push(child); }
+      })
+    };
     view.document = doc;
     const td = taoTd();
     assert(view._choChuTran(td, data, 0, 0, 5), "A được tràn");
     const px = Math.round(2646 * 96 / 2540);
     assert(td.children[0].style.width === `${px * 3}px`,
-      `rộng 3 cột (A + B + C), nhận ${td.children[0].style.width}`);
+      `lớp ngoài rộng 3 cột (A + B + C), nhận ${td.children[0].style.width}`);
     assert(td.children[0].style.left === "0px", "không lấn sang trái");
+    // Lớp TRONG phải rộng đúng MỘT ô. Thiếu nó thì chữ căn giữa bị căn giữa trong cả dải
+    // tràn rồi văng khỏi màn hình — đúng lỗi làm "mất" tiêu đề của lan06.
+    const trong = td.children[0].children[0];
+    assert(trong && trong.style.width === `${px}px`,
+      `lớp trong rộng đúng một ô, nhận ${trong && trong.style.width}`);
+    assert(trong.style.marginLeft === "0px", "lớp trong bắt đầu tại mép trái của ô");
+    assert(String(trong.textContent).startsWith("Trường"), "chữ nằm ở lớp trong");
 
     const tdKhongTran = taoTd();
     assert(!view._choChuTran(tdKhongTran, data, 0, 4, 5), "E hai bên đều kín thì không tràn");
@@ -466,7 +478,12 @@ export async function runSheetQuickViewTests() {
 
   await test("XV2: hai ô không cùng tràn vào một ô trống, và tràn theo căn lề", () => {
     const view = new SheetQuickView();
-    view.document = { createElement: () => ({ className: "", style: {}, textContent: "" }) };
+    view.document = {
+      createElement: () => ({
+        className: "", style: {}, textContent: "", children: [],
+        appendChild(child) { this.children.push(child); }
+      })
+    };
     const taoTd = () => ({ className: "", classList: { add() {} }, style: {}, children: [],
       textContent: "dài", appendChild(child) { this.children.push(child); } });
     // A có chữ, B trống, C có chữ — đúng tình huống làm chữ chồng nhau trên lan14.

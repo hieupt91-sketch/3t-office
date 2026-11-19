@@ -182,3 +182,11 @@
   text-align: inherit;
   display: block;
 }
+
+/* Lớp trong = đúng ô của mình: chữ căn lề theo ô rồi mới tràn ra ngoài, lớp ngoài cắt. */
+.vno-sheet-quick-spill-inner {
+  position: relative;
+  display: block;
+  white-space: nowrap;
+  overflow: visible;
+}

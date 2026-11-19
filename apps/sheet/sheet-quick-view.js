@@ -398,13 +398,24 @@ export class SheetQuickView {
       }
     }
     if (!traiPx && !phaiPx) return false;
-    const chu = this.document.createElement("span");
-    chu.className = "vno-sheet-quick-spill";
-    chu.textContent = td.textContent;
-    chu.style.left = `${-traiPx}px`;
-    chu.style.width = `${traiPx + rong(c) + phaiPx}px`;
+    // HAI lớp, và đây đúng là chỗ bản đầu của tôi sai:
+    //  - lớp NGOÀI trải hết vùng trống và CẮT ở đó;
+    //  - lớp TRONG rộng đúng bằng ô của mình, chữ căn lề theo ô rồi mới tràn ra hai bên.
+    // Bản đầu chỉ có một lớp rộng bằng cả vùng trống mang `text-align: center`, nên tiêu
+    // đề căn giữa của lan06 bị căn giữa trong dải 3855 px và văng khỏi màn hình — nhìn
+    // như MẤT CHỮ. Ảnh chụp bắt được; test vẫn xanh.
+    const ngoai = this.document.createElement("span");
+    ngoai.className = "vno-sheet-quick-spill";
+    ngoai.style.left = `${-traiPx}px`;
+    ngoai.style.width = `${traiPx + rong(c) + phaiPx}px`;
+    const trong = this.document.createElement("span");
+    trong.className = "vno-sheet-quick-spill-inner";
+    trong.style.marginLeft = `${traiPx}px`;
+    trong.style.width = `${rong(c)}px`;
+    trong.textContent = td.textContent;
+    ngoai.appendChild(trong);
     td.textContent = "";
-    td.appendChild(chu);
+    td.appendChild(ngoai);
     td.classList.add("is-spill");
     return true;
   }
