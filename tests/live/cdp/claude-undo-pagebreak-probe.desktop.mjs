@@ -87,13 +87,24 @@ try {
       return true;
     })()`);
     await nghi(150);
-    await insertText(session.cdp, "Xin chao the gioi");
-    await nghi(200);
+    // RONG=1: tài liệu TRỐNG, đúng như bộ ma trận chạy bốn lệnh ngắt mục/ngắt cột (chúng
+    // không có SPECIAL_SETUP nên thân bài chỉ là `<p><br></p>`, con trỏ ở đầu). Bài thử
+    // trước của tôi gõ chữ trước nên KHÔNG tái hiện được ngữ cảnh thật.
+    if (process.env.RONG !== "1") {
+      await insertText(session.cdp, "Xin chao the gioi");
+      await nghi(200);
+    }
     await session.cdp.evaluate(`(() => {
       const body = document.querySelector('.vno-writer-body');
       body.focus();
       const range = document.createRange();
-      range.selectNodeContents(body);
+      if (${process.env.RONG === "1"}) {
+        const p = body.querySelector('p') || body;
+        range.selectNodeContents(p);
+        range.collapse(true);
+      } else {
+        range.selectNodeContents(body);
+      }
       const sel = window.getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
@@ -101,6 +112,19 @@ try {
       return true;
     })()`);
     await nghi(200);
+    // CHANTRANG=1: đặt sẵn chân trang. Bộ ma trận chạy 257 lệnh liên tiếp nên tới lượt
+    // các lệnh ngắt mục thì tài liệu ĐÃ CÓ chân trang từ lệnh trước; bài thử trước của
+    // tôi chạy trên chân trang rỗng nên không tái hiện được chỗ lệch `footerHtml`.
+    if (process.env.CHANTRANG === "1") {
+      await session.cdp.evaluate(`(() => {
+        const a = window.__vnoAppInstance?.adapter;
+        if (a?.footerDom) a.footerDom.innerHTML = '<p>Chan trang thu nghiem</p>';
+        if (a?.headerDom) a.headerDom.innerHTML = '<p>Dau trang thu nghiem</p>';
+        a?.recordSnapshot?.('dat chan trang');
+        return true;
+      })()`);
+      await nghi(300);
+    }
     const truocKhiChay = JSON.parse(await session.cdp.evaluate(CHUP));
     await session.cdp.evaluate(`window.__vnoGlobalCommandBus.execute(${JSON.stringify(lenh)}, {})`);
     await nghi(800);

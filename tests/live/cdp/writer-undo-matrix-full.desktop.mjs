@@ -279,6 +279,17 @@ const GET_DOC_STATE_EXPR = `(() => {
   });
 })()`;
 
+/**
+ * Những trường nào khác nhau giữa hai ảnh chụp trạng thái.
+ * Dùng để báo cáo chỉ đúng chỗ hỏng thay vì chỉ nói "không khôi phục đúng".
+ */
+function truongLech(a, b) {
+  const khoa = ["html", "pageColor", "watermark", "pageBorder", "columns", "lineNumbers",
+    "comments", "theme", "pageSetup", "sectionHeadersFooters", "headerHtml", "footerHtml", "shapes"];
+  if (!a || !b) return ["(thiếu ảnh chụp)"];
+  return khoa.filter(k => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+}
+
 function isStateEqual(a, b) {
   if (!a || !b) return false;
   return a.html === b.html &&
@@ -511,7 +522,11 @@ export async function runFullUndoMatrix() {
         reason = "Undo (Ctrl+Z) không khôi phục trạng thái ban đầu";
       } else if (!redoOk) {
         status = "FAIL";
-        reason = "Redo (Ctrl+Y) không tái lập lại trạng thái sau khi áp dụng";
+        // Nói RÕ trường nào lệch. Trước đây báo cáo chỉ ghi "Redo không tái lập lại trạng
+        // thái", nên ai đọc cũng phải tự dựng lại bài thử để đoán — mất hàng giờ mà vẫn
+        // không tái hiện được (18–19/11). Một dòng này tiết kiệm cả buổi.
+        reason = "Redo (Ctrl+Y) không tái lập lại trạng thái sau khi áp dụng — lệch ở: "
+          + (truongLech(redoState, afterState).join(", ") || "(không xác định)");
       } else if (!caretOk) {
         status = "FAIL";
         reason = "Sau Undo con trỏ bị rơi ra ngoài vùng soạn thảo";

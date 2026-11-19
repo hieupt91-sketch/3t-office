@@ -47,6 +47,43 @@ Máy móc liên quan (đã đọc, không đoán):
 - `syncActiveSection()` bị chặn khi `_isUndoingRedoing` đang bật, nhưng chạy lại ngay sau đó
   theo sự kiện đổi vùng chọn — và nó lấy mục **theo con trỏ**, nên con trỏ sai là mục sai.
 
+## Bổ sung 19/11 — ĐÃ BIẾT CHÍNH XÁC TRƯỜNG NÀO LỆCH: `footerHtml`
+
+Thay vì dựng thêm bài thử song song, tôi sửa chính bộ ma trận để nó **nói ra trường nào
+lệch** (`truongLech()` trong `writer-undo-matrix-full.desktop.mjs`). Chạy lại:
+
+> Redo (Ctrl+Y) không tái lập lại trạng thái sau khi áp dụng — **lệch ở: `footerHtml`**
+
+Cả **sáu** lệnh hỏng redo (`break.column`, `section.nextPage`, `section.evenPage`,
+`section.oddPage`, `mailings.envelopes`, `mailings.labels`) đều lệch ở **đúng một trường
+duy nhất là chân trang**. Nội dung thân bài, thiết lập trang, cột, mục — tất cả khớp.
+
+Nghĩa là: **Ctrl+Y dựng lại nội dung đúng, nhưng chân trang thì sai.** Người dùng thấy:
+làm lại một dấu ngắt mục xong, chân trang nhảy sang của mục khác.
+
+Lệnh thứ bảy (`section.delete`) hỏng ở nhánh KHÁC: Undo không khôi phục được trạng thái
+ban đầu — việc riêng, không chung nguyên nhân.
+
+### Hai bản sửa đã thử và BỊ BÁC
+
+1. Giữ con trỏ khi dàn trang + ghi ảnh chụp sau khi `_applyPageSetup()` (nhánh
+   `claude/undo-con-tro-ngat-muc`): bài thử cô lập chuyển sang ĐẠT, **ma trận không đổi**.
+2. Đặt lại `headerHtml`/`footerHtml` lần cuối ở cuối `_restoreSnapshot()`: **ma trận vẫn
+   lệch ở `footerHtml`** — tức có thứ gì đó ghi đè chân trang SAU khi `_restoreSnapshot`
+   trả về. Nghi phạm còn lại: `syncActiveSection()` chạy theo sự kiện đổi vùng chọn ngay
+   sau đó — nó ghi chân trang hiện tại vào bản ghi của mục cũ rồi vẽ chân trang của mục
+   mới. Cả hai bản sửa đều KHÔNG gộp vào bản phát hành.
+
+### Bài thử của tôi chưa tái hiện được, ghi lại để người sau khỏi mất công
+
+`claude-undo-pagebreak-probe.desktop.mjs` đã thử: gõ chữ / để tài liệu rỗng (`RONG=1`),
+đặt sẵn đầu–chân trang (`CHANTRANG=1`), lặp lệnh 5 lần cho trạng thái tích tụ, dùng phím
+thật thay vì gọi hàm. **Tất cả đều ĐẠT.** Ngữ cảnh ma trận còn khác ở chỗ nào đó chưa tìm
+ra — nhiều khả năng nằm ở 210 lệnh chạy trước đó trong cùng một phiên.
+
+**Hướng tiếp theo nên đi:** cho ma trận in luôn NỘI DUNG chân trang trước/sau (cắt ngắn),
+sẽ thấy ngay nó nhảy sang chân trang của mục nào — rẻ hơn nhiều so với dựng lại ngữ cảnh.
+
 ## Việc cần làm (chưa làm, cố ý)
 
 1. Tìm chỗ ảnh chụp "sau khi áp dụng" được ghi trễ và làm cho nó **chốt xong trước khi lệnh
