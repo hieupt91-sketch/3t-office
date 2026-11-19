@@ -12386,6 +12386,13 @@ export class WriterAdapter {
     const previousSetup = this.sectionPageSetups[currentActive] || this.pageSetup;
     const id = `section-${++this._sectionSequence}`;
     this._insertSectionBreakAtCaret(type, id);
+    // `_insertSectionBreakAtCaret` đặt con trỏ vào đầu mục MỚI (đúng chỗ người dùng gõ
+    // tiếp). Nhưng ngay sau đây `_applyPageSetup()` và `_applyColumns()` dựng lại DOM
+    // trang/cột và làm rơi con trỏ về đầu bài, rồi `recordSnapshot()` ghi lại ĐÚNG cái
+    // con trỏ sai đó. Hậu quả đo được 18/11: Ctrl+Y một dấu ngắt mục Trang lẻ/chẵn đưa
+    // con trỏ về đầu tài liệu (ảnh chụp lưu `selection = {0, 0}` dù lúc áp dụng con trỏ
+    // ở 129), kéo theo "mục đang chọn" sai nên chỉnh lề sau đó áp nhầm mục.
+    const conTroSauKhiChen = this._captureSelectionBookmark();
     this.sectionPageSetups[id] = JSON.parse(JSON.stringify(previousSetup));
     if (!this.sectionHeadersFooters) this.sectionHeadersFooters = {};
     const prevHf = this.sectionHeadersFooters[currentActive] || {
@@ -12407,6 +12414,15 @@ export class WriterAdapter {
     this.pageSetup = JSON.parse(JSON.stringify(previousSetup));
     this._applyPageSetup();
     this._applyColumns();
+    // Đặt lại con trỏ TRƯỚC khi ghi ảnh chụp, xem ghi chú ở chỗ lấy `conTroSauKhiChen`.
+    if (conTroSauKhiChen) {
+      const hienTai = this._captureSelectionBookmark();
+      if (!hienTai || hienTai.start !== conTroSauKhiChen.start) {
+        this._restoreSelectionBookmark(conTroSauKhiChen);
+      }
+    }
+    this.activeSectionId = id;
+    this._lastKnownSectionId = id;
     this.isDirty = true;
     this.recordSnapshot(`writer.section.${type}`);
     return id;
@@ -20554,6 +20570,7 @@ export class WriterAdapter {
     } finally {
       this._isUndoingRedoing = false;
     }
+    this._canhConTroSauKhoiPhuc(prevSnapshot);
 
     this._updateUndoRedoUI();
     return true;
@@ -20608,6 +20625,7 @@ export class WriterAdapter {
     } finally {
       this._isUndoingRedoing = false;
     }
+    this._canhConTroSauKhoiPhuc(nextSnapshot);
 
     this._updateUndoRedoUI();
     return true;
@@ -20867,6 +20885,15 @@ export class WriterAdapter {
     if (!this.bodyDom.children || typeof this.bodyDom.querySelectorAll !== "function") return;
     this._paginating = true;
     const originalPageSetup = this.pageSetup;
+    // Hàm này CHÈN và XÓA dải ngăn trang giữa các khối, tức là dời nút DOM — và trước đây
+    // nó không giữ con trỏ. Nó chạy trễ (debounce 250 ms trở lên) nên hay rơi đúng SAU khi
+    // Undo/Redo vừa đặt lại con trỏ: Ctrl+Y một dấu ngắt mục xong thì con trỏ nhảy về đầu
+    // tài liệu, và vì `getActiveSectionId()` suy ra mục từ con trỏ nên "mục đang chọn" sai
+    // theo — chỉnh lề/hướng giấy sau đó sẽ áp nhầm mục (đo được 18/11: con trỏ offset 136
+    // thành 0, mục section-2 thành section-1). Ghi lại con trỏ trước, đặt lại sau nếu nó
+    // bị rơi; trường hợp bình thường thì đây là thao tác thừa vô hại.
+    const conTroTruocKhiDanTrang = this._captureSelectionBookmark();
+    const mucTruocKhiDanTrang = this.activeSectionId;
     try {
       const oldGaps = this.bodyDom.querySelectorAll('[data-vno-auto-page-gap="true"]');
       if (oldGaps && typeof oldGaps.forEach === "function") {
@@ -21139,7 +21166,60 @@ export class WriterAdapter {
     } finally {
       if (typeof originalPageSetup !== "undefined") this.pageSetup = originalPageSetup;
       this._paginating = false;
+      this._datLaiConTroSauDanTrang(conTroTruocKhiDanTrang, mucTruocKhiDanTrang);
     }
+  }
+
+  /**
+   * Đặt lại con trỏ (và mục đang chọn) nếu việc dàn trang vừa làm rơi mất.
+   *
+   * Chỉ can thiệp khi con trỏ THỰC SỰ lệch: so vị trí hiện tại với dấu đã ghi trước khi
+   * dàn trang. Dàn trang chạy đồng bộ nên người dùng không thể di chuyển con trỏ giữa
+   * chừng — lệch ở đây luôn là do chèn/xóa dải ngăn trang.
+   * @private
+   */
+  /**
+   * Canh con trỏ sau khi Undo/Redo khôi phục xong.
+   *
+   * Không chỉ việc dàn trang mới làm rơi con trỏ: `_applyPageSetup()` khi phải chèn thêm
+   * một trang trắng (ngắt mục Trang lẻ/chẵn) cũng dựng lại DOM sau lúc con trỏ vừa đặt.
+   * Thay vì đi vá từng đường dựng lại, canh một lần ở đây — nhưng CHỈ can thiệp khi con
+   * trỏ thật sự mất (ra khỏi thân bài, hoặc tụt về đầu tài liệu trong khi dấu ghi được
+   * không phải đầu). Như vậy không giật con trỏ khỏi tay người dùng nếu họ tự bấm đi chỗ
+   * khác ngay sau khi hoàn tác.
+   * @private
+   */
+  _canhConTroSauKhoiPhuc(snapshot) {
+    const bookmark = snapshot?.selection;
+    if (!bookmark || typeof setTimeout !== "function") return;
+    const sectionId = snapshot?.activeSectionId;
+    const kiemTra = () => {
+      const hienTai = this._captureSelectionBookmark();
+      const biMat = !hienTai || (hienTai.start === 0 && hienTai.end === 0 && bookmark.start > 0);
+      if (!biMat) return;
+      this._restoreSelectionBookmark(bookmark);
+      if (sectionId && this.sectionPageSetups?.[sectionId]) {
+        this.activeSectionId = sectionId;
+        this._lastKnownSectionId = sectionId;
+      }
+    };
+    setTimeout(kiemTra, 0);
+    // Lần hai: sau khi đợt dàn trang trễ (debounce) đã chạy xong.
+    setTimeout(kiemTra, Math.max(400, (this._paginationDebounceMs || 250) + 300));
+  }
+
+  _datLaiConTroSauDanTrang(bookmark, sectionIdTruoc) {
+    if (!bookmark) return false;
+    const hienTai = this._captureSelectionBookmark();
+    if (hienTai && hienTai.start === bookmark.start && hienTai.end === bookmark.end) return false;
+    const datLai = this._restoreSelectionBookmark(bookmark);
+    // `getActiveSectionId()` suy ra mục từ con trỏ, nên phải đặt lại con trỏ TRƯỚC rồi mới
+    // khôi phục mục; nếu đặt con trỏ thất bại thì vẫn giữ mục cũ, đừng để nó trôi về mục 1.
+    if (sectionIdTruoc && this.sectionPageSetups?.[sectionIdTruoc]) {
+      this.activeSectionId = sectionIdTruoc;
+      this._lastKnownSectionId = sectionIdTruoc;
+    }
+    return datLai;
   }
 
   /**
