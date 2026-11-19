@@ -23,7 +23,7 @@ màn hình xem nhanh, nhưng nó hiện khá thô. Bản này sửa gần như t
 | Ô gộp | không có, chữ bẹp trong một cột | **gộp đúng** |
 | Bề rộng cột | mọi cột bằng nhau | **đúng bề rộng thật** |
 | Màu nền, in đậm, căn lề | không có | **có** (kể cả màu theme) |
-| Viền ô | chỉ lưới xám | **viền thật**: mảnh/đậm/đôi/gạch, đúng màu |
+| Viền ô | chỉ lưới xám | **viền thật**: mảnh/đậm/đôi/gạch, đúng màu, chia đúng cạnh chung giữa hai ô |
 | Chữ dài | bị cắt cụt giữa chừng | **tràn sang ô trống như Excel**, cắt đúng ở ô có dữ liệu |
 | Tên tệp trên tab | ghi "Bảng tính 1.xlsx" suốt lúc nạp | **tên tệp thật ngay từ giây đầu** |
 
@@ -38,6 +38,25 @@ mẫu, kể cả tệp 16 MB.
 - `lan01` nạp đầy đủ: **35,5 → 31,0 giây**; chuỗi trung gian **156,8 → 11,3 triệu ký tự**.
 - Sheet rất lớn nay **vẽ trước, ghép ô gộp sau**: `lan14` (33.642 hàng) dựng cửa sổ đầu
   **202,7 → 38,0 ms**.
+
+### Sửa lỗi "chỉnh một ô xong là app đứng hình" (quan trọng)
+
+Chủ dự án báo: mở tệp Sheet, chỉnh **đúng một ô** xong là app đơ. Tái hiện và đo được bằng
+app thật — thủ phạm **không phải việc Lưu**, mà là bộ **tự động phục hồi**: cứ 2 phút nó
+tuần tự hóa CẢ SỔ ra chuỗi FODS **ngay trên luồng giao diện**, và sửa một ô là đủ để kích
+hoạt.
+
+| Tệp | Trước | Sau |
+|---|---|---|
+| 6,9 MB, 3 sheet | đứng 415 ms ở giây ~110 sau khi sửa một ô | 435 ms (dưới ngưỡng, vẫn chụp bình thường) |
+| 33.642 hàng × 49 cột | **app ngừng đáp ứng** — lệnh đo qua CDP cũng hết giờ sau 5 phút | **không còn cú đứng nào trong 4 phút** |
+
+Cách sửa: không chụp khi người dùng đang gõ (khoảng ngơi tỉ lệ với chi phí chụp); giãn nhịp
+theo chi phí thật; và sổ trên 400 nghìn ô thì **tắt hẳn chụp tự động cho tệp đó, có báo rõ**
+— *"Tự động phục hồi đã tạm tắt cho tệp này; hãy nhấn Lưu khi cần"*.
+
+**Đánh đổi ghi rõ:** sổ rất lớn không còn bản phục hồi tự động cho tới khi việc tuần tự hóa
+rẻ đi. Đổi "mất dữ liệu khi app sập — hiếm" lấy "app dùng được".
 
 ### Sửa lỗi mất dữ liệu (quan trọng)
 
@@ -108,7 +127,7 @@ chưa thay LibreOffice được. Chi tiết: `docs/ooxml/KHA-THI-THAY-LIBREOFFIC
 
 | Bộ | Kết quả |
 |---|---|
-| `npm test` | **3943/3943 PASS, 0 FAIL** |
+| `npm test` | **3946/3946 PASS, 0 FAIL** |
 | `pytest tests/test_xlsx_preview.py` | 13 passed |
 | Rà 28 tệp khách (mở → sửa → lưu) | **27/28 PASS**, `diffs=0`, lint sạch, đối chiếu Excel COM đạt |
 | Ma trận hoàn tác Writer (257 lệnh) | 123 PASS / 7 FAIL / 127 bỏ qua — **đúng bằng mốc trước khi gộp** |
