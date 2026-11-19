@@ -177,6 +177,11 @@ export class SheetApp {
       shell: this.shell,
       helpPanel,
       serialize: () => this.adapter.serializeToFods(),
+      // Đếm ô để bộ tự động phục hồi biết tài liệu có quá lớn để chụp hay không.
+      // `sheetsData[tên]` là Map nên `.size` là O(1) — rẻ hơn hẳn so với việc tuần tự hóa
+      // cả sổ rồi mới phát hiện app vừa treo mấy phút.
+      estimateCells: () => Object.values(this.adapter?.grid?.sheetsData || {})
+        .reduce((tong, bang) => tong + (bang?.size || 0), 0),
       restore: (content, manifest) => {
         const restored = this.adapter.restoreFromAutoRecover(content, manifest);
         if (restored) this.grid.updateStatus();

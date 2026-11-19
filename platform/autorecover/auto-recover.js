@@ -4,6 +4,10 @@ import { RecoveryDialog } from "./recovery-dialog.js";
 
 const APP_NAMES = { writer: "Doc", sheet: "Sheet", slides: "Slide" };
 const DEFAULT_SETTINGS = Object.freeze({ enabled: true, interval_minutes: 2 });
+//: Trên ngưỡng này thì một lần chụp phục hồi khiến app đứng hàng phút (đo 19/11: 1,65
+//: triệu ô → chuỗi 321 MB → treo quá 5 phút). 400 nghìn ô ứng với chuỗi cỡ 80 MB, vẫn
+//: nặng nhưng còn trong tầm vài giây; trên mức đó thì thà tắt và báo người dùng.
+const MAX_CELLS_FOR_SNAPSHOT = 400000;
 const MIN_INTERVAL_MINUTES = 1;
 const MAX_INTERVAL_MINUTES = 60;
 
@@ -48,19 +52,96 @@ export class AutoRecoverManager {
     this.dialog = null;
     this._settingsPanels = new WeakSet();
     this._wrappedAdapters = new WeakSet();
+    // Chụp bản phục hồi phải TUẦN TỰ HÓA cả tài liệu, và việc đó chạy thẳng trên luồng
+    // giao diện — app đứng im đúng bằng thời gian đó. Đo trên máy thật 19/11: bảng tính
+    // 6,9 MB đứng 415 ms ở nhịp chụp đầu tiên sau khi sửa MỘT ô; sổ 1,65 triệu ô mất
+    // 13 giây chỉ để dựng chuỗi. Hai biến dưới đây để (1) không chụp khi người dùng đang
+    // gõ và (2) giãn nhịp ra khi tài liệu nặng, thay vì cứ 2 phút lại treo một lần.
+    this._lanGoCuoi = 0;
+    this._chiPhiChupMs = 0;
+    this._nhipHienTaiMs = 0;
+    this._daBaoCham = false;
   }
 
-  async register({ appKind, adapter, shell, helpPanel, serialize, restore, options = {} }) {
+  /**
+   * Cần người dùng ngừng gõ bao lâu thì mới được chụp.
+   *
+   * Tỉ lệ với chi phí chụp, vì chụp càng lâu thì cướp luồng càng lâu: tài liệu nhỏ chỉ cần
+   * ngơi 2,5 giây, sổ hàng triệu ô (13 giây/lần chụp) phải đợi người dùng rời tay hẳn.
+   * Lần đầu chưa biết chi phí thì chờ 10 giây — đủ để cú đứng đầu tiên không rơi vào giữa
+   * lúc đang gõ.
+   */
+  _canNgoiBaoLau() {
+    if (!this._chiPhiChupMs) return 10000;
+    return Math.min(30000, Math.max(2500, Math.round(this._chiPhiChupMs / 2)));
+  }
+
+  /** Tài liệu vừa có gõ/sửa trong khoảng cần ngơi chưa? */
+  _dangGo(ms = null) {
+    if (!this._lanGoCuoi) return false;
+    const bayGio = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    return bayGio - this._lanGoCuoi < (ms == null ? this._canNgoiBaoLau() : ms);
+  }
+
+  _ghiNhanGo() {
+    this._lanGoCuoi = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+  }
+
+  /**
+   * Tài liệu có quá lớn để chụp phục hồi không?
+   *
+   * Giãn nhịp theo chi phí chỉ cứu được khi đã chụp ĐƯỢC một lần. Với sổ hàng triệu ô thì
+   * ngay lần đầu đã hỏng: đo trên máy thật 19/11 với tệp 33.642 hàng × 49 cột, sau khi sửa
+   * MỘT ô, app ngừng đáp ứng tới mức chính lệnh đo qua CDP cũng hết giờ sau 5 phút — tuần
+   * tự hóa ra chuỗi 321 MB rồi đẩy qua cầu nối. Không ai chấp nhận app treo 5 phút vì một
+   * việc chạy ngầm, nên với tài liệu vượt ngưỡng thì TẮT HẲN chụp tự động và NÓI RÕ cho
+   * người dùng biết để họ tự lưu — im lặng tắt còn tệ hơn.
+   */
+  _quaToDeChup(context) {
+    if (this._chiPhiChupMs) return false;          // đã chụp được rồi thì không chặn nữa
+    if (typeof context.estimateCells !== "function") return false;
+    let soO = 0;
+    try {
+      soO = Number(context.estimateCells()) || 0;
+    } catch {
+      return false;
+    }
+    if (soO <= MAX_CELLS_FOR_SNAPSHOT) return false;
+    if (!this._daTatVìQuaTo) {
+      this._daTatVìQuaTo = true;
+      this._stopTimer();
+      this._setHelpStatus?.(
+        `Tài liệu có khoảng ${Math.round(soO / 1000)} nghìn ô — quá lớn để tạo bản phục hồi tự động `
+        + "mà không làm ứng dụng đứng hình. Tự động phục hồi đã tạm tắt cho tệp này; hãy nhấn Lưu khi cần."
+      );
+    }
+    return true;
+  }
+
+  /** Lắng nghe gõ phím/nhập liệu một lần duy nhất, để biết lúc nào KHÔNG nên chụp. */
+  _theoDoiGo() {
+    if (this._daTheoDoiGo || !this.document?.addEventListener) return;
+    this._daTheoDoiGo = true;
+    const ghi = () => this._ghiNhanGo();
+    this.document.addEventListener("keydown", ghi, true);
+    this.document.addEventListener("input", ghi, true);
+  }
+
+  async register({ appKind, adapter, shell, helpPanel, serialize, restore, estimateCells = null, options = {} }) {
     if (!adapter || !APP_NAMES[appKind]) return false;
     if (this.context?.adapter !== adapter) this._stopTimer();
+    this._chiPhiChupMs = 0;
+    this._daBaoCham = false;
+    this._daTatVìQuaTo = false;
     this.context = {
-      appKind, adapter, shell, serialize, restore,
+      appKind, adapter, shell, serialize, restore, estimateCells,
       docId: makeId(),
       identity: this._identity(adapter, shell),
       recoverySnapshotId: null,
       lastError: ""
     };
     this._wrapSave(adapter);
+    this._theoDoiGo();
     if (!this.settingsLoaded) {
       try {
         this.settings = normalizedSettings(await this.bridge.getAutoRecoverSettings());
@@ -124,8 +205,24 @@ export class AutoRecoverManager {
   _configureTimer() {
     this._stopTimer();
     if (!this.context || !this.settings.enabled || this.bridge.desktopApi === null || typeof this.timers.setInterval !== "function") return;
-    const interval = this.settings.interval_minutes * 60 * 1000;
+    const interval = this._nhipThucTe();
+    this._nhipHienTaiMs = interval;
     this.timerId = this.timers.setInterval(() => this.tick(), interval);
+  }
+
+  /**
+   * Nhịp chụp thật sự: nhịp người dùng đặt, nhưng GIÃN RA nếu lần chụp trước quá tốn.
+   *
+   * Mỗi lần chụp là một lần app đứng im. Tài liệu càng to càng đứng lâu, nên giữ nguyên
+   * 2 phút cho sổ 1,65 triệu ô nghĩa là cứ 2 phút treo 13 giây — không dùng được. Quy tắc:
+   * thời gian đứng không vượt quá 1/30 thời gian làm việc, tức nhịp ≥ 30 lần chi phí chụp,
+   * và không bao giờ vượt trần cài đặt (60 phút).
+   */
+  _nhipThucTe() {
+    const nhipDat = this.settings.interval_minutes * 60 * 1000;
+    if (this._chiPhiChupMs <= 1000) return nhipDat;
+    const toiThieu = Math.min(MAX_INTERVAL_MINUTES * 60 * 1000, Math.round(this._chiPhiChupMs * 30));
+    return Math.max(nhipDat, toiThieu);
   }
 
   _stopTimer() {
@@ -146,20 +243,53 @@ export class AutoRecoverManager {
     this.cancelIdle?.();
     this.cancelIdle = this.idleScheduler(() => {
       this.cancelIdle = null;
+      // Người dùng vừa gõ xong trong 2,5 giây qua thì HOÃN: chụp lúc này là cướp luồng
+      // giao diện ngay giữa lúc họ đang làm việc. Thà chụp trễ vài giây còn hơn làm app
+      // đứng dưới tay người đang gõ.
+      if (this._dangGo()) {
+        this.cancelIdle = this.idleScheduler(() => {
+          this.cancelIdle = null;
+          this._chayChup(context);
+        });
+        return;
+      }
+      this._chayChup(context);
+    });
+    return true;
+  }
+
+  /** @private */
+  _chayChup(context) {
+    {
       const task = this._takeSnapshot(context);
       this.snapshotTask = task;
       void task.finally(() => {
         if (this.snapshotTask === task) this.snapshotTask = null;
       });
-    });
-    return true;
+    }
   }
 
   async _takeSnapshot(context) {
     if (this.context !== context || this.snapshotInFlight || !context.adapter.isDirty || !this.settings.enabled) return false;
+    if (this._quaToDeChup(context)) return false;
     this.snapshotInFlight = true;
     try {
+      // Đo chi phí tuần tự hóa: đây CHÍNH LÀ thời gian app đứng im, nên nó quyết định
+      // nhịp chụp lần sau (xem `_nhipThucTe`).
+      const batDau = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
       const content = context.serialize();
+      const ketThuc = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+      this._chiPhiChupMs = Math.max(this._chiPhiChupMs, Math.round(ketThuc - batDau));
+      if (this._chiPhiChupMs > 1000 && this._nhipThucTe() !== this._nhipHienTaiMs) {
+        this._configureTimer();
+        if (!this._daBaoCham) {
+          this._daBaoCham = true;
+          this._setHelpStatus?.(
+            `Tài liệu lớn: mỗi lần tạo bản phục hồi mất khoảng ${Math.round(this._chiPhiChupMs / 100) / 10} giây, `
+            + `nên đã giãn nhịp tự động phục hồi thành ${Math.round(this._nhipThucTe() / 60000)} phút để app không bị đứng.`
+          );
+        }
+      }
       if (typeof content !== "string" || !content.length) throw new Error("Bộ tuần tự hóa không trả về nội dung tài liệu.");
       const title = context.shell?.documentName || context.adapter.sourceFileName || "Tài liệu chưa đặt tên";
       const originalPath = context.adapter._sourcePath || context.adapter.sourceFilePath || "";
