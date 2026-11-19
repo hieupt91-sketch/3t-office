@@ -159,15 +159,86 @@ Hai mốc so sánh của ma trận vì thế khác nhau đúng một chữ số.
 Kết quả ma trận đầy đủ: **123 PASS / 7 FAIL → 129 PASS / 1 FAIL / 127 bỏ qua** (chỉ còn
 `writer.section.delete`, hỏng ở nhánh Undo — việc riêng). `npm test`: 3946/3946 PASS, 0 FAIL.
 
+## 20/11 — FAIL cuối cùng `writer.section.delete`: lỗi PHÉP ĐO, app đúng
+
+Ma trận ghi *"Undo (Ctrl+Z) không khôi phục trạng thái ban đầu"*. Lần này nhánh Undo cũng được
+cho in nguyên văn trường lệch (trước chỉ nhánh Redo có). Số liệu thật từ ma trận:
+
+| mốc | `NUMPAGES` trên chân trang |
+|---|---|
+| trước lệnh | **1** |
+| sau khi áp dụng | 1 |
+| **sau Undo** | **2** ← bị chấm là lệch |
+| sau Redo | 1 |
+
+Nguyên văn hai chuỗi:
+
+```
+trước lệnh: "<p style=\"text-align: center; font-size: 10pt; margin: 0;\">Trang
+             <span data-vno-field=\"PAGE\">1</span> / <span data-vno-field=\"NUMPAGES\">1</span></p>"
+sau Undo  : "<p style=\"text-align: center; font-size: 10pt; margin: 0;\">Trang
+             <span data-vno-field=\"PAGE\">1</span> / <span data-vno-field=\"NUMPAGES\">2</span></p>"
+```
+
+**"sau Undo" mới là ĐÚNG, "trước lệnh" là SAI.** Tài liệu mẫu của lệnh này có một dấu ngắt mục
+`nextPage` nên thật sự **2 trang**, chân trang phải ghi "Trang 1 / 2".
+
+### Vì sao trạng thái tham chiếu sai — đúng dòng nào
+
+`SPECIAL_SETUP["writer.section.delete"]` dựng tài liệu rồi nhánh `setup.initialHtml` chạy:
+
+```js
+body.innerHTML = <initialHtml>;        // gán thẳng DOM
+adapter.sectionPageSetups = { ... };   // đặt tay model mục
+adapter.activeSectionId = "section-2";
+adapter._applyColumns?.();             // gọi thẳng hàm nội bộ
+adapter.clearUndoRedo();
+```
+
+Không dòng nào là một LỆNH: không có `recordSnapshot()`, không có sự kiện `input`, nên
+`_recomputeLivePagination()` không bao giờ chạy cho tài liệu vừa dựng. Số trang và trường
+`NUMPAGES` giữ nguyên giá trị của tài liệu thuộc **lệnh trước đó** (1 trang).
+
+Ứng dụng thật không bao giờ ở trạng thái này: khi nạp tài liệu, adapter gọi
+`_recomputeLivePagination()` ngay trong luồng khởi tạo. Đây là trạng thái **người dùng không
+tạo ra được**.
+
+### Người dùng thật có thấy lỗi không? KHÔNG — đã kiểm bằng mắt
+
+`tests/live/cdp/claude-section-delete-user-flow.desktop.mjs` đi đúng luồng người dùng, không
+dùng lối tắt nào của bộ kiểm (không gán `innerHTML`, không đặt tay model, không
+`clearUndoRedo`), toàn bộ bằng click chuột thật qua CDP:
+
+> gõ chữ → tab **Chèn** ▸ nút "Chân trang" → tab **Bố cục** ▸ "Ngắt" ▸ "Ngắt mục — Trang kế
+> tiếp" → tab **Bố cục** ▸ "Tùy chọn mục" ▸ "Xóa ngắt mục" → **Ctrl+Z thật**
+
+```
+TRƯỚC KHI XOÁ: 2 trang | NUMPAGES = 2     (ảnh: thanh trạng thái "Trang 2 / 2")
+SAU KHI XOÁ  : 1 trang | NUMPAGES = 1     (ảnh: "Trang 1 / 1")
+SAU CTRL+Z   : 2 trang | NUMPAGES = 2     (ảnh: "Trang 2 / 2")
+→ KHỚP TOÀN BỘ 13/13 trường. Ctrl+Y cũng KHỚP TOÀN BỘ 13/13.
+```
+
+Ảnh chụp từng bước đã xem bằng mắt: tài liệu trở về đúng hai trang như trước khi xoá,
+`activeSectionId` cũng về đúng `section-2`. **Undo không hỏng.**
+
+### Bản sửa
+
+Chỉ sửa **điều kiện đầu vào** của phép thử: sau khi dựng tài liệu mẫu, ma trận làm đúng việc
+ứng dụng làm khi mở tài liệu — gọi `_recomputeLivePagination()` — rồi mới `clearUndoRedo()`.
+`isStateEqual()` và `truongLech()` **giữ nguyên**, vẫn so đủ 13 trường. Nhánh Undo nay cũng in
+nguyên văn trường lệch như nhánh Redo.
+
+Kết quả: **129 PASS / 1 FAIL → 130 PASS / 0 FAIL / 127 bỏ qua.**
+
 ## Việc cần làm (chưa làm, cố ý)
 
-1. Tìm chỗ ảnh chụp "sau khi áp dụng" được ghi trễ và làm cho nó **chốt xong trước khi lệnh
-   trả về**, thay vì chờ nhịp sau. Các lệnh ngắt mục/ngắt cột đều gọi `_applyPageSetup()` +
-   `_applyColumns()` (dựng lại DOM) nên dễ rơi vào khe này hơn lệnh khác — khớp với việc
-   `writer.section.continuous` (không dựng lại trang) thì ĐẠT.
+1. ~~Tìm chỗ ảnh chụp "sau khi áp dụng" được ghi trễ~~ — đã xong 19/11, xem mục trên.
 2. Phòng thủ thêm ở `_restoreSnapshot()`: nếu khôi phục dấu con trỏ thất bại thì **vẫn giữ
    `activeSectionId` theo ảnh chụp**, đừng để `syncActiveSection()` tính lại từ con trỏ sai.
-3. Sau khi sửa, chạy lại ma trận đầy đủ và kỳ vọng 130/130.
+   (Ma trận không so `activeSectionId` nên không chấm được; luồng người dùng thật 20/11 thì
+   khôi phục đúng, nhưng bài thử hẹp dựng tài liệu bằng tay vẫn thấy nó rơi về `section-1`.)
+3. ~~Chạy lại ma trận đầy đủ và kỳ vọng 130/130~~ — đạt 20/11: **130 PASS / 0 FAIL**.
 
 ## Ghi chú về bộ kiểm
 
