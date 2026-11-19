@@ -48,6 +48,45 @@ export async function runSheetQuickViewTests() {
     }, "format style");
   });
 
+  await test("XV3 quick view đổi viền ô của XLSX sang border CSS", () => {
+    const khung = viewFormatToStyle({
+      border: { t: "thin|#000000", r: "medium|#4472c4", b: "double|#ff0000", l: "dotted|#888888" }
+    });
+    equal([khung.borderTop, khung.borderRight, khung.borderBottom, khung.borderLeft], [
+      "1px solid #000000", "2px solid #4472c4", "3px double #ff0000", "1px dotted #888888"
+    ], "border edges");
+
+    // Cạnh không khai PHẢI vắng mặt để ô giữ lưới xám mặc định, không bị xóa đường kẻ.
+    const chiDuoi = viewFormatToStyle({ border: { b: "thick|#000000" } });
+    equal(chiDuoi.borderBottom, "3px solid #000000", "bottom only");
+    assert(!("borderTop" in chiDuoi) && !("borderLeft" in chiDuoi) && !("borderRight" in chiDuoi),
+      "cạnh không khai không được sinh style");
+    assert(!("borderTop" in viewFormatToStyle({})), "ô không viền không sinh border nào");
+
+    // Kiểu lạ/chuỗi rác không được biến thành viền sai; màu thiếu thì vẽ đen như Excel.
+    const la = viewFormatToStyle({ border: { t: "khongcokieunay|#000000", b: "hair", l: "dashDot|#000000" } });
+    assert(!("borderTop" in la), "kiểu viền lạ phải bị bỏ");
+    equal(la.borderBottom, "1px solid #000000", "hair không màu -> đen");
+    equal(la.borderLeft, "1px dashed #000000", "dashDot -> dashed");
+  });
+
+  await test("XV3 quick view chia viền sang ô kề để lưới xám không che cạnh trái/trên", () => {
+    const mapped = mapFormatBlocks([
+      { r0: 1, c0: 1, r1: 1, c1: 1, border: { t: "thin|#000000", l: "thin|#000000" } }
+    ], 3, 3);
+    equal(mapped[1][1].borderTop, "1px solid #000000", "ô gốc giữ viền trên");
+    equal(mapped[0][1].borderBottom, "1px solid #000000", "ô trên nhận viền dưới cùng màu");
+    equal(mapped[1][0].borderRight, "1px solid #000000", "ô bên trái nhận viền phải cùng màu");
+    assert(mapped[0][0] === null, "ô không kề cạnh nào thì vẫn không có style");
+    assert(!("borderTop" in mapped[0][1]), "không được thêm cạnh mà tài liệu không khai");
+
+    const giu = mapFormatBlocks([
+      { r0: 0, c0: 0, r1: 0, c1: 0, border: { r: "thick|#ff0000" } },
+      { r0: 0, c0: 1, r1: 0, c1: 1, border: { l: "thin|#000000" } }
+    ], 1, 2);
+    equal(giu[0][0].borderRight, "3px solid #ff0000", "cạnh ô kề đã tự khai thì không bị ghi đè");
+  });
+
   await test("P8 quick view block định dạng phủ đúng vùng tương đối", () => {
     const mapped = mapFormatBlocks([
       { r0: 0, c0: 0, r1: 1, c1: 0, weight: 150 },

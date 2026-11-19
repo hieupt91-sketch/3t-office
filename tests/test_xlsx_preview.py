@@ -163,6 +163,30 @@ class XlsxPreviewAppearanceTests(unittest.TestCase):
             self.assertEqual(nghieng["underline"], 1)
             self.assertNotIn("bg", nghieng)
 
+    def test_cell_borders_reach_the_format_blocks(self):
+        """XV3: bảng kê/hóa đơn nào cũng có khung, xem nhanh phải mang viền theo."""
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "vien.xlsx"
+            _write_appearance_workbook(source)
+
+            blocks = XLSX_PREVIEW.parse_xlsx_preview(source, max_rows=10, max_cols=6)["window"]["formats"]
+            by_cell = {(b["r0"], b["c0"]): b for b in blocks}
+
+            # Khung thin 4 cạnh: `indexed="64"` không có trong bảng màu nên phải ra đen.
+            self.assertEqual(
+                by_cell[(2, 0)]["border"],
+                {"l": "thin|#000000", "r": "thin|#000000", "t": "thin|#000000", "b": "thin|#000000"},
+            )
+            # Chỉ trên/dưới: màu rgb giữ nguyên, màu theme 4 = accent1; không sinh khóa l/r.
+            self.assertEqual(
+                by_cell[(2, 1)]["border"],
+                {"t": "thick|#ff0000", "b": "double|#4472c4"},
+            )
+            # applyBorder="0" thì bỏ qua borderId, giống cách applyFont/applyFill đang làm.
+            self.assertNotIn("border", by_cell[(2, 2)])
+            # style="none" không phải là một cạnh có viền.
+            self.assertNotIn("border", by_cell[(2, 3)])
+
     def test_merge_scan_is_deferred_for_big_sheets_and_available_separately(self):
         with tempfile.TemporaryDirectory() as directory:
             nho = Path(directory) / "nho.xlsx"
@@ -211,13 +235,34 @@ def _write_appearance_workbook(path: Path, *, padding_bytes: int = 0):
         '<fill><patternFill patternType="gray125"/></fill>'
         '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill>'
         '</fills>'
-        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0"/></cellStyleXfs>'
-        '<cellXfs count="4">'
+        '<borders count="4">'
+        '<border><left/><right/><top/><bottom/><diagonal/></border>'
+        # Khung thin đủ 4 cạnh, màu `indexed="64"` (màu hệ thống) như Excel thật ghi.
+        '<border>'
+        '<left style="thin"><color indexed="64"/></left>'
+        '<right style="thin"><color indexed="64"/></right>'
+        '<top style="thin"><color indexed="64"/></top>'
+        '<bottom style="thin"><color indexed="64"/></bottom>'
+        '<diagonal/></border>'
+        # Chỉ trên/dưới, màu rgb và màu theme — kiểu hàng tổng cộng của bảng kê.
+        '<border>'
+        '<left/><right/>'
+        '<top style="thick"><color rgb="FFFF0000"/></top>'
+        '<bottom style="double"><color theme="4"/></bottom>'
+        '<diagonal/></border>'
+        '<border><left style="none"/><right style="none"/><diagonal/></border>'
+        '</borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="8">'
         '<xf numFmtId="0" fontId="0" fillId="0" xfId="0"/>'
         '<xf numFmtId="0" fontId="1" fillId="2" xfId="0" applyFont="1" applyFill="1" applyAlignment="1">'
         '<alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
         '<xf numFmtId="0" fontId="2" fillId="0" xfId="0" applyFont="1"/>'
         '<xf numFmtId="0" fontId="3" fillId="0" xfId="0" applyFont="1"/>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyBorder="1"/>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="0"/>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="3" xfId="0" applyBorder="1"/>'
         '</cellXfs></styleSheet>'
     )
     theme = (
@@ -252,6 +297,8 @@ def _write_appearance_workbook(path: Path, *, padding_bytes: int = 0):
         '<sheetData>'
         '<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Tiêu đề</t></is></c></row>'
         '<row r="2"><c r="A2" s="2"><v>1</v></c><c r="B2" s="3"><v>2</v></c></row>'
+        '<row r="3"><c r="A3" s="4"><v>3</v></c><c r="B3" s="5"><v>4</v></c>'
+        '<c r="C3" s="6"><v>5</v></c><c r="D3" s="7"><v>6</v></c></row>'
         f'{nhoi}'
         '</sheetData>'
         '<mergeCells count="1"><mergeCell ref="A1:C1"/></mergeCells>'

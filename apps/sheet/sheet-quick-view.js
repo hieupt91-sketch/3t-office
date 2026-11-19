@@ -31,6 +31,34 @@ function colorToCss(value) {
   return `#${(number & 0xffffff).toString(16).padStart(6, "0")}`;
 }
 
+// Kiểu viền của Excel → `width style` của CSS. Excel đo viền theo tên, không theo pt, nên
+// phải tra bảng; mọi kiểu gạch-chấm đều quy về dashed/dotted vì CSS không có dash-dot.
+const BORDER_LINE_CSS = {
+  hair: "1px solid",
+  thin: "1px solid",
+  medium: "2px solid",
+  thick: "3px solid",
+  double: "3px double",
+  dashed: "1px dashed",
+  dotted: "1px dotted",
+  dashdot: "1px dashed",
+  dashdotdot: "1px dotted",
+  mediumdashed: "2px dashed",
+  mediumdashdot: "2px dashed",
+  mediumdashdotdot: "2px dotted",
+  slantdashdot: "2px dashed"
+};
+
+// "thin|#000000" → "1px solid #000000"; chuỗi lạ trả "" để ô giữ nguyên lưới xám mặc định.
+function borderEdgeToCss(spec) {
+  if (!spec) return "";
+  const [name, color] = String(spec).split("|");
+  const line = BORDER_LINE_CSS[String(name || "").trim().toLowerCase()];
+  if (!line) return "";
+  const hex = String(color || "").trim();
+  return `${line} ${/^#[0-9a-f]{6}$/i.test(hex) ? hex : "#000000"}`;
+}
+
 export function viewFormatToStyle(format = {}) {
   const horizontal = String(format.halign || "").toLowerCase();
   const vertical = String(format.valign || "").toLowerCase();
@@ -38,6 +66,7 @@ export function viewFormatToStyle(format = {}) {
   const decorations = [];
   if (Number(format.underline) > 0) decorations.push("underline");
   if (Number(format.strike) > 0) decorations.push("line-through");
+  const border = format.border && typeof format.border === "object" ? format.border : {};
   const style = {
     fontFamily: format.font ? String(format.font) : "",
     fontSize: Number(format.size) > 0 ? `${Number(format.size)}pt` : "",
@@ -48,7 +77,13 @@ export function viewFormatToStyle(format = {}) {
     textAlign: horizontal.includes("center") ? "center" : horizontal.includes("right") ? "right" : horizontal.includes("left") ? "left" : "",
     verticalAlign: vertical.includes("center") || vertical.includes("middle") ? "middle" : vertical.includes("bottom") ? "bottom" : "top",
     whiteSpace: format.wrap ? "pre-wrap" : "nowrap",
-    textDecoration: decorations.join(" ")
+    textDecoration: decorations.join(" "),
+    // Cạnh nào tài liệu không khai thì để "" — bộ lọc dưới đây bỏ nó đi, nên ô vẫn giữ
+    // lưới xám mặc định của `.vno-sheet-quick-cell` thay vì mất đường kẻ.
+    borderTop: borderEdgeToCss(border.t),
+    borderRight: borderEdgeToCss(border.r),
+    borderBottom: borderEdgeToCss(border.b),
+    borderLeft: borderEdgeToCss(border.l)
   };
   return Object.fromEntries(Object.entries(style).filter(([, value]) => value !== ""));
 }
@@ -56,6 +91,29 @@ export function viewFormatToStyle(format = {}) {
 // FIX-D6-2510: phông tài liệu ("Calibri") vẽ kèm phông cùng kích thước + họ chung, như lưới chính.
 function cellCss(style) {
   return style?.fontFamily ? { ...style, fontFamily: documentFontStack(style.fontFamily) } : style;
+}
+
+// Với `border-collapse: collapse`, khi hai viền chỉ khác MÀU thì ô bên trái/bên trên thắng
+// (CSS 2.1 §17.6.2). Lưới xám mặc định của `.vno-sheet-quick-cell` là `border-right/bottom`
+// 1px solid, nên viền thin mà tài liệu khai ở cạnh TRÁI/TRÊN bị chính đường kẻ xám của ô kề
+// che mất — đúng vào khung ngoài trái/trên của mọi bảng kê. Excel vẽ viền trên CẠNH CHUNG
+// của hai ô, nên sao viền sang cạnh đối diện của ô kề: hai bên khai giống nhau thì hết tranh
+// chấp mà vẫn không xóa lưới xám ở những cạnh không ai khai.
+function shareBordersWithNeighbours(mapped, rowCount, colCount) {
+  const give = (row, col, key, value) => {
+    const current = mapped[row][col];
+    if (current && current[key]) return; // ô kề tự khai cạnh đó thì tôn trọng nó
+    mapped[row][col] = { ...(current || {}), [key]: value };
+  };
+  for (let row = 0; row < rowCount; row++) {
+    for (let col = 0; col < colCount; col++) {
+      const style = mapped[row][col];
+      if (!style) continue;
+      if (style.borderTop && row > 0) give(row - 1, col, "borderBottom", style.borderTop);
+      if (style.borderLeft && col > 0) give(row, col - 1, "borderRight", style.borderLeft);
+    }
+  }
+  return mapped;
 }
 
 export function mapFormatBlocks(blocks, rowCount, colCount) {
@@ -70,7 +128,7 @@ export function mapFormatBlocks(blocks, rowCount, colCount) {
       for (let col = c0; col <= c1; col++) mapped[row][col] = style;
     }
   }
-  return mapped;
+  return shareBordersWithNeighbours(mapped, rowCount, colCount);
 }
 
 export function mapNumFmtBlocks(blocks, rowCount, colCount) {
