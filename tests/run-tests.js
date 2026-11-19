@@ -17,6 +17,7 @@ import { runSheetTableStyleTests } from "./unit/sheet-tablestyle.test.js";
 import { runSheetSlicerTests } from "./unit/sheet-slicer.test.js";
 import { runSheetTemplateSaveTests } from "./unit/sheet-template-save.test.js";
 import { runSheetOpenRollbackTests } from "./unit/sheet-open-rollback.test.js";
+import { runSheetRecalcIncrementalTests } from "./unit/sheet-recalc-incremental.test.js";
 import { runSheetCfGoldenTests } from "./unit/sheet-cf-golden.test.js";
 import { runQuickAccessTests } from "./unit/quick-access.test.js";
 import { runSlideTableOpsTests } from "./unit/slide-table-ops.test.js";
@@ -679,7 +680,8 @@ async function runAll() {
     { title: "276. Unit Tests — Tệp bị thay đổi từ bên ngoài khi lưu (S1)", runner: runSaveExternalChangeTests },
     { title: "278. Unit Tests — G1 Cổng giấy phép dependency (lớp riêng, INBOX-MAC #18)", runner: runLicenseGateTests },
     { title: "279. Unit Tests — Q84 Sửa 4 lỗi giao diện từ đợt rà Q81", runner: runQ84UiPolishTests },
-    { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests }
+    { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests },
+    { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests }
   ];
 
   for (const suite of suites) {

@@ -8244,15 +8244,84 @@ export class SheetGridController {
       this.circularReference = null;
     }
 
-    let formulaFilter = null;
+    // Danh sách ô công thức CẦN tính lại, theo đúng thứ tự phụ thuộc.
+    //
+    // Trước đây danh sách này chỉ dùng để HỎI "ô này có trong danh sách không", còn vòng
+    // lặp bên dưới vẫn quét MỌI Ô CỦA MỌI SHEET và `JSON.stringify([sheet, coord])` cho
+    // từng ô chỉ để tra. Đo trên tệp khách thật, mỗi lần gõ MỘT ô:
+    //   lan01    37.598 ô  ->  36 ms
+    //   lan14 1.490.828 ô  -> 593 ms (lần đầu 2.414 ms)
+    // Tức thời gian nở theo TỔNG SỐ Ô của sổ, không theo số ô phụ thuộc — người dùng gõ
+    // trong sổ lớn thì mỗi ký tự là hơn nửa giây đứng máy. Nay đường tăng dần đi THẲNG
+    // qua danh sách phụ thuộc.
+    let dirtyFormulas = null;
     if (incremental && !force && circularIds.size === 0 && this.formulaEngine?.getStaticFormulaReferences) {
-      if (graph) {
-        const dirty = this._getDirtyFormulaOrder(graph, incremental);
-        if (dirty) formulaFilter = new Map(dirty.map(formula => [JSON.stringify([formula.sheet, formula.coord]), formula]));
-      }
+      if (graph) dirtyFormulas = this._getDirtyFormulaOrder(graph, incremental) || null;
     }
-    if (!formulaFilter) this.formulaEngine?.clearCache?.();
+    if (!dirtyFormulas) this.formulaEngine?.clearCache?.();
     const changedFormulaCells = new Set();
+
+    // Phần việc cho MỘT ô công thức — dùng chung cho cả hai đường để không tách đôi hành vi.
+    const tinhLaiMotO = (sheetName, k, itm) => {
+      if ((sheetName !== activeSheet || k !== excludeKey) && itm.formula) {
+        // A link to another (closed) workbook keeps its cached value, as in
+        // Excel; evaluating it here would overwrite the value with an error.
+        if (this._isExternalLink(itm) || /^=TABLE\(/i.test(itm.formula)) return;
+        let res;
+        if (itm.isArrayFormula && itm.arrayRange) {
+          const results = this.formulaEngine.evaluateArray(itm.formula);
+          const coords = this.formulaEngine.expandRange(itm.arrayRange);
+          res = Array.isArray(results) ? results[coords.indexOf(k)] : results;
+        } else {
+          res = this.formulaEngine.evaluate(itm.formula, { sheet: sheetName, coord: k });
+        }
+        if (this.precisionAsDisplayed && typeof res === "number") {
+          res = NumberFormatter.roundToFormatPrecision(res, itm.format || itm.style?.numberFormat);
+        }
+        if (res !== itm.val) {
+          itm.val = res;
+          if (sheetName === activeSheet) changedFormulaCells.add(k);
+          this.formulaEngine?.bumpSheetVersion?.(sheetName, k);
+        } else {
+          itm.val = res;
+        }
+        if (sheetName === activeSheet && this.container) {
+          const [, rCoord] = this._splitCoord(k);
+          const rNum = Number(rCoord);
+          const startR = this.currentStartRow || 1;
+          const endR = this.currentEndRow || 40;
+          if (rNum >= startR && rNum <= endR) {
+            const dom = this.container.querySelector(`.vno-grid-cell[data-coord="${k}"]`);
+            if (dom) {
+              const [cCoord] = this._splitCoord(k);
+              this._renderCellVisual(dom, itm, cCoord, rCoord);
+              this._applyRuleVisuals(dom, cCoord, rCoord);
+            }
+          }
+        }
+      }
+    };
+
+    if (dirtyFormulas) {
+      // Đường TĂNG DẦN: chỉ chạm đúng những ô công thức phụ thuộc vào ô vừa sửa, theo
+      // thứ tự phụ thuộc mà `_getDirtyFormulaOrder()` đã xếp. Không có ô vòng tròn nào ở
+      // đường này (điều kiện ở trên đã đòi `circularIds.size === 0`), nên nhánh xử lý ô
+      // vòng tròn của đường quét-hết không cần lặp lại.
+      if (this.formulaEngine) this.formulaEngine.cellsData = () => this.cellsData;
+      let sheetDangDat = null;
+      for (const formula of dirtyFormulas) {
+        const map = this.sheetsData[formula.sheet];
+        if (!map) continue;
+        const itm = map.get(formula.coord);
+        if (!itm?.formula) continue;   // ô đã bị xóa hoặc không còn là công thức
+        if (sheetDangDat !== formula.sheet) {
+          this.activeSheet = formula.sheet;
+          if (this.formulaEngine) this.formulaEngine.cellsData = () => this.cellsData;
+          sheetDangDat = formula.sheet;
+        }
+        tinhLaiMotO(formula.sheet, formula.coord, itm);
+      }
+    } else {
     for (const sheetName of this.sheets) {
       const map = this.sheetsData[sheetName];
       if (!map) continue;
@@ -8284,45 +8353,9 @@ export class SheetGridController {
           continue;
         }
 
-        const included = !formulaFilter || formulaFilter.has(id);
-        if (included && (sheetName !== activeSheet || k !== excludeKey) && itm.formula) {
-          // A link to another (closed) workbook keeps its cached value, as in
-          // Excel; evaluating it here would overwrite the value with an error.
-          if (this._isExternalLink(itm) || /^=TABLE\(/i.test(itm.formula)) continue;
-          let res;
-          if (itm.isArrayFormula && itm.arrayRange) {
-            const results = this.formulaEngine.evaluateArray(itm.formula);
-            const coords = this.formulaEngine.expandRange(itm.arrayRange);
-            res = Array.isArray(results) ? results[coords.indexOf(k)] : results;
-          } else {
-            res = this.formulaEngine.evaluate(itm.formula, { sheet: sheetName, coord: k });
-          }
-          if (this.precisionAsDisplayed && typeof res === "number") {
-            res = NumberFormatter.roundToFormatPrecision(res, itm.format || itm.style?.numberFormat);
-          }
-          if (res !== itm.val) {
-            itm.val = res;
-            if (sheetName === activeSheet) changedFormulaCells.add(k);
-            this.formulaEngine?.bumpSheetVersion?.(sheetName, k);
-          } else {
-            itm.val = res;
-          }
-          if (sheetName === activeSheet && this.container) {
-            const [, rCoord] = this._splitCoord(k);
-            const rNum = Number(rCoord);
-            const startR = this.currentStartRow || 1;
-            const endR = this.currentEndRow || 40;
-            if (rNum >= startR && rNum <= endR) {
-              const dom = this.container.querySelector(`.vno-grid-cell[data-coord="${k}"]`);
-              if (dom) {
-                const [cCoord] = this._splitCoord(k);
-                this._renderCellVisual(dom, itm, cCoord, rCoord);
-                this._applyRuleVisuals(dom, cCoord, rCoord);
-              }
-            }
-          }
-        }
+        tinhLaiMotO(sheetName, k, itm);
       }
+    }
     }
     this.activeSheet = activeSheet;
     if (this.formulaEngine) {
