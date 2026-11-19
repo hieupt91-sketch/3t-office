@@ -758,7 +758,13 @@ def parse_calculation_mode_from_fods(fods_xml: str | None) -> str | None:
 
 def _parse_fods_text_boxes(fods_xml: str | None) -> dict[str, list[dict]]:
     result: dict[str, list[dict]] = {}
-    for match in re.finditer(r"<table:table\b([^>]*)>", fods_xml or "", re.IGNORECASE):
+    # Chặn sớm: mỗi bảng chỉ vào kết quả khi có `vno:text-boxes` hoặc `vno:shapes`
+    # (xem điều kiện `if not name or not (boxes_match or shapes_match)` ngay dưới).
+    # Hai thuộc tính này do chính VN Sheet ghi ra, luôn chữ thường, nên một lần
+    # `str.find` thay cho việc quét cả FODS rồi bỏ đi từng kết quả.
+    if not fods_xml or ("vno:text-boxes" not in fods_xml and "vno:shapes" not in fods_xml):
+        return result
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", fods_xml or "", re.IGNORECASE):
         attrs = match.group(1)
         name = re.search(r'table:name\s*=\s*(["\'])(.*?)\1', attrs, re.IGNORECASE)
         boxes_match = re.search(r'vno:text-boxes\s*=\s*(["\'])(.*?)\1', attrs, re.IGNORECASE)
@@ -1098,7 +1104,7 @@ def _overlay_sheet_drawing_shapes(xlsx_bytes: bytes, fods_xml: str) -> str:
 
 def _parse_fods_resolved_comments(fods_xml: str | None) -> dict[str, dict[str, bool]]:
     result: dict[str, dict[str, bool]] = {}
-    for match in re.finditer(r"<table:table\b([^>]*)>", fods_xml or "", re.IGNORECASE):
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", fods_xml or "", re.IGNORECASE):
         attrs = match.group(1)
         name = re.search(r'table:name\s*=\s*(["\'])(.*?)\1', attrs, re.IGNORECASE)
         state_match = re.search(r'vno:resolved-comments\s*=\s*(["\'])(.*?)\1', attrs, re.IGNORECASE)
@@ -1184,6 +1190,15 @@ def _apply_sheet_resolved_comments_to_xlsx(xlsx_bytes: bytes, states_by_sheet: d
         replacements[sheet_path] = worksheet
 
 
+def _xlsx_has_vml_part(xlsx_bytes: bytes) -> bool:
+    """Gói có phần .vml nào không. Chỉ đọc danh mục trung tâm của ZIP, không giải nén."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as package:
+            return any(name.lower().endswith(".vml") for name in package.namelist())
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return False
+
+
 def _find_vml_drawing_for_sheet(xlsx_bytes: bytes, sheet_path: str) -> str | None:
     if "/" not in sheet_path:
         return None
@@ -1207,8 +1222,17 @@ def _find_vml_drawing_for_sheet(xlsx_bytes: bytes, sheet_path: str) -> str | Non
 def _apply_sheet_comments_vml_to_xlsx(xlsx_bytes: bytes, source_fods: str | None, replacements: dict[str, str | bytes | None]) -> None:
     if not source_fods:
         return
+    # Chặn sớm theo GÓI XLSX, không theo dấu hiệu trong FODS: hàm vẫn phải chuẩn hóa
+    # kích thước/ẩn-hiện/neo của ghi chú ngay khi FODS chỉ có
+    # `vno:display-comment-indicator` (không có `vno:comments-meta`), nên chặn theo
+    # `vno:comments-meta` sẽ làm MẤT việc. Điều kiện thật sự cần là gói phải có một phần
+    # .vml để sửa: mọi nhánh bên dưới đều kết thúc ở `replacements[vml_path] = ...`.
+    if not _xlsx_has_vml_part(xlsx_bytes) and not any(
+        str(key).lower().endswith(".vml") for key in replacements
+    ):
+        return
     meta_by_sheet: dict[str, dict] = {}
-    table_re = re.compile(r'<table:table\b([^>]*)>', re.IGNORECASE)
+    table_re = re.compile(r'<table:table(?![-\w])([^>]*)>', re.IGNORECASE)
     for m in table_re.finditer(source_fods):
         attrs = _xml_attrs(m.group(1))
         sheet_name = _unescape_xml(attrs.get("table:name", ""))
@@ -3165,7 +3189,7 @@ def parse_scenarios_from_fods(fods_xml: str | None) -> dict[str, list[dict]]:
     result: dict[str, list[dict]] = {}
     if not fods_xml or 'vno:scenarios="' not in fods_xml:
         return result
-    for match in re.finditer(r"<table:table\b([^>]*)>", fods_xml or "", re.IGNORECASE):
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", fods_xml or "", re.IGNORECASE):
         attrs = match.group(1)
         name_m = re.search(r'table:name="([^"]*)"', attrs, re.IGNORECASE)
         scen_m = re.search(r'vno:scenarios="([^"]*)"', attrs, re.IGNORECASE)
@@ -3270,7 +3294,7 @@ def _overlay_scenarios_from_xlsx(xlsx_bytes: bytes, fods_xml: str) -> str:
         clean_attrs = re.sub(r'\bvno:scenarios="[^"]*"', '', attrs, flags=re.IGNORECASE)
         return f'<table:table{clean_attrs} vno:scenarios="{json_str}">'
 
-    return re.sub(r'<table:table\b([^>]*)>', _replace_table, fods_xml, flags=re.IGNORECASE)
+    return re.sub(r'<table:table(?![-\w])([^>]*)>', _replace_table, fods_xml, flags=re.IGNORECASE)
 
 
 def parse_page_margins_from_fods(fods_xml: str | None) -> dict[str, dict[str, float]]:
@@ -3438,7 +3462,7 @@ def apply_print_titles_to_fods(fods_xml: str, titles_by_sheet: dict[str, dict[st
             f' vno:print-title-cols="{titles.get("cols", "")}">'
         )
 
-    result = re.sub(r'<table:table\b([^>]*)>', replace_table, fods_xml, flags=re.IGNORECASE)
+    result = re.sub(r'<table:table(?![-\w])([^>]*)>', replace_table, fods_xml, flags=re.IGNORECASE)
     if _declares_vno_namespace(result):
         return result
     match = _OFFICE_DOCUMENT_OPEN_RE.search(result)
@@ -3488,7 +3512,7 @@ def _extract_fods_column_widths_cm(fods_xml: str) -> dict[str, dict[str, float]]
     Returns dict: sheet_name -> {col_letter: width_cm}
     """
     result: dict[str, dict[str, float]] = {}
-    for table_match in re.finditer(r"<table:table\b([^>]*)>([\s\S]*?)</table:table>", fods_xml, re.IGNORECASE):
+    for table_match in re.finditer(r"<table:table(?![-\w])([^>]*)>([\s\S]*?)</table:table>", fods_xml, re.IGNORECASE):
         table_attrs, table_body = table_match.group(1), table_match.group(2)
         name_match = re.search(r'table:name="([^"]*)"', table_attrs)
         sheet_name = _unescape_xml(name_match.group(1)) if name_match else ""
@@ -5108,7 +5132,7 @@ def parse_auto_rows_from_fods(fods_xml: str | None) -> dict[str, set[int]]:
     result: dict[str, set[int]] = {}
     if not fods_xml:
         return result
-    for match in re.finditer(r"<table:table\b([^>]*)>", fods_xml, re.IGNORECASE):
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", fods_xml, re.IGNORECASE):
         attrs = match.group(1)
         name_match = re.search(r'table:name="([^"]*)"', attrs)
         rows_match = re.search(r'vno:auto-rows="([^"]*)"', attrs)
@@ -5468,6 +5492,16 @@ def _apply_accounting_number_formats_from_fods(
     include_excel_codes: bool = False,
 ) -> None:
     """Restore exact Excel codes and synthesize new Accounting codes."""
+    # Chặn sớm: ô chỉ vào `target_cells` khi có thuộc tính `{vno}number-format`, và hàm
+    # thoát ngay ở `if not target_cells`. Nhưng ET.fromstring() bên dưới dựng cây DOM cho
+    # CẢ chuỗi FODS trước khi biết điều đó (FODS 321 MB của lan14 mất ~11 s và tốn nhiều
+    # GB bộ nhớ). Tên thuộc tính XML không thể viết bằng thực thể và phần cục bộ luôn là
+    # `number-format` dù tiền tố nào, nên phép tìm chuỗi này không bỏ sót trường hợp nào.
+    # (Riêng lan14 CÓ dấu hiệu này nên vẫn phải parse — chặn chỉ giúp tệp không có.)
+    # Chỉ chặn với chuỗi: ET.fromstring() cũng nhận bytes, nên đầu vào khác str vẫn đi
+    # đúng đường cũ.
+    if isinstance(source_fods, str) and "number-format" not in source_fods:
+        return
     try:
         root = ET.fromstring(source_fods)
     except (ET.ParseError, TypeError):
@@ -5955,8 +5989,15 @@ def _clear_print_areas_from_fods(
     xlsx_bytes: bytes, source_fods: str | None, replacements: dict[str, str]
 ) -> None:
     """Remove source Print_Area names explicitly cleared in the VN Sheet UI."""
+    # Chặn sớm: cả hàm chỉ sinh thay đổi khi `cleared` khác rỗng, mà `cleared` chỉ lớn lên
+    # từ thuộc tính `vno:clear-print-area`. Tên thuộc tính XML phân biệt chữ hoa/thường và
+    # phép tra `attrs.get("vno:clear-print-area")` bên dưới cũng đúng-chữ, nên một lần
+    # `str.find` đúng-chữ KHÔNG hẹp hơn vòng lặp cũ — chỉ bỏ công quét vô ích (lan14: FODS
+    # 321 MB không có dấu hiệu này, vòng lặp cũ vẫn chạy hết file).
+    if not source_fods or "vno:clear-print-area" not in source_fods:
+        return
     cleared = set()
-    for match in re.finditer(r"<table:table\b([^>]*)>", source_fods or "", re.IGNORECASE):
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", source_fods or "", re.IGNORECASE):
         attrs = _xml_attrs(match.group(1))
         if attrs.get("vno:clear-print-area", "").lower() == "true" and attrs.get("table:name"):
             cleared.add(_unescape_xml(attrs["table:name"]))
@@ -6615,6 +6656,13 @@ def _normalize_scatter_chart_markers(xlsx_bytes: bytes, replacements: dict[str, 
 
 
 def _apply_sheet_chart_features_from_fods(xlsx_bytes: bytes, source_fods: str | None, replacements: dict[str, str]) -> None:
+    # Chặn sớm: `_fods_chart_features()` chỉ trả về dữ liệu cho các khung <draw:frame>
+    # có biểu đồ bên trong, nhưng mở đầu bằng ET.fromstring() dựng cây DOM cho CẢ chuỗi
+    # FODS (lan14 321 MB ~ 11 s) rồi trả về rỗng. Tên phần tử XML không thể viết bằng
+    # thực thể (&...;) nên FODS không chứa chuỗi "frame" thì chắc chắn không có khung nào.
+    # Chỉ chặn với chuỗi: ET.fromstring() cũng nhận bytes, đầu vào khác str đi đường cũ.
+    if not source_fods or (isinstance(source_fods, str) and "frame" not in source_fods):
+        return
     features_by_sheet = _fods_chart_features(source_fods)
     if not features_by_sheet:
         return
@@ -7308,6 +7356,15 @@ def _apply_pivot_chart_links_from_fods(
 ) -> None:
     """Bind exported PivotCharts to LibreOffice's existing PivotTable parts."""
     if not workbook_filename:
+        return
+    # Chặn sớm: hàm chỉ làm việc khi có ít nhất một pivot-id khác rỗng, và pivot-id chỉ
+    # được ghi nhận cho khung có `chart-kind="pivot"` (xem `_fods_pivot_charts()`). Vậy
+    # thiếu chuỗi "chart-kind" là chắc chắn trả về ngay ở điều kiện dưới — nhưng
+    # `_fods_pivot_charts()` lại ET.fromstring() cả FODS trước khi biết điều đó
+    # (lan14: thêm ~11 s cho 0 byte thay đổi). Tên thuộc tính XML không viết bằng
+    # thực thể nên phép tìm chuỗi này không bỏ sót trường hợp nào.
+    # Chỉ chặn với chuỗi: ET.fromstring() cũng nhận bytes, đầu vào khác str đi đường cũ.
+    if not source_fods or (isinstance(source_fods, str) and "chart-kind" not in source_fods):
         return
     charts_by_sheet = _fods_pivot_charts(source_fods)
     if not any(any(pivot_id for pivot_id in ids) for ids in charts_by_sheet.values()):
@@ -31192,10 +31249,10 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-_FODS_TABLE_OPEN_RE = re.compile(r"<table:table\b([^>]*)>")
+_FODS_TABLE_OPEN_RE = re.compile(r"<table:table(?![-\w])([^>]*)>")
 _FODS_TABLE_CLOSE_RE = re.compile(r"</table:table\s*>")
-_FODS_TABLE_RE = re.compile(r"(<table:table\b[^>]*>)([\s\S]*?)(</table:table\s*>)", re.IGNORECASE)
-_FODS_TABLE_OPEN_RE = re.compile(r"<table:table\b[^>]*>", re.IGNORECASE)
+_FODS_TABLE_RE = re.compile(r"(<table:table(?![-\w])[^>]*>)([\s\S]*?)(</table:table\s*>)", re.IGNORECASE)
+_FODS_TABLE_OPEN_RE = re.compile(r"<table:table(?![-\w])[^>]*>", re.IGNORECASE)
 _FODS_TABLE_ODD_CLOSE_RE = re.compile(r"</table:table[ \t\r\n]")
 
 
