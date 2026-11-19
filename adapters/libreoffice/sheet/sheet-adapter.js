@@ -6850,8 +6850,23 @@ ${pristineXlsxMarker}${docPropsMarker}
         return false;
       }
       if (result?.status !== "ok") throw new Error("Phản hồi mở tệp không hợp lệ.");
+      // Ảnh chụp để LÙI LẠI nếu việc mở thất bại.
+      //
+      // Trước đây dòng này gọi `this.serializeToFods()`: mỗi lần mở tệp, app tuần tự hóa
+      // CẢ sổ ĐANG MỞ ra chuỗi FODS ngay trên luồng giao diện. Với sổ lớn (lan14: 1,65
+      // triệu ô, chuỗi 321 MB) đó là hàng chục giây đến vài phút app đứng im — đúng loại
+      // "đơ" mà người dùng báo, chỉ khác lối vào. Mà đường THÀNH CÔNG không bao giờ dùng
+      // tới ảnh chụp đó.
+      //
+      // Dùng đúng cơ chế mà `_commitWorkbook()` đã tin: `_snapshotGridForOpen()` chụp
+      // THEO THAM CHIẾU mọi khóa của `grid` (vài chục khóa, gần như miễn phí), và
+      // `_restoreGridAfterFailedOpen()` đặt lại. Nó đủ vì giai đoạn dựng mô hình luôn GÁN
+      // đối tượng MỚI cho `grid.sheets` / `grid.sheetsData` / … chứ không sửa tại chỗ, nên
+      // các đối tượng cũ còn nguyên. `_commitWorkbook()` vốn đã tự lùi lại bằng cách này
+      // cho toàn bộ giai đoạn nguy hiểm nhất; ở đây chỉ dùng lại cùng cơ chế cho các bước
+      // sau đó (đọc thuộc tính tài liệu, dựng lại thanh tiêu đề).
       previous = {
-        content: this.serializeToFods(),
+        gridSnapshot: this._snapshotGridForOpen(),
         sourceFileName: this.sourceFileName,
         sourceFilePath: this.sourceFilePath,
         isDirty: this.isDirty
@@ -6941,7 +6956,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       return true;
     } catch {
       try {
-        if (previous?.content) this.loadFromFods(previous.content);
+        if (previous?.gridSnapshot) this._restoreGridAfterFailedOpen(previous.gridSnapshot);
       } catch (restoreError) {
         console.error("[SheetAdapter] Không khôi phục được bảng tính sau khi mở tệp lỗi:", restoreError);
       }

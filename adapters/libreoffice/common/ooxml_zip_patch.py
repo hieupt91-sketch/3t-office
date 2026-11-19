@@ -4046,10 +4046,11 @@ def _restore_empty_string_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: bytes
                     continue
                 is_empty = False
                 if kind == "s":
-                    v = re.search(r"<v>\s*(\d+)\s*</v>", body)
+                    # Vòng này chạy mỗi ô của tệp gốc — mẫu biên dịch sẵn ở mức module.
+                    v = _CELL_V_INT_RE.search(body)
                     is_empty = bool(v) and int(v.group(1)) in src_empty
                 elif kind == "inlinestr":
-                    texts = re.findall(r"<t\b[^>]*>([\s\S]*?)</t>", body, re.IGNORECASE)
+                    texts = _CELL_T_TEXTS_RE.findall(body)
                     is_empty = not texts or all(t == "" for t in texts)
                 if is_empty:
                     wanted[coord] = int(attrs["s"]) if attrs.get("s", "").isdigit() else None
@@ -4067,7 +4068,7 @@ def _restore_empty_string_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: bytes
         sd_content = sd.group(2) or ""
         by_row: dict[int, dict[int, str]] = {}
         for coord, src_s in wanted.items():
-            col_letters, row_str = re.match(r"([A-Z]+)(\d+)", coord).groups()
+            col_letters, row_str = _COORD_SPLIT_RE.match(coord).groups()
             new_s = copier.map(src_s) if (copier is not None and src_s is not None) else None
             by_row.setdefault(int(row_str), {})[_column_index(col_letters)] = f' s="{new_s}"' if new_s is not None else ""
         empty_idx = _ensure_output_empty_string()
@@ -4106,12 +4107,12 @@ def _restore_empty_string_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: bytes
                 for cm in cell_re.finditer(body):
                     a = _xml_attrs(cm.group(1))
                     c = (a.get("r") or "").upper()
-                    letters = re.match(r"[A-Z]+", c)
+                    letters = _COL_LETTERS_HEAD_RE.match(c)
                     if not letters:
                         continue
                     ci = _column_index(letters.group(0))
                     cbody = cm.group(2) or ""
-                    has_value = bool(re.search(r"<v\b|<f\b|<is\b", cbody, re.IGNORECASE))
+                    has_value = bool(_CELL_HAS_VALUE_RE.search(cbody))
                     if ci in cols and not has_value:
                         rebuilt.append((ci, _cell_xml(ci, r, cols.pop(ci))))  # ô tự đóng chỉ có style -> thay
                         restored_refs += 1
@@ -4195,26 +4196,27 @@ def _restore_literal_error_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: byte
 
         def _same_formula(a: str, b: str) -> bool:
             # S15: LibreOffice xuất TRUE/FALSE thành TRUE()/FALSE() (OpenFormula) — cùng nghĩa, khác chữ
-            norm = lambda s: re.sub(r"\b(TRUE|FALSE)\(\)", r"\1", re.sub(r"\s+", "", _unescape_xml(s)), flags=re.IGNORECASE).upper()
+            norm = lambda s: _TRUE_FALSE_CALL_RE.sub(r"\1", _WS_RUN_RE.sub("", _unescape_xml(s))).upper()
             return norm(a) == norm(b)
 
         def _fix_cell(match: "re.Match[str]") -> str:
+            # Chạy MỘT LẦN MỖI Ô (1.260.188 lần trên lan14) — dùng mẫu biên dịch sẵn.
             attrs, body = match.group(1), match.group(2)
-            coord = re.search(r'\br="([A-Z]+\d+)"', attrs, re.IGNORECASE)
+            coord = _CELL_R_ATTR_RE.search(attrs)
             if not coord:
                 return match.group(0)
             key = coord.group(1).upper()
-            formula = re.search(r"<f\b([^>]*)>([\s\S]*?)</f>", body, re.IGNORECASE)
+            formula = _CELL_F_SPLIT_RE.search(body)
             if not formula:
                 return match.group(0)
             expected_error = literal_errors.get(key)
-            if expected_error is not None and re.search(r'\bt="e"', attrs, re.IGNORECASE):
-                value = re.search(r"<v>([\s\S]*?)</v>", body, re.IGNORECASE)
+            if expected_error is not None and _CELL_T_ERROR_ATTR_RE.search(attrs):
+                value = _CELL_V_TEXT_RE.search(body)
                 if value and value.group(1).strip() == expected_error and formula.group(2).strip() == expected_error:
                     return f"<c{attrs}>" + body[:formula.start()] + body[formula.end():] + "</c>"
                 return match.group(0)
             source_text = source_formulas.get(key)
-            if source_text is not None and not re.search(r'\bt="', formula.group(1), re.IGNORECASE) \
+            if source_text is not None and not _CELL_T_ATTR_OPEN_RE.search(formula.group(1)) \
                     and formula.group(2) != source_text and _same_formula(formula.group(2), source_text):
                 return f"<c{attrs}>" + body[:formula.start()] + f"<f{formula.group(1)}>{source_text}</f>" + body[formula.end():] + "</c>"
             return match.group(0)
@@ -4467,7 +4469,7 @@ def _restore_formula_results_and_missing_errors_step(
         for index, item in enumerate(shared_items):
             value = "".join(
                 _unescape_xml(text.group(1))
-                for text in re.finditer(r"<t\b[^>]*>([\s\S]*?)</t>", item, re.IGNORECASE)
+                for text in _CELL_T_TEXTS_RE.finditer(item)
             )
             source_shared_texts.append(value)
             if value and ("\n" in value or "\r" in value or not value.strip() or value.endswith("'")):
@@ -4485,14 +4487,17 @@ def _restore_formula_results_and_missing_errors_step(
         source_strings: dict[tuple[int, int], str] = {}
         source_styles: dict[str, int] = {}
         source_formula_cells: set[str] = set()
+        # Vòng này chạy MỘT LẦN MỖI Ô của tệp GỐC (1,5 triệu ô với lan14) và trước đây gọi
+        # 4–6 regex chưa biên dịch mỗi ô. Dùng mẫu biên dịch sẵn ở mức module; nội dung mẫu
+        # không đổi một ký tự.
         for match in cell_re.finditer(src_xml):
             attrs = _xml_attrs(match.group(1)); coord = (attrs.get("r") or "").upper(); body = match.group(2) or ""
-            formula = re.search(r"<f\b[^>]*>([\s\S]*?)</f>", body, re.IGNORECASE)
-            formula_attrs = re.search(r"<f\b([^>]*)>", body, re.IGNORECASE)
-            value = re.search(r"<v\b[^>]*>([\s\S]*?)</v>", body, re.IGNORECASE)
+            formula = _CELL_F_BODY_RE.search(body)
+            formula_attrs = _CELL_F_ATTRS_RE.search(body)
+            value = _CELL_V_ANY_TEXT_RE.search(body)
             if coord and formula and value:
                 source[coord] = (attrs, formula.group(1), value.group(1), body)
-            if coord and formula and formula_attrs and not re.search(r'\bt="', formula_attrs.group(1), re.IGNORECASE):
+            if coord and formula and formula_attrs and not _CELL_T_ATTR_OPEN_RE.search(formula_attrs.group(1)):
                 source_formulas[coord] = formula.group(1)
             if coord and formula:
                 source_formula_cells.add(coord)
@@ -4513,13 +4518,13 @@ def _restore_formula_results_and_missing_errors_step(
                     except ValueError:
                         pass
                 elif kind == "inlinestr":
-                    texts = re.findall(r"<t\b[^>]*>([\s\S]*?)</t>", body, re.IGNORECASE)
+                    texts = _CELL_T_TEXTS_RE.findall(body)
                     is_empty = not texts or all(text == "" for text in texts)
                     string_value = "".join(_unescape_xml(text) for text in texts)
                 elif kind == "str" and value:
                     string_value = _unescape_xml(value.group(1))
                 if string_value and ("\n" in string_value or "\r" in string_value or not string_value.strip() or string_value.endswith("'")):
-                    coord_match = re.match(r"([A-Z]+)(\d+)", coord)
+                    coord_match = _COORD_SPLIT_RE.match(coord)
                     if coord_match:
                         column = 0
                         for char in coord_match.group(1):
@@ -4539,12 +4544,14 @@ def _restore_formula_results_and_missing_errors_step(
             continue
         seen: set[str] = set()
         def fix(match: re.Match[str]) -> str:
+            # Hàm này chạy MỘT LẦN MỖI Ô (1.495.995 lần trên lan14) nên mọi mẫu ở đây dùng
+            # bản đã biên dịch sẵn ở mức module; nội dung mẫu không đổi.
             attrs = _xml_attrs(match.group(1)); coord = (attrs.get("r") or "").upper(); seen.add(coord)
             item = source.get(coord); body = match.group(2) or ""
-            formula = re.search(r"<f\b[^>]*>([\s\S]*?)</f>", body, re.IGNORECASE)
-            if not item or not formula or re.sub(r"\s+", "", _unescape_xml(formula.group(1))).upper() != re.sub(r"\s+", "", _unescape_xml(item[1])).upper():
+            formula = _CELL_F_BODY_RE.search(body)
+            if not item or not formula or _WS_RUN_RE.sub("", _unescape_xml(formula.group(1))).upper() != _WS_RUN_RE.sub("", _unescape_xml(item[1])).upper():
                 return match.group(0)
-            next_body = re.sub(r"<v\b[^>]*>[\s\S]*?</v>", lambda _m: f"<v>{item[2]}</v>", body, count=1, flags=re.IGNORECASE)
+            next_body = _CELL_V_BLOCK_RE.sub(lambda _m: f"<v>{item[2]}</v>", body, count=1)
             return f"<c{match.group(1)}>{next_body}</c>"
         out_xml = cell_re.sub(fix, out_xml)
         missing: dict[str, str] = {}
@@ -5457,18 +5464,19 @@ def _preserve_external_formulas(
             sheet_preserved = [0]
 
             def rebuild(match: re.Match[str]) -> str:
+                # Chạy MỘT LẦN MỖI Ô (1.495.995 lần trên lan14) — mẫu biên dịch sẵn.
                 out_cell = match.group(0)
                 out_attrs = match.group(1) or ""
-                coord_match = re.search(r'\br="([^"]*)"', out_attrs)
+                coord_match = _CELL_R_ANY_ATTR_RE.search(out_attrs)
                 if not coord_match or coord_match.group(1) not in prepared:
                     return out_cell
                 # Nếu ô output hiện tại không còn thẻ <f> (nghĩa là công thức đã bị ngắt thành giá trị tĩnh),
                 # thì giữ nguyên ô output hiện tại, không khôi phục công thức liên kết cũ.
-                if not re.search(r'<f\b[^>]*>', out_cell, re.IGNORECASE):
+                if not _CELL_F_OPEN_RE.search(out_cell):
                     return out_cell
                 sheet_preserved[0] += 1
                 src_type, src_body = prepared[coord_match.group(1)]
-                style = re.search(r'\bs="([^"]*)"', out_attrs)
+                style = _CELL_S_ATTR_RE.search(out_attrs)
                 attrs = f' r="{coord_match.group(1)}"'
                 if style:
                     attrs += f' s="{style.group(1)}"'
@@ -15787,42 +15795,67 @@ def _insert_xml_tag_attribute(tag: str, attribute: str) -> str:
     return tag
 
 
+# Các mẫu dùng trong vòng lặp TỪNG Ô của đường lưu. Biên dịch sẵn ở mức module vì
+# `re.search(chuỗi_mẫu, …)` vẫn phải tra bảng nhớ đệm mỗi lần gọi: cProfile trên `lan14`
+# đếm được **15.654.865 lần** vào `re._compile` (19,41 s cộng dồn) và **11.799.194 lần**
+# vào `enum.__get__` (5,92 s) — toàn bộ chỉ là phí gọi hàm, không làm gì cho kết quả.
+# (`enum.__get__` là do `re._compile` phải đọc `.value` của cờ `re.IGNORECASE`.)
+_XML_ATTRS_RE = re.compile(r"([\w:.\-]+)[ \t\r\n]*=[ \t\r\n]*(\"[^\"]*\"|'[^']*')")
+_WS_RUN_RE = re.compile(r"\s+")
+_CELL_F_BODY_RE = re.compile(r"<f\b[^>]*>([\s\S]*?)</f>", re.IGNORECASE)
+_CELL_F_SPLIT_RE = re.compile(r"<f\b([^>]*)>([\s\S]*?)</f>", re.IGNORECASE)
+_CELL_V_BLOCK_RE = re.compile(r"<v\b[^>]*>[\s\S]*?</v>", re.IGNORECASE)
+_CELL_V_TEXT_RE = re.compile(r"<v>([\s\S]*?)</v>", re.IGNORECASE)
+_CELL_V_INT_RE = re.compile(r"<v>\s*(\d+)\s*</v>")
+_CELL_R_ATTR_RE = re.compile(r'\br="([A-Z]+\d+)"', re.IGNORECASE)
+_CELL_T_ERROR_ATTR_RE = re.compile(r'\bt="e"', re.IGNORECASE)
+_CELL_T_ATTR_OPEN_RE = re.compile(r'\bt="', re.IGNORECASE)
+_TRUE_FALSE_CALL_RE = re.compile(r"\b(TRUE|FALSE)\(\)", re.IGNORECASE)
+_CELL_T_TEXTS_RE = re.compile(r"<t\b[^>]*>([\s\S]*?)</t>", re.IGNORECASE)
+_CELL_HAS_VALUE_RE = re.compile(r"<v\b|<f\b|<is\b", re.IGNORECASE)
+_COL_LETTERS_HEAD_RE = re.compile(r"[A-Z]+")
+_CELL_R_ANY_ATTR_RE = re.compile(r'\br="([^"]*)"')
+_CELL_S_ATTR_RE = re.compile(r'\bs="([^"]*)"')
+_CELL_F_OPEN_RE = re.compile(r"<f\b[^>]*>", re.IGNORECASE)
+_CELL_F_ATTRS_RE = re.compile(r"<f\b([^>]*)>", re.IGNORECASE)
+_CELL_V_ANY_TEXT_RE = re.compile(r"<v\b[^>]*>([\s\S]*?)</v>", re.IGNORECASE)
+_COORD_SPLIT_RE = re.compile(r"([A-Z]+)(\d+)")
+
+
 def _xml_attrs(raw: str) -> dict[str, str]:
-    """Thuộc tính XML. Cùng kết quả finditer `([\\w:.-]+)\\s*=\\s*(quote)…\\2`, không biên dịch regex mỗi ô."""
+    """Thuộc tính XML, bằng MỘT regex đã biên dịch sẵn ở mức module.
+
+    Trước đây hàm này quét từng ký tự bằng Python với lý do "khỏi biên dịch regex mỗi ô".
+    Đo thật bằng cProfile trên tệp khách `lan14` cho thấy đó lại là chỗ đắt nhất của cả
+    đường lưu: `_xml_attrs` bị gọi **4.342.585 lần** (40,35 s cộng dồn / 18,78 s của chính
+    nó) và kéo theo `_is_xml_name_char` **33.503.560 lần** (17,79 s). Vòng lặp ký tự trong
+    Python chậm hơn nhiều một regex đã biên dịch chạy trong C — mà biên dịch chỉ xảy ra MỘT
+    lần ở mức module, không phải mỗi ô.
+
+    `_XML_ATTRS_RE` được viết để tương đương TỪNG BƯỚC với vòng lặp cũ:
+      - tên: đúng tập ký tự của `_is_xml_name_char` (`[\\w:.-]`, vì trong Python `\\w` nghĩa
+        là `str.isalnum()` hoặc `_`);
+      - khoảng trắng quanh `=`: đúng `[ \\t\\r\\n]*` của bản cũ (KHÔNG dùng `\\s`, vì `\\s`
+        còn khớp `\\v`, `\\f` và khoảng trắng Unicode — rộng hơn bản cũ);
+      - giá trị: `"[^"]*"` / `'[^']*'` tương đương `raw.find(quote, i)`;
+      - tên không theo sau bởi `=`: finditer bỏ qua đúng như nhánh `continue` cũ (đã dò lại
+        từng trường hợp, kể cả `a=b="1"` và `abc def="1"`);
+      - trùng tên: lần sau ghi đè lần trước, giống bản cũ.
+
+    MỘT khác biệt duy nhất, ghi rõ ra đây: bản cũ `break` (bỏ hết phần còn lại) khi gặp dấu
+    nháy KHÔNG ĐÓNG, còn finditer vẫn quét tiếp. Chỉ khác kết quả với XML hỏng kiểu
+    `a="1 b='2'` (một `"` lẻ rồi mới tới thuộc tính nháy đơn) — không thể xảy ra với XML
+    hợp lệ do LibreOffice/Excel sinh. Đã nghiệm thu bằng so SHA-256 từng thành viên ZIP trên
+    tệp khách thật. `_is_xml_name_char` vẫn được `_quoted_attr` dùng nên giữ nguyên.
+    """
     if not raw:
         return {}
     result: dict[str, str] = {}
-    n = len(raw)
-    i = 0
-    while i < n:
-        while i < n and not _is_xml_name_char(raw[i]):
-            i += 1
-        if i >= n:
-            break
-        start = i
-        i += 1
-        while i < n and _is_xml_name_char(raw[i]):
-            i += 1
-        name = raw[start:i]
-        while i < n and raw[i] in " \t\r\n":
-            i += 1
-        if i >= n or raw[i] != "=":
-            continue
-        i += 1
-        while i < n and raw[i] in " \t\r\n":
-            i += 1
-        if i >= n or raw[i] not in "\"'":
-            continue
-        quote = raw[i]
-        i += 1
-        end = raw.find(quote, i)
-        if end < 0:
-            break
-        value = raw[i:end]
+    for match in _XML_ATTRS_RE.finditer(raw):
+        value = match.group(2)[1:-1]
         if "&" in value:
             value = _unescape_xml(value)
-        result[name] = value
-        i = end + 1
+        result[match.group(1)] = value
     return result
 
 
