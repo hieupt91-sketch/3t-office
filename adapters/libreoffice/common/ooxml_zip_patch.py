@@ -5484,51 +5484,412 @@ def _preserve_external_formulas(
     return source_ext_count, total_preserved
 
 
-def _apply_accounting_number_formats_from_fods(
-    xlsx_bytes: bytes,
-    source_fods: str,
-    replacements: dict[str, str],
-    *,
-    include_excel_codes: bool = False,
+_ODF_TABLE_NS = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+_ODF_OFFICE_NS = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+_VNO_SHEET_NS = "https://vnoffice.vn/ns/spreadsheet/1.0"
+
+# Thuộc tính XML có thể dùng nháy đơn hay nháy kép, và giá trị trong nháy ĐƯỢC PHÉP
+# chứa '>' (XML chỉ cấm '<'). Đoạn này khớp danh sách thuộc tính mà vẫn nhảy qua mọi
+# '>' nằm trong nháy; viết dạng không nhập nhằng để không có backtracking bùng nổ.
+_FODS_ATTRS_PART = r'[^>"\']*(?:(?:"[^"]*"|\'[^\']*\')[^>"\']*)*'
+_FODS_ROOT_TAG_RE = re.compile(r"<[^\s/>]+" + _FODS_ATTRS_PART + ">")
+# `xmlns` / `xmlns:tiền-tố` = "uri"; chặn khớp vào đuôi một tên thuộc tính khác.
+# Lookbehind làm mất tối ưu "tiền tố hằng" của module re (quét từng ký tự, ~40 MB/s),
+# nên hai mẫu này chỉ dùng kiểu .match() tại vị trí do str.find() đưa tới.
+_FODS_NS_DECL_RE = re.compile(r'(?<![\w.:-])xmlns(?::([\w.-]+))?\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+_FODS_NS_DECL_HEAD_RE = re.compile(r"(?<![\w.:-])xmlns(?::[\w.-]+)?\s*=")
+# Mọi thẻ, kèm nhánh bỏ qua chú thích/CDATA/chỉ thị xử lý (3 nhánh đầu không có nhóm,
+# nên nhóm 1/2/3 luôn là dấu đóng / tên thẻ / danh sách thuộc tính).
+_FODS_ANY_TAG_RE = re.compile(
+    r"<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<[?!][^>]*>"
+    r"|<(/?)([^\s/>]+)(" + _FODS_ATTRS_PART + r")>"
+)
+_FODS_SCAN_PATTERN_CACHE: dict[tuple, tuple | None] = {}
+
+
+def _fods_root_tag(xml: str) -> re.Match[str] | None:
+    """Thẻ MỞ của phần tử gốc, bỏ qua `<?…?>`, `<!--…-->`, `<!DOCTYPE…>` ở đầu tệp."""
+    position = 0
+    while True:
+        at = xml.find("<", position)
+        if at < 0:
+            return None
+        nxt = xml[at + 1:at + 2]
+        if nxt == "?":
+            end = xml.find("?>", at + 2)
+            if end < 0:
+                return None
+            position = end + 2
+            continue
+        if nxt == "!":
+            if xml.startswith("<!--", at):
+                end = xml.find("-->", at + 4)
+                if end < 0:
+                    return None
+                position = end + 3
+                continue
+            end = xml.find(">", at + 2)
+            if end < 0:
+                return None
+            position = end + 1
+            continue
+        return _FODS_ROOT_TAG_RE.match(xml, at)
+
+
+def _fods_markup_islands_are_harmless(xml: str, guard: int) -> bool:
+    """Mọi chú thích XML / CDATA đều kết thúc trước vị trí `guard`?
+
+    ElementTree bỏ qua nội dung chú thích/CDATA còn lượt quét thì không. FODS do app
+    sinh có đúng MỘT chú thích ở đầu tệp (`<!--vno-document-properties-hex:…-->`) nằm
+    trước mọi thẻ bảng. `guard` là vị trí thẻ cấu trúc ĐẦU TIÊN, nên nếu một chú thích
+    có chứa thẻ cấu trúc thì thẻ đó chính là thẻ đầu tiên và vùng chú thích sẽ kết thúc
+    SAU `guard` → trả False, nhường DOM.
+    """
+    for opener, closer in (("<!--", "-->"), ("<![CDATA[", "]]>")):
+        at = xml.find(opener)
+        while 0 <= at < guard:
+            closed = xml.find(closer, at + len(opener))
+            if closed < 0 or closed + len(closer) > guard:
+                return False
+            at = xml.find(opener, closed + len(closer))
+        if at >= 0:
+            return False
+    return True
+
+
+def _fods_relevant_prefixes(xml: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]] | None:
+    """Tiền tố THẬT đang gắn với 3 URI cần đọc (table / office / vno), lấy từ thẻ gốc.
+
+    KHÔNG hard-code "table:": FODS của LibreOffice dùng `table:`/`office:` nhưng tệp
+    khác có thể dùng tiền tố khác hoặc gắn URI vào namespace mặc định. Trả về None khi
+    phạm vi namespace không còn phẳng (có khai báo xmlns sâu bên trong đổi nghĩa một
+    tiền tố ta đang quét) — lúc đó chỉ cây DOM mới hiểu đúng.
+    """
+    root_tag = _fods_root_tag(xml)
+    if root_tag is None:
+        return None
+    bindings: dict[str, str] = {}
+    for decl in _FODS_NS_DECL_RE.finditer(root_tag.group(0)):
+        raw = decl.group(2) if decl.group(2) is not None else (decl.group(3) or "")
+        bindings[decl.group(1) or ""] = _unescape_xml(raw)
+    wanted = (_ODF_TABLE_NS, _ODF_OFFICE_NS, _VNO_SHEET_NS)
+    found = {uri: tuple(prefix for prefix, bound in bindings.items() if bound == uri) for uri in wanted}
+    in_use = {prefix for group in found.values() for prefix in group}
+    # Khai báo xmlns SAU thẻ gốc: FODS thật chỉ khai báo lại y nguyên vài tiền tố ở đối
+    # tượng nhúng (vô hại). Đổi nghĩa tiền tố ta quét, hay gắn URI ta cần cho tiền tố
+    # mới, thì nhường cho DOM.
+    seen = 0
+    at = xml.find("xmlns", root_tag.end())
+    while at >= 0:
+        if _FODS_NS_DECL_HEAD_RE.match(xml, at) is not None:
+            seen += 1
+            if seen > 200:
+                return None
+            decl = _FODS_NS_DECL_RE.match(xml, at)
+            if decl is None:
+                return None  # khai báo xmlns mà không đọc được giá trị → nhường DOM
+            prefix = decl.group(1) or ""
+            raw = decl.group(2) if decl.group(2) is not None else (decl.group(3) or "")
+            uri = _unescape_xml(raw)
+            if bindings.get(prefix) != uri and (uri in wanted or prefix in in_use):
+                return None
+        at = xml.find("xmlns", at + 5)
+    return found[_ODF_TABLE_NS], found[_ODF_OFFICE_NS], found[_VNO_SHEET_NS]
+
+
+def _fods_scan_patterns(
+    table_prefixes: tuple[str, ...],
+    office_prefixes: tuple[str, ...],
+    vno_prefixes: tuple[str, ...],
+) -> tuple | None:
+    """Mẫu quét cho đúng bộ tiền tố của tệp này (biên dịch một lần rồi nhớ lại)."""
+    key = (table_prefixes, office_prefixes, vno_prefixes)
+    if key in _FODS_SCAN_PATTERN_CACHE:
+        return _FODS_SCAN_PATTERN_CACHE[key]
+    _FODS_SCAN_PATTERN_CACHE[key] = result = _build_fods_scan_patterns(*key)
+    return result
+
+
+def _build_fods_scan_patterns(
+    table_prefixes: tuple[str, ...],
+    office_prefixes: tuple[str, ...],
+    vno_prefixes: tuple[str, ...],
+) -> tuple | None:
+    def qnames(prefixes: tuple[str, ...], local: str) -> list[str]:
+        # Namespace mặc định (tiền tố rỗng) CHỈ áp cho tên THẺ.
+        return [f"{prefix}:{local}" if prefix else local for prefix in prefixes]
+
+    def sole_attr(prefixes: tuple[str, ...], local: str) -> str | None:
+        # Thuộc tính KHÔNG tiền tố thì không thuộc namespace nào (quy tắc XML), nên bỏ
+        # tiền tố rỗng — ElementTree cũng không thấy nó. Nhiều tiền tố cho cùng một URI
+        # thì tên thuộc tính không còn duy nhất → None để nhường cho DOM.
+        real = [prefix for prefix in prefixes if prefix]
+        if len(real) > 1:
+            return None
+        return f"{real[0]}:{local}" if real else ""
+
+    def alternation(names: list[str]) -> str:
+        # Tên dài đứng trước: `(?![-\w])` đã chặn `<table:table` khớp `<table:table-row`,
+        # nhưng thứ tự này giúp alternation không phải lùi lại.
+        return "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+
+    row_qnames = qnames(table_prefixes, "table-row")
+    table_qnames = qnames(table_prefixes, "table")
+    cell_qnames = qnames(table_prefixes, "table-cell") + qnames(table_prefixes, "covered-table-cell")
+    name_attr = sole_attr(table_prefixes, "name")
+    repeat_rows_attr = sole_attr(table_prefixes, "number-rows-repeated")
+    repeat_cols_attr = sole_attr(table_prefixes, "number-columns-repeated")
+    value_type_attr = sole_attr(office_prefixes, "value-type")
+    number_format_attr = sole_attr(vno_prefixes, "number-format")
+    if None in (name_attr, repeat_rows_attr, repeat_cols_attr, value_type_attr, number_format_attr):
+        return None
+
+    struct_re = re.compile(
+        r"<(/?)(" + alternation(row_qnames + table_qnames) + r")(?![-\w])(" + _FODS_ATTRS_PART + r")>"
+    )
+    # Hàng có bảng/hàng lồng bên trong thì không thể đếm cột bằng cách đếm thẻ ô.
+    nested_re = re.compile(r"<(?:" + alternation(table_qnames + row_qnames) + r")(?![-\w])")
+
+    def attr_branch(attr_name: str) -> str:
+        # Thiếu tiền tố cho URI này thì thuộc tính không thể tồn tại; `(?!)` giữ nguyên
+        # số thứ tự nhóm mà không bao giờ khớp.
+        head = re.escape(attr_name) if attr_name else r"(?!)x"
+        return head + r'\s*=\s*(?:"([^"]*)"|\'([^\']*)\')'
+
+    # Một mẫu duy nhất đọc cả 3 thuộc tính của thẻ ô, bất kể thứ tự thuộc tính: vòng
+    # lặp thuộc tính chạy trong C, Python chỉ trả giá một lần lặp cho mỗi ô. Nhánh
+    # cuối nuốt mọi thuộc tính khác (giá trị trong nháy nên '>' bên trong vô hại).
+    cell_re = re.compile(
+        r"<(?:" + alternation(cell_qnames) + r")(?![-\w])(?:\s+(?:"
+        + attr_branch(number_format_attr)
+        + r"|" + attr_branch(repeat_cols_attr)
+        + r"|" + attr_branch(value_type_attr)
+        + r"|[^\s=/>]+\s*=\s*(?:\"[^\"]*\"|'[^']*')))*\s*/?>"
+    )
+    return (
+        struct_re,
+        frozenset(row_qnames),
+        cell_re,
+        nested_re,
+        tuple(f"<{name}" for name in cell_qnames),
+        frozenset(cell_qnames),
+        name_attr,
+        repeat_rows_attr,
+        repeat_cols_attr,
+        value_type_attr,
+        number_format_attr,
+    )
+
+
+def _fods_repeat_value(raw: str | None) -> int:
+    """Giống `max(1, int(node.get(attr, "1") or "1"))` của bản DOM (nhận giá trị đã giải thực thể)."""
+    if not raw:
+        return 1
+    return max(1, int(_unescape_xml(raw) or "1"))
+
+
+def _fods_record_cell(
+    records: list,
+    assignments: list[tuple[str, int]],
+    column_number: int,
+    column_repeat: int,
+    raw_format: str | None,
+    raw_value_type: str | None,
+    cache: dict[str, str],
 ) -> None:
-    """Restore exact Excel codes and synthesize new Accounting codes."""
-    # Chặn sớm: ô chỉ vào `target_cells` khi có thuộc tính `{vno}number-format`, và hàm
-    # thoát ngay ở `if not target_cells`. Nhưng ET.fromstring() bên dưới dựng cây DOM cho
-    # CẢ chuỗi FODS trước khi biết điều đó (FODS 321 MB của lan14 mất ~11 s và tốn nhiều
-    # GB bộ nhớ). Tên thuộc tính XML không thể viết bằng thực thể và phần cục bộ luôn là
-    # `number-format` dù tiền tố nào, nên phép tìm chuỗi này không bỏ sót trường hợp nào.
-    # (Riêng lan14 CÓ dấu hiệu này nên vẫn phải parse — chặn chỉ giúp tệp không có.)
-    # Chỉ chặn với chuỗi: ET.fromstring() cũng nhận bytes, nên đầu vào khác str vẫn đi
-    # đúng đường cũ.
-    if isinstance(source_fods, str) and "number-format" not in source_fods:
+    """Một ô vào danh sách, đúng điều kiện `if raw_format and sheet_name` của bản DOM."""
+    if not raw_format:
         return
+    # number-format là JSON nên luôn có `&quot;` → phải giải thực thể y như ElementTree
+    # làm. Một bảng tính chỉ có vài chục định dạng khác nhau nhưng hàng trăm nghìn ô, nên
+    # nhớ lại kết quả: giải thực thể là 5 lần str.replace, tốn ~5 µs mỗi ô nếu làm lại.
+    unescaped = cache.get(raw_format)
+    if unescaped is None:
+        unescaped = _unescape_xml(raw_format)
+        if len(cache) < 4096:
+            cache[raw_format] = unescaped
+    if not unescaped:
+        return
+    # `cell.get(office:value-type) != "string"`: thiếu thuộc tính → None != "string" → True.
+    numeric_cell = True if raw_value_type is None else _unescape_xml(raw_value_type) != "string"
+    for sheet_name, row_number in assignments:
+        records.append((sheet_name, column_number, column_repeat, row_number, unescaped, numeric_cell))
+
+
+def _fods_collect_row_cells_deep(
+    xml: str, start: int, end: int, assignments: list[tuple[str, int]], records: list,
+    patterns: tuple, cache: dict[str, str],
+) -> bool:
+    """Ô con TRỰC TIẾP của một hàng, có đếm độ sâu (dùng khi hàng chứa bảng lồng)."""
+    (_struct_re, _row_qnames, _cell_re, _nested_re, _cell_literals, cell_names,
+     _name_attr, _repeat_rows_attr, repeat_cols_attr, value_type_attr, number_format_attr) = patterns
+    column_number = 1
+    depth = 0
+    for match in _FODS_ANY_TAG_RE.finditer(xml, start, end):
+        name = match.group(2)
+        if name is None:
+            continue  # chú thích / CDATA / chỉ thị xử lý
+        if match.group(1):
+            depth -= 1
+            if depth < 0:
+                return False  # thẻ đóng không có thẻ mở → XML không cân, nhường DOM
+            continue
+        attrs = match.group(3)
+        if depth == 0 and name in cell_names:
+            column_repeat = _fods_repeat_value(_quoted_attr(attrs, repeat_cols_attr) if repeat_cols_attr else None)
+            _fods_record_cell(
+                records,
+                assignments,
+                column_number,
+                column_repeat,
+                _quoted_attr(attrs, number_format_attr) if number_format_attr else None,
+                _quoted_attr(attrs, value_type_attr) if value_type_attr else None,
+                cache,
+            )
+            column_number += column_repeat
+        if not (attrs[-1:] == "/" or attrs.rstrip()[-1:] == "/"):
+            depth += 1
+    return True
+
+
+def _fods_collect_row_cells(
+    xml: str, start: int, end: int, assignments: list[tuple[str, int]], records: list,
+    patterns: tuple, cache: dict[str, str],
+) -> bool:
+    (_struct_re, _row_qnames, cell_re, nested_re, cell_literals, _cell_names,
+     _name_attr, _repeat_rows_attr, _repeat_cols_attr, _value_type_attr, _number_format_attr) = patterns
+    # Ô chỉ vào danh sách khi có thuộc tính {vno}number-format. Tên thuộc tính XML không
+    # thể viết bằng thực thể và phần cục bộ luôn là "number-format" dù tiền tố nào, nên
+    # phép tìm này không bỏ sót hàng nào — và nó bỏ qua được gần hết các hàng.
+    if not assignments or xml.find("number-format", start, end) < 0:
+        return True
+    if nested_re.search(xml, start, end) is not None:
+        # Bảng lồng trong một ô (bảng dữ liệu của biểu đồ, kéo theo cả hàng lồng) → phải
+        # đếm độ sâu mới biết ô nào là con trực tiếp của hàng.
+        return _fods_collect_row_cells_deep(xml, start, end, assignments, records, patterns, cache)
+    mark = len(records)
+    column_number = 1
+    matched = 0
+    for match in cell_re.finditer(xml, start, end):
+        matched += 1
+        raw_format, raw_format_alt, raw_repeat, raw_repeat_alt, raw_type, raw_type_alt = match.group(1, 2, 3, 4, 5, 6)
+        column_repeat = _fods_repeat_value(raw_repeat if raw_repeat is not None else raw_repeat_alt)
+        if raw_format is None:
+            raw_format = raw_format_alt
+        if raw_format:
+            _fods_record_cell(
+                records,
+                assignments,
+                column_number,
+                column_repeat,
+                raw_format,
+                raw_type if raw_type is not None else raw_type_alt,
+                cache,
+            )
+        column_number += column_repeat
+    # Không có bảng lồng thì MỌI thẻ ô trong hàng là con trực tiếp, nên số thẻ ô đếm
+    # bằng chuỗi phải bằng số lần mẫu khớp. Lệch nghĩa là có thẻ ô mẫu không đọc được
+    # (cú pháp thuộc tính lạ) → số cột sẽ sai, bỏ kết quả và đi đường đếm độ sâu.
+    if matched != sum(xml.count(literal, start, end) for literal in cell_literals):
+        del records[mark:]
+        return _fods_collect_row_cells_deep(xml, start, end, assignments, records, patterns, cache)
+    return True
+
+
+def _fods_number_format_cells_scan(xml: str) -> list | None:
+    """Thu thập ô mang vno:number-format bằng MỘT lượt quét chuỗi, không dựng DOM.
+
+    Trả về danh sách bản ghi theo đúng thứ tự bản DOM sinh ra, hoặc None khi lượt quét
+    không dám chắc (lúc đó hàm gọi dùng lại đường DOM).
+
+    Hành vi phải giữ y nguyên của bản DOM:
+      * `root.iter(table_tag)` đi vào CẢ bảng lồng trong ô (bảng dữ liệu biểu đồ), và
+        `table.iter(row_tag)` của bảng ngoài đếm cả hàng của bảng lồng đó → ngăn xếp
+        bảng đang mở ở đây làm đúng vậy: mỗi hàng tăng số hàng của MỌI bảng đang mở và
+        được ghi nhận một lần cho từng bảng.
+      * `table.iter(row_tag)` lấy hàng ở MỌI độ sâu (kể cả trong
+        `<table:table-header-rows>` / `<table:table-row-group>`) → lượt quét không
+        giới hạn độ sâu của hàng.
+      * `for cell in list(row)` chỉ lấy con TRỰC TIẾP → xem `_fods_collect_row_cells`.
+    """
+    prefixes = _fods_relevant_prefixes(xml)
+    if prefixes is None:
+        return None
+    table_prefixes, office_prefixes, vno_prefixes = prefixes
+    if not table_prefixes or not any(vno_prefixes):
+        # Không có bảng nào, hoặc URI vno không gắn với tiền tố nào (thuộc tính không
+        # tiền tố thì không thuộc namespace nào) → ElementTree cũng không thấy ô nào.
+        return []
+    patterns = _fods_scan_patterns(table_prefixes, office_prefixes, vno_prefixes)
+    if patterns is None:
+        return None
+    struct_re, row_qnames, _cell_re, _nested_re, _cell_literals, _cell_names, name_attr, repeat_rows_attr = patterns[:8]
+    first_struct = struct_re.search(xml)
+    if first_struct is None:
+        return []  # không có thẻ bảng/hàng nào
+    if not _fods_markup_islands_are_harmless(xml, first_struct.start()):
+        return None
+
+    records: list = []
+    cache: dict[str, str] = {}       # giá trị number-format đã giải thực thể
+    tables: list[list] = []          # [tên sheet, số hàng đã đi qua] cho từng bảng đang mở
+    rows: list[tuple[int, list]] = []  # (vị trí sau thẻ mở, số hàng đã gán cho từng bảng)
+    for match in struct_re.finditer(xml):
+        is_row = match.group(2) in row_qnames
+        if match.group(1):
+            if is_row:
+                if not rows:
+                    return None  # thẻ đóng không có thẻ mở → nhường DOM
+                content_start, assignments = rows.pop()
+                if not _fods_collect_row_cells(xml, content_start, match.start(), assignments, records, patterns, cache):
+                    return None
+            else:
+                if not tables:
+                    return None
+                tables.pop()
+            continue
+        attrs = match.group(3)
+        # Thẻ tự đóng `<table:table-cell …/>` so với thẻ có nội dung: dấu '/' cuối nằm
+        # trong nhóm thuộc tính (có thể còn khoảng trắng phía sau).
+        self_closing = attrs[-1:] == "/" or attrs.rstrip()[-1:] == "/"
+        if is_row:
+            row_repeat = _fods_repeat_value(_quoted_attr(attrs, repeat_rows_attr) if repeat_rows_attr else None)
+            # Bản DOM lấy row_number TRƯỚC rồi mới `+= row_repeat`, và hàng của bảng
+            # lồng được `iter` trả về SAU hàng chứa nó → cộng ngay tại thẻ mở là đúng.
+            assignments = [(table[0], table[1]) for table in tables]
+            for table in tables:
+                table[1] += row_repeat
+            if not self_closing:
+                rows.append((match.end(), assignments))
+        elif not self_closing:
+            sheet_name = _unescape_xml(_quoted_attr(attrs, name_attr) or "") if name_attr else ""
+            if sheet_name and any(sheet_name == table[0] for table in tables):
+                # Bảng lồng trùng tên với bảng tổ tiên: bản DOM xử lý xong bảng ngoài
+                # rồi mới tới bảng trong, còn lượt quét ghi xen kẽ theo thứ tự tài liệu
+                # → khóa trùng có thể lấy giá trị khác. Nhường cho DOM.
+                return None
+            tables.append([sheet_name, 0])
+    if tables or rows:
+        return None  # thẻ mở chưa đóng → nhường DOM
+    return records
+
+
+def _fods_number_format_cells_dom(source_fods) -> list:
+    """Cách thu thập cũ bằng ElementTree — giữ làm đường lùi cho tệp lượt quét không dám chắc."""
     try:
         root = ET.fromstring(source_fods)
     except (ET.ParseError, TypeError):
-        return
-
-    table_ns = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
-    vno_ns = "https://vnoffice.vn/ns/spreadsheet/1.0"
-    office_ns = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
-    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    table_tag = f"{{{table_ns}}}table"
-    row_tag = f"{{{table_ns}}}table-row"
-    cell_tags = {f"{{{table_ns}}}table-cell", f"{{{table_ns}}}covered-table-cell"}
-    repeat_rows_attr = f"{{{table_ns}}}number-rows-repeated"
-    repeat_cols_attr = f"{{{table_ns}}}number-columns-repeated"
-    number_format_attr = f"{{{vno_ns}}}number-format"
-
-    def column_name(number: int) -> str:
-        label = ""
-        while number:
-            number, remainder = divmod(number - 1, 26)
-            label = chr(65 + remainder) + label
-        return label
-
-    target_cells: dict[str, dict] = {}
+        return []
+    table_tag = f"{{{_ODF_TABLE_NS}}}table"
+    row_tag = f"{{{_ODF_TABLE_NS}}}table-row"
+    cell_tags = {f"{{{_ODF_TABLE_NS}}}table-cell", f"{{{_ODF_TABLE_NS}}}covered-table-cell"}
+    repeat_rows_attr = f"{{{_ODF_TABLE_NS}}}number-rows-repeated"
+    repeat_cols_attr = f"{{{_ODF_TABLE_NS}}}number-columns-repeated"
+    number_format_attr = f"{{{_VNO_SHEET_NS}}}number-format"
+    value_type_attr = f"{{{_ODF_OFFICE_NS}}}value-type"
+    records: list = []
     for table in root.iter(table_tag):
-        sheet_name = table.get(f"{{{table_ns}}}name", "")
+        sheet_name = table.get(f"{{{_ODF_TABLE_NS}}}name", "")
         row_number = 0
         for row in table.iter(row_tag):
             row_repeat = max(1, int(row.get(repeat_rows_attr, "1") or "1"))
@@ -5539,27 +5900,77 @@ def _apply_accounting_number_formats_from_fods(
                 column_repeat = max(1, int(cell.get(repeat_cols_attr, "1") or "1"))
                 raw_format = cell.get(number_format_attr)
                 if raw_format and sheet_name:
-                    try:
-                        config = json.loads(raw_format)
-                    except (json.JSONDecodeError, TypeError):
-                        config = {}
-                    # Ô kiểu chữ (value-type="string") giữ General như file gốc
-                    # (LibreOffice gán N0 cho một số ô chữ → nếu ghi lại sẽ đổi General thành "0;0;0;@").
-                    numeric_cell = cell.get(f"{{{office_ns}}}value-type") != "string"
-                    # excelCodeInferred: mã do app tự suy ra từ kiểu số mặc định của LibreOffice (không có trong file gốc) → không ghi lại.
-                    code = str(config.get("excelCode") or "") if include_excel_codes and numeric_cell and not config.get("excelCodeInferred") else ""
-                    restored = bool(code)
-                    if not code and config.get("category") == "accounting" and not config.get("excelCode") and not config.get("odf"):
-                        decimals = max(0, min(30, int(config.get("decimals", 2))))
-                        number = "#,##" + "0" + ("." + "0" * decimals if decimals else "")
-                        symbol = str(config.get("currencySymbol") or "₫")
-                        currency = f"[${symbol}]" if symbol in {"₫", "$", "€", "£", "¥"} else f'"{symbol}"'
-                        code = f'_(* {number} {currency}_);_(* ({number} {currency})_);_(* "-"?? {currency}_);_(@_)'
-                    if code:
-                        for offset in range(column_repeat):
-                            target_cells[f"{sheet_name}!{column_name(column_number + offset)}{row_number + 1}"] = {"code": code, "restored": restored}
+                    records.append((
+                        sheet_name,
+                        column_number,
+                        column_repeat,
+                        row_number,
+                        raw_format,
+                        cell.get(value_type_attr) != "string",
+                    ))
                 column_number += column_repeat
             row_number += row_repeat
+    return records
+
+
+def _apply_accounting_number_formats_from_fods(
+    xlsx_bytes: bytes,
+    source_fods: str,
+    replacements: dict[str, str],
+    *,
+    include_excel_codes: bool = False,
+) -> None:
+    """Restore exact Excel codes and synthesize new Accounting codes."""
+    # Chặn sớm: ô chỉ vào `target_cells` khi có thuộc tính `{vno}number-format`, và hàm
+    # thoát ngay ở `if not target_cells`. Tên thuộc tính XML không thể viết bằng thực thể
+    # và phần cục bộ luôn là `number-format` dù tiền tố nào, nên phép tìm chuỗi này không
+    # bỏ sót trường hợp nào.
+    # Chỉ chặn với chuỗi: ET.fromstring() cũng nhận bytes, nên đầu vào khác str vẫn đi
+    # đúng đường cũ.
+    if isinstance(source_fods, str) and "number-format" not in source_fods:
+        return
+    # Bản cũ dựng cây DOM cho CẢ chuỗi FODS (321 MB của lan14: ~11 s và vài GB bộ nhớ)
+    # chỉ để đọc 5 thuộc tính trên 3 loại thẻ. `_fods_number_format_cells_scan()` làm
+    # đúng việc đó bằng một lượt quét chuỗi; nó trả None khi gặp tệp không dám chắc
+    # (xem phần ghi chú của nó) và lúc đó ta dùng lại đúng đường DOM cũ.
+    records = None
+    if isinstance(source_fods, str):
+        try:
+            records = _fods_number_format_cells_scan(source_fods)
+        except ValueError:
+            # `int()` trên số lặp không phải số: bản DOM cũng vỡ y như vậy ở cùng chỗ,
+            # nên để đường DOM phát lại đúng lỗi đó thay vì đoán.
+            records = None
+    if records is None:
+        records = _fods_number_format_cells_dom(source_fods)
+
+    def column_name(number: int) -> str:
+        label = ""
+        while number:
+            number, remainder = divmod(number - 1, 26)
+            label = chr(65 + remainder) + label
+        return label
+
+    target_cells: dict[str, dict] = {}
+    for sheet_name, column_number, column_repeat, row_number, raw_format, numeric_cell in records:
+        try:
+            config = json.loads(raw_format)
+        except (json.JSONDecodeError, TypeError):
+            config = {}
+        # Ô kiểu chữ (value-type="string") giữ General như file gốc
+        # (LibreOffice gán N0 cho một số ô chữ → nếu ghi lại sẽ đổi General thành "0;0;0;@").
+        # excelCodeInferred: mã do app tự suy ra từ kiểu số mặc định của LibreOffice (không có trong file gốc) → không ghi lại.
+        code = str(config.get("excelCode") or "") if include_excel_codes and numeric_cell and not config.get("excelCodeInferred") else ""
+        restored = bool(code)
+        if not code and config.get("category") == "accounting" and not config.get("excelCode") and not config.get("odf"):
+            decimals = max(0, min(30, int(config.get("decimals", 2))))
+            number = "#,##" + "0" + ("." + "0" * decimals if decimals else "")
+            symbol = str(config.get("currencySymbol") or "₫")
+            currency = f"[${symbol}]" if symbol in {"₫", "$", "€", "£", "¥"} else f'"{symbol}"'
+            code = f'_(* {number} {currency}_);_(* ({number} {currency})_);_(* "-"?? {currency}_);_(@_)'
+        if code:
+            for offset in range(column_repeat):
+                target_cells[f"{sheet_name}!{column_name(column_number + offset)}{row_number + 1}"] = {"code": code, "restored": restored}
 
     if not target_cells:
         return
