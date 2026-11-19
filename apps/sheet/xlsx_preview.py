@@ -227,6 +227,12 @@ _INDEXED_COLORS = [
 _THEME_ORDER = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3",
                 "accent4", "accent5", "accent6", "hlink", "folHlink"]
 
+#: Tên cạnh viền trong `<border>` → khóa ngắn gửi cho giao diện. Rút ngắn vì payload xem
+#: nhanh gửi theo từng khối định dạng, mà bảng có khung thì gần như khối nào cũng có viền.
+#: `<diagonal>`/`<vertical>`/`<horizontal>` cố tình bỏ: ô thường không dùng, CSS cũng không
+#: vẽ được viền chéo bằng `border`.
+_BORDER_EDGES = {"left": "l", "right": "r", "top": "t", "bottom": "b"}
+
 
 def _rgb_from_hex(text: str | None) -> int | None:
     """`FFRRGGBB` hoặc `RRGGBB` → số nguyên 0xRRGGBB (bỏ kênh alpha)."""
@@ -375,7 +381,7 @@ def _load_cell_num_fmts(package: zipfile.ZipFile) -> list[str]:
 
 
 def _load_cell_appearance(package: zipfile.ZipFile) -> list[dict[str, Any]]:
-    """cellXfs index → dáng vẻ ô (phông, đậm/nghiêng, màu chữ, màu nền, căn lề).
+    """cellXfs index → dáng vẻ ô (phông, đậm/nghiêng, màu chữ, màu nền, căn lề, viền).
 
     Chỉ đọc `styles.xml` (và `theme1.xml`) — cả hai đều nhỏ, đọc MỘT lần cho cả tệp, nên
     chi phí không phụ thuộc số ô. Khóa trả về trùng tên với `viewFormatToStyle` của
@@ -433,6 +439,24 @@ def _load_cell_appearance(package: zipfile.ZipFile) -> list[dict[str, Any]]:
             color = _color_value(bg, theme)
         fills.append(color)
 
+    borders: list[dict[str, str]] = []
+    for border in section("borders"):
+        edges: dict[str, str] = {}
+        for child in border:
+            key = _BORDER_EDGES.get(_local_tag(child.tag))
+            if key is None:
+                continue
+            line = child.attrib.get("style")
+            if not line or line == "none":
+                continue
+            color = _color_value(
+                next((c for c in child if _local_tag(c.tag) == "color"), None), theme
+            )
+            # Viền KHÔNG khai màu (hoặc `indexed="64"` = màu hệ thống) thì Excel vẽ đen;
+            # nếu để None thì giao diện sẽ bỏ luôn cạnh đó và bảng mất khung.
+            edges[key] = f"{line}|#{(0 if color is None else color) & 0xFFFFFF:06x}"
+        borders.append(edges)
+
     def xf_appearance(xf: ET.Element) -> dict[str, Any]:
         out: dict[str, Any] = {}
         if xf.attrib.get("applyFont") not in {"0", "false"}:
@@ -447,6 +471,15 @@ def _load_cell_appearance(package: zipfile.ZipFile) -> list[dict[str, Any]]:
                 fill = None
             if fill is not None:
                 out["bg"] = fill
+        if xf.attrib.get("applyBorder") not in {"0", "false"}:
+            try:
+                edges = borders[int(xf.attrib.get("borderId", "0"))]
+            except (TypeError, ValueError, IndexError):
+                edges = {}
+            # Chỉ gắn khi có cạnh: `borderId="0"` (không viền) không được xóa viền mà kiểu ô
+            # đã đặt, vì ô chỉ ghi đè những gì nó thực sự khai.
+            if edges:
+                out["border"] = dict(edges)
         alignment = next((c for c in xf if _local_tag(c.tag) == "alignment"), None)
         if alignment is not None and xf.attrib.get("applyAlignment") not in {"0", "false"}:
             if alignment.attrib.get("horizontal"):
