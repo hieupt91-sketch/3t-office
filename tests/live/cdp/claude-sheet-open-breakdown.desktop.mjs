@@ -82,7 +82,7 @@ try {
     const changPython = moi.split(/\r?\n/)
       .filter(l => l.includes("[VNO Open Perf]"))
       .map(l => l.trim())
-      .filter(l => /soffice_convert|phase=read_fods|phase=native_overlay|phase=optimize_fods|phase=metadata_prefetch_wait|sheet_view_open|sheet_quick_view/.test(l));
+      .filter(l => /soffice_convert|phase=read_fods|phase=native_overlay|phase=optimize_fods|phase=metadata_prefetch_wait|phase=build_compact_payload|sheet_view_open|sheet_quick_view/.test(l));
     if (changPython.length) {
       console.log("  cac chang phia Python trong luot nay:");
       for (const l of changPython) console.log("    " + l.replace("[VNO Open Perf] ", ""));
