@@ -199,7 +199,31 @@ extension FormulaEvaluator {
     /// `clipRowsToData`: chỉ dùng cho tra cứu dọc (VLOOKUP/MATCH cột) — hàng sau hàng cuối có dữ
     /// liệu đều trống nên không đổi kết quả; tránh dựng 1 048 576 hàng cho `A:E` (issue #11, lỗi 2:
     /// trước đây vượt maxGridCells → #VALUE!, và ~200 ms mỗi công thức). Giữ nguyên số cột.
-    private func grid(_ e: FormulaExpr, clipRowsToData: Bool = false) throws -> Grid {
+    /// Số hàng đủ dùng cho một nhóm vùng tham chiếu đi cùng nhau (SUMIF: vùng tiêu chí + vùng cộng, căn theo
+    /// vị trí): sau hàng cuối có dữ liệu của MỌI sheet liên quan thì cả nhóm toàn ô trống. nil = không cắt
+    /// (có đối số không phải tham chiếu, hoặc không biết phạm vi dữ liệu).
+    /// `sameHeight`: mọi vùng phải cao bằng nhau (SUMIFS/COUNTIFS) — nếu không thì không cắt để giữ #VALUE!.
+    /// Trả nil cả khi không cắt được gì (đã đủ ngắn).
+    func rowsNeeded(_ exprs: [FormulaExpr], sameHeight: Bool = false) -> Int? {
+        var need = 1, height: Int?, tallest = 0
+        for e in exprs {
+            guard case .ref(let sh, let r) = eval(e), let ext = context.usedExtent(sheet: sh) else { return nil }
+            let h = r.end.row - r.start.row + 1
+            if sameHeight, let height, height != h { return nil }
+            height = h; tallest = max(tallest, h)
+            need = max(need, ext.maxRow - r.start.row + 1)
+        }
+        return need < tallest ? need : nil
+    }
+
+    /// Số ô bị cắt bỏ (toàn ô trống) khi dựng `e` với `maxRows` hàng.
+    func clippedEmptyCells(_ e: FormulaExpr, maxRows: Int?) -> Int {
+        guard let m = maxRows, case .ref(_, let r) = eval(e) else { return 0 }
+        let h = r.end.row - r.start.row + 1
+        return h > m ? (h - m) * (r.end.column - r.start.column + 1) : 0
+    }
+
+    private func grid(_ e: FormulaExpr, clipRowsToData: Bool = false, maxRows: Int? = nil) throws -> Grid {
         switch eval(e) {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
@@ -210,6 +234,9 @@ extension FormulaEvaluator {
         case .ref(let sh, var r):
             if clipRowsToData, let ext = context.usedExtent(sheet: sh), r.end.row > ext.maxRow {
                 r = CellRange(r.start, CellReference(column: r.end.column, row: max(r.start.row, ext.maxRow)))
+            }
+            if let m = maxRows, r.end.row - r.start.row + 1 > m {
+                r = CellRange(r.start, CellReference(column: r.end.column, row: r.start.row + max(m, 1) - 1))
             }
             let nr = r.end.row - r.start.row + 1, nc = r.end.column - r.start.column + 1
             guard nr * nc <= maxGridCells else { throw fail(FormulaErrors.value) }
@@ -1638,9 +1665,11 @@ extension FormulaEvaluator {
 
     private func sumifSingle(_ average: Bool, _ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...3)
-        let g = try grid(a[0])
+        // Sau hàng cuối có dữ liệu thì vùng cộng toàn trống: không đóng góp gì → cắt (issue #11, lan06 311 s).
+        let rowsCap = rowsNeeded(a.count == 3 ? [a[0], a[2]] : [a[0]])
+        let g = try grid(a[0], maxRows: rowsCap)
         let crit = try criterion(a[1])
-        let target = a.count == 3 ? aligned(try grid(a[2]), rows: g.nRows, cols: g.nCols) : g.rows
+        let target = a.count == 3 ? aligned(try grid(a[2], maxRows: rowsCap), rows: g.nRows, cols: g.nCols) : g.rows
         var total = 0.0, n = 0
         for r in 0..<g.nRows {
             for c in 0..<g.nCols where crit.matches(g.rows[r][c]) {
@@ -1660,13 +1689,16 @@ extension FormulaEvaluator {
 
     private func countif(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...2)
-        let g = try grid(a[0])
+        let m = rowsNeeded([a[0]])
+        let g = try grid(a[0], maxRows: m)
         let crit = try criterion(a[1])
-        return .number(Double(g.flat.filter { crit.matches($0) }.count))
+        // Ô trống bị cắt vẫn được đếm nếu tiêu chí khớp ô trống (COUNTIF(A:A,"")).
+        let extra = crit.matches(.empty) ? clippedEmptyCells(a[0], maxRows: m) : 0
+        return .number(Double(g.flat.filter { crit.matches($0) }.count + extra))
     }
 
     /// Các cặp (vùng, tiêu chí) bắt đầu từ `a[from]`; trả về mặt nạ ô thỏa mọi tiêu chí.
-    private func mask(_ a: [FormulaExpr], from: Int, shape: (Int, Int)?) throws -> (mask: [[Bool]], rows: Int, cols: Int) {
+    private func mask(_ a: [FormulaExpr], from: Int, shape: (Int, Int)?, maxRows: Int? = nil) throws -> (mask: [[Bool]], rows: Int, cols: Int) {
         guard (a.count - from) >= 2, (a.count - from) % 2 == 0 else { throw fail(FormulaErrors.value) }
         var m: [[Bool]] = []
         var rows = shape?.0 ?? 0, cols = shape?.1 ?? 0
@@ -1674,7 +1706,7 @@ extension FormulaEvaluator {
         var first = shape == nil
         if let sh = shape { m = Array(repeating: Array(repeating: true, count: sh.1), count: sh.0) }
         while i < a.count {
-            let g = try grid(a[i])
+            let g = try grid(a[i], maxRows: maxRows)
             let crit = try criterion(a[i + 1])
             if first { rows = g.nRows; cols = g.nCols; m = Array(repeating: Array(repeating: true, count: cols), count: rows); first = false }
             guard g.nRows == rows, g.nCols == cols else { throw fail(FormulaErrors.value) }
@@ -1686,15 +1718,24 @@ extension FormulaEvaluator {
 
     private func countifs(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...Int.max)
-        let m = try mask(a, from: 0, shape: nil)
-        return .number(Double(m.mask.flatMap { $0 }.filter { $0 }.count))
+        let ranges = stride(from: 0, to: a.count - 1, by: 2).map { a[$0] }
+        let rowsCap = a.count % 2 == 0 ? rowsNeeded(ranges, sameHeight: true) : nil
+        let m = try mask(a, from: 0, shape: nil, maxRows: rowsCap)
+        // Hàng bị cắt toàn trống: được đếm khi MỌI tiêu chí khớp ô trống.
+        var extra = 0
+        if rowsCap != nil, try stride(from: 1, to: a.count, by: 2).allSatisfy({ try criterion(a[$0]).matches(.empty) }) {
+            extra = clippedEmptyCells(a[0], maxRows: rowsCap)
+        }
+        return .number(Double(m.mask.flatMap { $0 }.filter { $0 }.count + extra))
     }
 
     /// SUMPRODUCT: nhân từng cặp phần tử của các mảng cùng kích thước rồi cộng.
     /// Ô chữ/logic/rỗng trong mảng tính là 0 (kể cả chuỗi số); lỗi lan truyền; lệch kích thước -> #VALUE!.
     private func sumproduct(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...255)
-        let grids = try a.map { try grid($0) }
+        // Hàng sau dữ liệu toàn trống → tích = 0 → cắt (chỉ khi mọi vùng cao bằng nhau).
+        let rowsCap = rowsNeeded(a, sameHeight: true)
+        let grids = try a.map { try grid($0, maxRows: rowsCap) }
         let rows = grids[0].nRows, cols = grids[0].nCols
         for g in grids where g.nRows != rows || g.nCols != cols { throw fail(FormulaErrors.value) }
         var sum = 0.0
@@ -1716,8 +1757,10 @@ extension FormulaEvaluator {
 
     private func sumifs(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 3...Int.max)
-        let sum = try grid(a[0])
-        let m = try mask(a, from: 1, shape: (sum.nRows, sum.nCols))
+        // Vùng cộng sau hàng cuối có dữ liệu toàn trống → cắt cả nhóm (chỉ khi mọi vùng cao bằng nhau).
+        let rowsCap = a.count % 2 == 1 ? rowsNeeded([a[0]] + stride(from: 1, to: a.count - 1, by: 2).map { a[$0] }, sameHeight: true) : nil
+        let sum = try grid(a[0], maxRows: rowsCap)
+        let m = try mask(a, from: 1, shape: (sum.nRows, sum.nCols), maxRows: rowsCap)
         var total = 0.0
         for r in 0..<m.rows {
             for c in 0..<m.cols where m.mask[r][c] {

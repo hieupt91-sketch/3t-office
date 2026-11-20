@@ -80,6 +80,24 @@ final class FormulaRecalcIssue11Tests: XCTestCase {
         XCTAssertEqual(e.value(sheet: "S", at: "C1"), .error("#REF!"))
     }
 
+    /// Cắt hàng cho họ SUMIF trên vùng cả cột phải giữ nguyên kết quả, kể cả đếm ô trống.
+    func testWholeColumnConditionalAggregatesKeepSemantics() {
+        var t: [String: CellValue] = [:]
+        for i in 1...5 { t["A\(i)"] = .string(i % 2 == 0 ? "x" : "y"); t["B\(i)"] = .number(Double(i)) }
+        let total = Double(CellReference.maxRow)
+        XCTAssertEqual(calc("SUMIF(T!A:A,\"x\",T!B:B)", other: t), .number(6))
+        XCTAssertEqual(calc("AVERAGEIF(T!A:A,\"y\",T!B:B)", other: t), .number(3))
+        XCTAssertEqual(calc("COUNTIF(T!A:A,\"x\")", other: t), .number(2))
+        XCTAssertEqual(calc("COUNTIF(T!A:A,\"\")", other: t), .number(total - 5))
+        XCTAssertEqual(calc("COUNTIF(T!A:B,\"<>x\")", other: t), .number(2 * total - 2))
+        XCTAssertEqual(calc("SUMIFS(T!B:B,T!A:A,\"x\",T!B:B,\">2\")", other: t), .number(4))
+        XCTAssertEqual(calc("COUNTIFS(T!A:A,\"y\",T!B:B,\">1\")", other: t), .number(2))
+        XCTAssertEqual(calc("COUNTIFS(T!C:C,\"\",T!D:D,\"\")", other: t), .number(total))
+        XCTAssertEqual(calc("SUMPRODUCT(T!B:B,T!B:B)", other: t), .number(55))
+        // Chiều cao khác nhau vẫn #VALUE! như Excel.
+        XCTAssertEqual(calc("SUMIFS(T!B:B,T!A1:A5,\"x\")", other: t), .error("#VALUE!"))
+    }
+
     /// Ô công thức trỏ ô trống được ô khác thấy là 0 (không phải trống) — như Excel.
     func testDependentSeesZero() {
         let e = FormulaEngine()
