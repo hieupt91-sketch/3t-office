@@ -79,10 +79,12 @@ try {
     // dòng `soffice_convert` của các lượt trước đã bị trôi ra khỏi bộ đệm).
     const moi = String(session.output || "").slice(daDoc);
     daDoc = String(session.output || "").length;
+    // In MỌI dòng chặng của lượt này. Bộ lọc danh sách trắng trước đây giấu mất những chặng
+    // CÓ ghi nhật ký nhưng không nằm trong danh sách (`trim_before_overlay`,
+    // `build_compact_payload`…), làm tổng các chặng hụt so với tổng thật mà không rõ vì sao.
     const changPython = moi.split(/\r?\n/)
       .filter(l => l.includes("[VNO Open Perf]"))
-      .map(l => l.trim())
-      .filter(l => /soffice_convert|phase=read_fods|phase=native_overlay|phase=optimize_fods|phase=metadata_prefetch_wait|phase=build_compact_payload|sheet_view_open|sheet_quick_view/.test(l));
+      .map(l => l.trim());
     if (changPython.length) {
       console.log("  cac chang phia Python trong luot nay:");
       for (const l of changPython) console.log("    " + l.replace("[VNO Open Perf] ", ""));

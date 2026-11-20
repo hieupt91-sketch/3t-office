@@ -5299,9 +5299,15 @@ class VnOfficeApi:
 
         _notify_document_open_progress(self)
 
+        # Mốc tổng của toàn bộ phần phía Python. Trước đây các chặng đã ghi nhật ký chỉ cộng
+        # được 5,50 s trên tổng 7,10 s đo từ phía JS (lan01, lượt 2) — tức ~1,6 s không thuộc
+        # chặng nào. Các mốc `phase=...` thêm bên dưới lấp đúng những khoảng trống đó, và
+        # `python_total` cho phép đối chiếu tổng các chặng với tổng thật.
+        _python_total_started = time.perf_counter()
         self._reporting_file_path = src_path
         self._reporting_operation = f"open.{Path(src_path).suffix.lower().lstrip('.') or 'unknown'}"
         # Taken before the read: a change made while the file loads must count as a change.
+        _stage_started = time.perf_counter()
         opened_fingerprint = _file_fingerprint(src_path)
         if app_kind == "sheet" and src_path.lower().endswith(".xlsx"):
             _notify_sheet_open_progress("Đã chọn tệp. Đang chuẩn bị mở bảng tính lớn…", True, self)
@@ -5317,11 +5323,20 @@ class VnOfficeApi:
                 self._validate_open_package(src_path, app_kind)
             except DocumentEngineError as exc:
                 return {"status": "error", "message": str(exc)}
+        _open_perf_log(
+            "document_open_stage", (time.perf_counter() - _stage_started) * 1000,
+            phase="preopen_checks", app=app_kind,
+        )
 
         if app_kind == "sheet" and not encrypted_source:
             # P8: the preview is supplementary. Any preview failure falls through to
             # the exact pre-existing full-load route and must never hide its errors.
+            _stage_started = time.perf_counter()
             self._open_sheet_quick_view_if_enabled(src_path)
+            _open_perf_log(
+                "sheet_open_stage", (time.perf_counter() - _stage_started) * 1000,
+                phase="quick_view_dispatch",
+            )
 
         if app_kind == "writer":
             target_ext = "html"
@@ -5370,6 +5385,9 @@ class VnOfficeApi:
                         src_path, "docx", legacy_docx_dir, app_kind=app_kind
                     )
                 if app_kind == "sheet" and src_path.lower().endswith(".xlsx") and os.path.isfile(convert_src_path):
+                    # Đọc toàn bộ XLSX nguồn vào bộ nhớ + dựng lại gói zip để mọi sheet ở trạng
+                    # thái hiện. Trên tệp vài MB đây là một chặng thật sự, trước đây không có mốc.
+                    _stage_started = time.perf_counter()
                     with open(convert_src_path, "rb") as source_file:
                         original_xlsx = source_file.read()
                     original_ooxml_bytes = original_xlsx
@@ -5378,6 +5396,11 @@ class VnOfficeApi:
                         convert_src_path = os.path.join(tmp, "import-visible.xlsx")
                         with open(convert_src_path, "wb") as import_file:
                             import_file.write(import_xlsx)
+                    _open_perf_log(
+                        "sheet_open_stage", (time.perf_counter() - _stage_started) * 1000,
+                        phase="read_source_xlsx", bytes=len(original_xlsx),
+                        rewritten=import_xlsx != original_xlsx,
+                    )
                 metadata_prefetch = None
                 if (
                     app_kind == "sheet" and original_xlsx is not None
@@ -5535,10 +5558,15 @@ class VnOfficeApi:
                                     support_chars=len(sheet_open_payload.get("supportXml", "")),
                                 )
                                 content = final_fods
+                                _stage_started = time.perf_counter()
                                 try:
                                     sheet_ooxml_workbook_xml = _read_xlsx_workbook_xml(src_path)
                                     sheet_open_id = self._store_sheet_open_fallback(
                                         final_fods, src_path, sheet_ooxml_workbook_xml
+                                    )
+                                    _open_perf_log(
+                                        "sheet_open_stage", (time.perf_counter() - _stage_started) * 1000,
+                                        phase="store_fallback_session", fods_chars=len(final_fods),
                                     )
                                 except Exception:
                                     sheet_open_payload = None
@@ -5551,7 +5579,15 @@ class VnOfficeApi:
                                 else:
                                     sheet_open_payload = None
                         else:
+                            # Nhánh FODS/DOM cũ: từ e32af9fc chỉ chạy khi SHEET_OPEN_PAYLOAD=0 (hoàn
+                            # tác). Nó quét lại toàn bộ FODS để gán lại chỉ số XF (lan01 trên nhánh
+                            # này: ~0,55 s) — trước P5 không có mốc nào.
+                            _stage_started = time.perf_counter()
                             content = patcher.reoverlay_sheet_xf_indices(original_xlsx, content)
+                            _open_perf_log(
+                                "sheet_open_stage", (time.perf_counter() - _stage_started) * 1000,
+                                phase="reoverlay_xf_indices", chars=len(content),
+                            )
                 elif app_kind == "slides":
                     # Overlay BEFORE the FODP leaves this process — SlidesAdapter.parseFodp
                     # must see vno:section-*, vno:master-theme, and Set Up Show vno:*
@@ -5565,9 +5601,17 @@ class VnOfficeApi:
                         "document_open_stage", (time.perf_counter() - slides_overlay_started) * 1000,
                         phase="slides_native_overlay", app="slides",
                     )
+                # Mốc cuối CÒN TRONG `with tempfile.TemporaryDirectory(...)`: phần giữa mốc này
+                # và dòng ngay sau khối `with` chính là lúc dọn thư mục tạm (xoá tệp FODS vài MB).
+                _tmp_block_done = time.perf_counter()
         except DocumentEngineError as exc:
             return {"status": "error", "message": str(exc)}
 
+        _open_perf_log(
+            "document_open_stage", (time.perf_counter() - _tmp_block_done) * 1000,
+            phase="tempdir_cleanup", app=app_kind,
+        )
+        _stage_started = time.perf_counter()
         payload = {
             "status": "ok",
             "sourcePath": src_path,
@@ -5702,6 +5746,14 @@ class VnOfficeApi:
             if pres_props_xml:
                 payload["ooxmlPresPropsXml"] = pres_props_xml
         self._document_password = password if encrypted_source else None
+        _open_perf_log(
+            "document_open_stage", (time.perf_counter() - _stage_started) * 1000,
+            phase="build_response_payload", app=app_kind,
+        )
+        _open_perf_log(
+            "document_open_stage", (time.perf_counter() - _python_total_started) * 1000,
+            phase="python_total", app=app_kind,
+        )
         return payload
 
     def _open_additional_files(self, paths, app_kind):
