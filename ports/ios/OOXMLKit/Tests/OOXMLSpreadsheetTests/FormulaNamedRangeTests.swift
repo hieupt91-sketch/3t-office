@@ -204,6 +204,84 @@ final class FormulaNamedRangeTests: XCTestCase {
         XCTAssertEqual(calc(e, "=LET(X, 5, X+1)"), .number(6), "biến LET cục bộ thắng tên hằng cùng tên")
     }
 
+    // MARK: M7 lát 102 — tên vùng nâng cao: tên có định rõ sheet, tên động trả vùng, Tên#.
+
+    func testQualifiedNameLat102() throws {
+        let e = engine()
+        e.defineName("Tong", sheet: "Data", range: range("A1", "A3"))
+        e.defineName("Tong", localSheet: "TongHop", sheet: "TongHop", range: range("C1", "C2"))
+        e.defineName("Gia", sheet: "Data", range: range("B1", "B1"))
+        e.defineNameExpression("TyLe", expr: .number(0.1))
+        e.defineNameExpression("CucBo", localSheet: "TongHop", expr: .binary("*", .number(5), .number(3)))
+        XCTAssertEqual(try FormulaParser.parse("=Data!Tong"), .qualifiedName(sheet: "Data", name: "Tong"))
+        XCTAssertEqual(calc(e, "=SUM(TongHop!Tong)"), .number(10), "tên cục bộ qua định rõ sheet")
+        XCTAssertEqual(calc(e, "=SUM(Data!Tong)"), .number(6), "không có tên cục bộ trên Data → rơi về tên workbook (Excel)")
+        XCTAssertEqual(calc(e, "=Data!Gia"), .number(10), "tên workbook qua định rõ sheet")
+        XCTAssertEqual(calc(e, "=SUM(Data!TyLe)"), .number(0.1), "tên hằng workbook qua định rõ sheet")
+        XCTAssertEqual(calc(e, "=TongHop!CucBo"), .number(15), "tên hằng cục bộ qua định rõ sheet")
+        XCTAssertEqual(calc(e, "=Data!CucBo"), .error("#NAME?"), "tên cục bộ không thấy từ sheet khác, kể cả qua định rõ")
+        XCTAssertEqual(calc(e, "=SUM(TongHop!KhongCo)"), .error("#NAME?"), "tên lạ qua định rõ")
+        XCTAssertEqual(calc(e, "=SUM(KhongCo!Tong)"), .error("#REF!"), "sheet không còn qua định rõ")
+        XCTAssertEqual(calc(e, "=SUM('TongHop'!Tong)"), .number(10), "tên sheet có nháy")
+        XCTAssertEqual(calc(e, "=SUM(data!tong)"), .number(6), "định rõ sheet + tên không phân biệt hoa/thường")
+    }
+
+    func testQualifiedNameRecalcOrderLat102() {
+        let e = engine()
+        e.setFormula("=2*3", sheet: "Data", at: "A1")
+        e.defineName("Tong", sheet: "Data", range: range("A1", "A1"))
+        XCTAssertEqual(calc(e, "=SUM(Data!Tong)"), .number(6))
+        let order = e.evaluationOrder
+        let a1 = order.firstIndex(of: CellAddress(sheet: "Data", ref: CellReference("A1")))!
+        let z99 = order.firstIndex(of: CellAddress(sheet: "TongHop", ref: CellReference("Z99")))! 
+        XCTAssertLessThan(a1, z99, "ô nguồn phải tính trước ô dùng tên có định rõ sheet")
+    }
+
+    func testNameSpillLat102() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "A5")
+        e.defineName("Neo", sheet: "Data", range: range("A5", "A5"))
+        XCTAssertEqual(calc(e, "=SUM(Neo#)"), .number(6), "tràn qua tên vùng trỏ ô neo")
+        XCTAssertEqual(calc(e, "=ROWS(Neo#)"), .number(3))
+        XCTAssertEqual(calc(e, "=SUM(Data!Neo#)"), .number(6), "định rõ sheet + tràn qua tên")
+        XCTAssertEqual(calc(e, "=Neo#"), .number(1), "ô đơn lấy góc trên-trái của vùng tràn")
+        XCTAssertEqual(calc(e, "=SUM(Neo)"), .number(1), "tên không # chỉ là giá trị ô neo")
+    }
+
+    func testDynamicRangeNameLat102() {
+        let e = engine()
+        let dyn: FormulaExpr = .call("OFFSET", [exprCell("Data", "A1"),
+                                                .number(0), .number(0), .number(3), .number(1)])
+        e.defineNameExpression("Dyn", expr: dyn)
+        XCTAssertEqual(calc(e, "=SUM(Dyn)"), .number(6), "tên động OFFSET làm đối số vùng của SUM")
+        XCTAssertEqual(calc(e, "=ROWS(Dyn)"), .number(3))
+        XCTAssertEqual(calc(e, "=INDEX(Dyn,2)"), .number(2))
+        XCTAssertEqual(calc(e, "=SUM(TongHop!Dyn)"), .number(6), "tên động qua định rõ sheet")
+        e.setFormula("=10", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=SUM(Dyn)"), .number(15), "tên động tính lại theo ô nguồn")
+    }
+
+    func testQualifiedLambdaLat102() {
+        let e = engine()
+        let lam: FormulaExpr = .call("LAMBDA", [.name("x"), .binary("*", .name("x"), .number(2))])
+        e.defineNameExpression("Gap2", expr: lam)
+        XCTAssertEqual(calc(e, "=Gap2(3)"), .number(6), "tên lambda gọi trần")
+        XCTAssertEqual(calc(e, "=Data!Gap2(3)"), .number(6), "tên lambda qua định rõ sheet")
+        XCTAssertEqual(calc(e, "=TongHop!Gap2(3)"), .number(6), "tên lambda workbook qua định rõ sheet khác")
+    }
+
+    func testQualifiedNameCycleLat102() {
+        let e = engine()
+        e.defineName("Vong", localSheet: "TongHop", sheet: "TongHop", range: range("B1", "B1"))
+        e.setFormula("=TongHop!Vong", sheet: "TongHop", at: "A1")
+        e.setFormula("=A1", sheet: "TongHop", at: "B1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "TongHop", at: "A1"), .error("#REF!"))
+        XCTAssertEqual(e.value(sheet: "TongHop", at: "B1"), .error("#REF!"))
+        XCTAssertTrue(e.circularCells.contains(CellAddress(sheet: "TongHop", ref: CellReference("A1"))))
+        XCTAssertTrue(e.circularCells.contains(CellAddress(sheet: "TongHop", ref: CellReference("B1"))))
+    }
+
     func testBridgeLoadsExpressionNames() throws {
         // Đọc qua bản base64 (.xlsx.b64): kênh đẩy snapshot qua GitHub API chỉ nhận
         // tệp UTF-8; bản .xlsx nhị phân đi kèm để mở bằng Excel thật (cùng bytes).

@@ -101,6 +101,22 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("MATCH(#REF!,A1:A4,0)", data), err("#REF!"))
     }
 
+    // M7 lát 90: khớp gần đúng cổ điển dùng tìm nhị phân như Excel — trên dữ
+    // liệu chưa sắp, kết quả theo đường đi của tìm nhị phân (golden batch12/13);
+    // trùng lặp lấy lần xuất hiện CUỐI.
+    func testApproximateMatchUnsorted() {
+        let d: [String: CellValue] = [
+            "B1": n(1200000), "B2": n(3500000), "B3": n(1800000), "B4": n(950000), "B5": n(50000),
+            "C1": n(4), "C2": n(1), "C3": n(2), "C4": n(3), "C5": n(100),
+        ]
+        XCTAssertEqual(calc("MATCH(2000000,B1:B5,1)", d), n(5), "golden batch13")
+        XCTAssertEqual(calc("VLOOKUP(2,C1:C5,1,TRUE)", d), n(2), "golden batch13")
+        XCTAssertEqual(calc("LOOKUP(2,C1:C4,B1:B4)", d), n(1800000), "golden batch12")
+        XCTAssertEqual(calc("MATCH(2,{1,2,2,2,3},1)"), n(4), "trùng lặp: lần cuối")
+        XCTAssertEqual(calc("MATCH(3,{1,2,2,2,3},1)"), n(5))
+        XCTAssertEqual(calc("MATCH(3500000,B1:B5,1)", d), n(5), "khớp đúng nhưng tìm nhị phân không chạm tới ô đó — theo đường đi")
+    }
+
     func testIndexAndChoose() {
         XCTAssertEqual(calc("INDEX(A1:C4,2,3)", data), n(2.5))
         XCTAssertEqual(calc("INDEX(A1:A4,3)", data), n(30))
@@ -234,7 +250,11 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("TEXT(45306.75,\"h:mm AM/PM\")"), s("6:00 PM"))
         XCTAssertEqual(calc("TEXT(45306.5,\"dd/mm/yyyy hh:mm:ss\")"), s("15/01/2024 12:00:00"))
         XCTAssertEqual(calc("TEXT(60,\"dd/mm/yyyy\")"), s("29/02/1900"), "bug năm nhuận 1900")
-        XCTAssertEqual(calc("TEXT(1,\"1E+0\")"), err("#VALUE!"), "ký hiệu khoa học chưa hỗ trợ")
+        // "1E+0": "1" là literal, mantissa không có chỗ giữ chữ số → định dạng
+        // khoa học không hợp lệ (LibreOffice cũng #VALUE!). Mẫu hợp lệ thì chạy.
+        XCTAssertEqual(calc("TEXT(1,\"1E+0\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("TEXT(1,\"0E+0\")"), s("1E+0"))
+        XCTAssertEqual(calc("TEXT(1234.567,\"0.00E+00\")"), s("1.23E+03"))
         XCTAssertEqual(calc("TEXT(-1,\"dd/mm/yyyy\")"), err("#VALUE!"))
         XCTAssertEqual(calc("TEXT(#N/A,\"0\")"), err("#N/A"))
         XCTAssertEqual(calc("TEXT(1)"), err("#VALUE!"))
@@ -613,7 +633,16 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("POWER(0,0)"), err("#NUM!"))
         XCTAssertEqual(calc("POWER(0,-1)"), err("#DIV/0!"))
         XCTAssertEqual(calc("POWER(-8,0.5)"), err("#NUM!"))
+        XCTAssertEqual(calc("POWER(-8,1/3)"), err("#NUM!"), "POWER cơ số âm + mũ phân số → #NUM! (khác toán tử ^)")
         XCTAssertEqual(calc("POWER(10,1000)"), err("#NUM!"))
+        // M7 lát 90: toán tử ^ (golden batch11) — căn lẻ của số âm, 0^âm.
+        XCTAssertEqual(calc("(-8)^(1/3)"), n(-2), "căn bậc 3 của số âm")
+        XCTAssertEqual(calc("(-8)^(2/3)"), err("#NUM!"), "mũ 2/3 không phải căn lẻ đơn vị")
+        XCTAssertEqual(calc("(-8)^(1/2)"), err("#NUM!"), "căn chẵn của số âm")
+        XCTAssertEqual(calc("0^-1"), err("#DIV/0!"), "0 mũ âm")
+        XCTAssertEqual(calc("0^0"), err("#NUM!"))
+        XCTAssertEqual(calc("2^3^2"), n(64), "^ kết hợp trái: (2^3)^2")
+        XCTAssertEqual(calc("-2^2"), n(4), "dấu trừ đơn gắn chặt hơn ^")
         XCTAssertEqual(calc("SQRT(-1)"), err("#NUM!"))
         XCTAssertEqual(calc("SQRT(\"x\")"), err("#VALUE!"))
         XCTAssertEqual(calc("INT(\"x\")"), err("#VALUE!"))
@@ -846,6 +875,72 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(e.value(sheet: "Sheet1", at: "D1"), n(60), "A2:B2 = 20+40")
     }
 
+    // MARK: TRIMRANGE (M7 lát 101)
+
+    /// Bảng cắt rìa: hàng 1 và 5 trống, cột D trống; dữ liệu ở A2=10,
+    /// B3="x", C4=30 → TRIMRANGE(A1:D5) = A2:C4.
+    var trimData: [String: CellValue] {
+        ["A2": n(10), "B3": s("x"), "C4": n(30)]
+    }
+
+    func testTrimRangeLat101() {
+        // Mặc định (3,3): cắt cả hai đầu cả hai trục.
+        XCTAssertEqual(calc("SUM(TRIMRANGE(A1:D5))", trimData), n(40))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5))", trimData), n(3))
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(A1:D5))", trimData), n(3))
+        XCTAssertEqual(calc("INDEX(TRIMRANGE(A1:D5),2,2)", trimData), s("x"), "B3")
+        XCTAssertEqual(calc("INDEX(TRIMRANGE(A1:D5),3,3)", trimData), n(30), "C4")
+        // Từng chế độ cắt (0=giữ, 1=đầu, 2=cuối, 3=cả hai).
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5,2,2))", trimData), n(4), "chỉ cuối: A1:C4")
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(A1:D5,2,2))", trimData), n(3))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5,1,1))", trimData), n(4), "chỉ đầu: A2:D5")
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(A1:D5,1,1))", trimData), n(4))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5,0,0))", trimData), n(5), "giữ nguyên")
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(A1:D5,0,0))", trimData), n(4))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5,3,0))", trimData), n(3), "hàng cả hai, cột giữ: A2:D4")
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(A1:D5,3,0))", trimData), n(4))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5,0,3))", trimData), n(5), "hàng giữ, cột cả hai: A1:C5")
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(A1:D5,0,3))", trimData), n(3))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5,1,2))", trimData), n(4), "hàng đầu + cột cuối: A2:C5")
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(A1:D5,1,2))", trimData), n(3))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5,2,1))", trimData), n(4), "hàng cuối + cột đầu: A1:D4")
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(A1:D5,2,1))", trimData), n(4))
+        // Đối số trim cắt phần lẻ về nguyên như OFFSET.
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(A1:D5,1.9,0))", trimData), n(4), "1.9 → 1")
+        // Hằng mảng + mảng trả về (VSTACK giữ ô trống là .empty).
+        XCTAssertEqual(calc("SUM(TRIMRANGE({1,2;3,4}))", trimData), n(10))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE({1,2;3,4}))", trimData), n(2))
+        XCTAssertEqual(calc("SUM(TRIMRANGE(VSTACK(A2:B2,A5:B5)))", trimData), n(10))
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(VSTACK(A2:B2,A5:B5)))", trimData), n(1))
+        XCTAssertEqual(calc("COLUMNS(TRIMRANGE(VSTACK(A2:B2,A5:B5)))", trimData), n(1))
+        // Lỗi.
+        XCTAssertEqual(calc("ROWS(TRIMRANGE(E1:F2))", trimData), err("#REF!"), "vùng toàn trống")
+        XCTAssertEqual(calc("TRIMRANGE(5)", trimData), err("#VALUE!"), "số không phải vùng")
+        XCTAssertEqual(calc("TRIMRANGE(\"A1\")", trimData), err("#VALUE!"), "chuỗi không phải vùng")
+        XCTAssertEqual(calc("TRIMRANGE(A1:D5,4)", trimData), err("#VALUE!"), "trim vượt 3")
+        XCTAssertEqual(calc("TRIMRANGE(A1:D5,-1)", trimData), err("#VALUE!"), "trim âm")
+        XCTAssertEqual(calc("TRIMRANGE()", trimData), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("TRIMRANGE(A1:D5,1,2,3)", trimData), err("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc("TRIMRANGE(#N/A)", trimData), err("#N/A"), "lỗi lan truyền")
+        XCTAssertEqual(calc("TRIMRANGE((A1:B2,C3:D4))", trimData), err("#VALUE!"), "hợp nhất nhiều vùng")
+        // Tên vùng làm đối số vùng.
+        let e = FormulaEngine()
+        e.addSheet("Sheet1")
+        e.setValue(n(10), sheet: "Sheet1", at: "A2"); e.setValue(s("x"), sheet: "Sheet1", at: "B3")
+        e.setValue(n(30), sheet: "Sheet1", at: "C4")
+        e.defineName("VungCat", sheet: "Sheet1",
+                     range: CellRange(CellReference(column: 1, row: 1), CellReference(column: 4, row: 5)))
+        e.setFormula("SUM(TRIMRANGE(VungCat))", sheet: "Sheet1", at: "F1")
+        e.setFormula("ROWS(TRIMRANGE(VungCat))", sheet: "Sheet1", at: "F2")
+        // Ô chứa công thức trả "" là chuỗi nên KHÔNG trống — cột D giữ lại.
+        e.setFormula("\"\"", sheet: "Sheet1", at: "D2")
+        e.setFormula("COLUMNS(TRIMRANGE(A1:D5))", sheet: "Sheet1", at: "F3")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Sheet1", at: "F1"), n(40))
+        XCTAssertEqual(e.value(sheet: "Sheet1", at: "F2"), n(3))
+        XCTAssertEqual(e.value(sheet: "Sheet1", at: "F3"), n(4), "D2 = \"\" nên cột D không trống")
+    }
+
     func testRowColumn() {
         XCTAssertEqual(calc("ROW()", data), n(99), "ô công thức Z99")
         XCTAssertEqual(calc("COLUMN()", data), n(26), "ô công thức Z99")
@@ -1059,8 +1154,8 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("FLOOR.MATH(2.5)"), n(2))
         XCTAssertEqual(calc("FLOOR.MATH(2.5,1)"), n(2))
         XCTAssertEqual(calc("FLOOR.MATH(7.6,2.5)"), n(7.5))
-        XCTAssertEqual(calc("FLOOR.MATH(-2.5,1)"), n(-2), "âm, mode mặc định → về phía 0")
-        XCTAssertEqual(calc("FLOOR.MATH(-2.5,1,1)"), n(-3), "âm, mode ≠ 0 → ra xa 0")
+        XCTAssertEqual(calc("FLOOR.MATH(-2.5,1)"), n(-3), "âm, mode mặc định → ra xa 0 (M7 lát 90: golden FLOOR.MATH(-4.2)=-5)")
+        XCTAssertEqual(calc("FLOOR.MATH(-2.5,1,1)"), n(-2), "âm, mode ≠ 0 → về phía 0 (M7 lát 90: golden FLOOR.MATH(-4.2,1,1)=-4)")
         XCTAssertEqual(calc("FLOOR.MATH(2.5,-1)"), n(2), "significance lấy trị tuyệt đối")
         XCTAssertEqual(calc("FLOOR.MATH(2.5,0)"), n(0))
         XCTAssertEqual(calc("CEILING.MATH(\"x\")"), err("#VALUE!"))
@@ -1272,6 +1367,132 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("ATAN2(1)"), err("#VALUE!"))
         XCTAssertEqual(calc("ACOS(\"a\")"), err("#VALUE!"))
         XCTAssertEqual(calc("ACOS(P2)", data), err("#N/A"), "lỗi lan truyền")
+    }
+
+    func testTrigReciprocalInverseLat64() {
+        // M7 lát 64: lượng giác nghịch đảo + đối ứng — giá trị đối chiếu LibreOffice 24.2.7.2 (probe 43 ca)
+        numNear("ACOT(1)", 0.785398163397448)
+        numNear("ACOT(0)", 1.5707963267949)
+        numNear("ACOT(-1)", 2.35619449019235)
+        numNear("ACOT(2)", 0.463647609000806)
+        numNear("ACOT(-2)", 2.67794504458899)
+        numNear("ACOT(0.5)", 1.10714871779409)
+        numNear("ACOT(10)", 0.0996686524911619)
+        numNear("ACOTH(2)", 0.549306144334055)
+        numNear("ACOTH(-2)", -0.549306144334055)
+        numNear("ACOTH(1.5)", 0.80471895621705)
+        numNear("ACOTH(10)", 0.100335347731076)
+        numNear("COT(1)", 0.642092615934331)
+        numNear("COT(PI()/4)", 1)
+        numNear("COT(0.5)", 1.83048772171245)
+        numNear("COT(2)", -0.457657554360286)
+        numNear("COTH(1)", 1.31303528549933)
+        numNear("COTH(2)", 1.03731472072755)
+        numNear("COTH(-1)", -1.31303528549933)
+        XCTAssertEqual(calc("COTH(1000)"), n(1))
+        numNear("CSC(1)", 1.18839510577812)
+        numNear("CSC(PI()/2)", 1)
+        numNear("CSC(0.5)", 2.08582964293349)
+        numNear("CSCH(1)", 0.850918128239322)
+        numNear("CSCH(2)", 0.275720564771783)
+        numNear("CSCH(-1)", -0.850918128239322)
+        numNear("SEC(1)", 1.85081571768093)
+        XCTAssertEqual(calc("SEC(0)"), n(1))
+        numNear("SEC(PI()/4)", 1.4142135623731)
+        numNear("SEC(0.5)", 1.13949392732455)
+        numNear("SECH(1)", 0.648054273663886)
+        XCTAssertEqual(calc("SECH(0)"), n(1))
+        numNear("SECH(2)", 0.26580222883408)
+        numNear("SECH(-1)", 0.648054273663886)
+        XCTAssertEqual(calc("SECH(1000)"), n(0))
+        // Lỗi — #NUM! / #DIV/0! theo tài liệu Microsoft
+        // (LibreOffice trả #VALUE! cho ACOTH ngoài miền và #NUM! cho mẫu số 0 — chờ Excel thật #11)
+        XCTAssertEqual(calc("ACOTH(1)"), err("#NUM!"), "ACOTH |x| = 1")
+        XCTAssertEqual(calc("ACOTH(0.5)"), err("#NUM!"), "ACOTH |x| < 1")
+        XCTAssertEqual(calc("ACOTH(-1)"), err("#NUM!"), "ACOTH x = -1")
+        XCTAssertEqual(calc("ACOTH(0)"), err("#NUM!"), "ACOTH x = 0")
+        XCTAssertEqual(calc("COT(0)"), err("#DIV/0!"), "COT 0")
+        XCTAssertEqual(calc("COTH(0)"), err("#DIV/0!"), "COTH 0")
+        XCTAssertEqual(calc("CSC(0)"), err("#DIV/0!"), "CSC 0")
+        XCTAssertEqual(calc("CSCH(0)"), err("#DIV/0!"), "CSCH 0")
+        XCTAssertEqual(calc("ACOT()"), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("COT(1,2)"), err("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc("COT(\"a\")"), err("#VALUE!"), "đối số không phải số")
+        XCTAssertEqual(calc("ACOT(P2)", data), err("#N/A"), "lỗi lan truyền")
+    }
+
+    func testDiscreteDistributionsLat65() {
+        // M7 lát 65: phân phối rời rạc — giá trị đối chiếu LibreOffice 24.2.7.2 (probe 60 ca)
+        // BINOM.DIST.RANGE LibreOffice trả #NAME? (chưa hỗ trợ) nên giá trị lấy từ
+        // tính độc lập bằng math.comb, khớp CDF nhị thức của LO.
+        numNear("BINOM.DIST(3,10,0.5,FALSE)", 0.1171875)
+        numNear("BINOM.DIST(3,10,0.5,TRUE)", 0.171875)
+        numNear("BINOM.DIST(0,10,0.5,FALSE)", 0.0009765625)
+        numNear("BINOM.DIST(10,10,0.5,FALSE)", 0.0009765625)
+        numNear("BINOM.DIST(5,10,0.3,FALSE)", 0.1029193452)
+        numNear("BINOM.DIST(5,10,0.3,TRUE)", 0.9526510126)
+        numNear("BINOM.DIST(0,5,0.2,TRUE)", 0.32768)
+        numNear("BINOM.DIST(2,20,0.1,FALSE)", 0.285179807064299)
+        numNear("BINOM.DIST(2,20,0.1,TRUE)", 0.676926805189467)
+        numNear("BINOM.DIST(3.9,10.9,0.5,FALSE)", 0.1171875, "cắt về nguyên")
+        numNear("BINOM.DIST.RANGE(10,0.5,3)", 0.1171875)
+        numNear("BINOM.DIST.RANGE(10,0.5,3,5)", 0.568359375)
+        XCTAssertEqual(calc("BINOM.DIST.RANGE(10,0.5,0,10)"), n(1))
+        numNear("BINOM.DIST.RANGE(20,0.1,0,2)", 0.676926805189467)
+        XCTAssertEqual(calc("BINOM.INV(10,0.5,0.5)"), n(5))
+        XCTAssertEqual(calc("BINOM.INV(10,0.5,0.95)"), n(8))
+        XCTAssertEqual(calc("BINOM.INV(10,0.5,0.05)"), n(2))
+        XCTAssertEqual(calc("BINOM.INV(20,0.1,0.5)"), n(2))
+        XCTAssertEqual(calc("BINOM.INV(10,0.5,0)"), n(0))
+        XCTAssertEqual(calc("BINOM.INV(10,0.5,1)"), n(10))
+        XCTAssertEqual(calc("BINOM.INV(10,0,0.5)"), n(0))
+        XCTAssertEqual(calc("BINOM.INV(10,1,0.5)"), n(10))
+        numNear("POISSON.DIST(3,5,FALSE)", 0.140373895814281)
+        numNear("POISSON.DIST(3,5,TRUE)", 0.265025915297362)
+        numNear("POISSON.DIST(0,5,FALSE)", 0.00673794699908547)
+        numNear("POISSON.DIST(0,5,TRUE)", 0.00673794699908547)
+        numNear("POISSON.DIST(10,5,FALSE)", 0.0181327887078219)
+        numNear("POISSON.DIST(5,2.5,TRUE)", 0.957978961804694)
+        numNear("POISSON.DIST(7,10,FALSE)", 0.090079225719216)
+        numNear("POISSON.DIST(3.9,5,FALSE)", 0.140373895814281, "cắt về nguyên")
+        numNear("HYPGEOM.DIST(2,5,10,20,FALSE)", 0.348297213622291)
+        numNear("HYPGEOM.DIST(2,5,10,20,TRUE)", 0.5)
+        numNear("HYPGEOM.DIST(0,5,10,20,FALSE)", 0.0162538699690402)
+        numNear("HYPGEOM.DIST(5,5,10,20,FALSE)", 0.0162538699690402)
+        numNear("HYPGEOM.DIST(3,10,15,40,TRUE)", 0.43200933381199)
+        numNear("NEGBINOM.DIST(3,5,0.5,FALSE)", 0.13671875)
+        numNear("NEGBINOM.DIST(3,5,0.5,TRUE)", 0.36328125)
+        numNear("NEGBINOM.DIST(0,5,0.5,FALSE)", 0.03125)
+        numNear("NEGBINOM.DIST(0,5,0.5,TRUE)", 0.03125)
+        numNear("NEGBINOM.DIST(5,3,0.4,FALSE)", 0.10450944)
+        numNear("NEGBINOM.DIST(2,4,0.25,TRUE)", 0.03759765625)
+        // Lỗi — #NUM! theo tài liệu Microsoft
+        // (LibreOffice trả #VALUE! cho các lỗi miền này, #NAME? cho BINOM.DIST.RANGE,
+        // 0 cho NEGBINOM.DIST p = 0, 1 cho HYPGEOM.DIST(0,0,0,0), 0 cho HYPGEOM.DIST
+        // dưới miền khả thi — Swift theo MS, chờ Excel thật #11)
+        XCTAssertEqual(calc("BINOM.DIST(-1,10,0.5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.DIST(11,10,0.5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.DIST(3,10,1.5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.DIST(3,-1,0.5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.DIST.RANGE(10,0.5,6,3)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.DIST.RANGE(10,0.5,11)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.INV(10,0.5,1.5)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.INV(10,1.5,0.5)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.INV(-1,0.5,0.5)"), err("#NUM!"))
+        XCTAssertEqual(calc("POISSON.DIST(-1,5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("POISSON.DIST(3,0,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("POISSON.DIST(3,-2,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("HYPGEOM.DIST(6,5,10,20,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("HYPGEOM.DIST(2,5,10,5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("HYPGEOM.DIST(0,0,0,0,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("HYPGEOM.DIST(3,10,15,20,FALSE)"), err("#NUM!"), "dưới miền khả thi")
+        XCTAssertEqual(calc("NEGBINOM.DIST(-1,5,0.5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("NEGBINOM.DIST(3,0,0.5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("NEGBINOM.DIST(3,5,0,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("NEGBINOM.DIST(3,5,1.5,FALSE)"), err("#NUM!"))
+        XCTAssertEqual(calc("BINOM.DIST(3,10,0.5)"), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("POISSON.DIST(\"a\",5,FALSE)"), err("#VALUE!"), "đối số không phải số")
+        XCTAssertEqual(calc("BINOM.DIST(P2,10,0.5,FALSE)", data), err("#N/A"), "lỗi lan truyền")
     }
 
     func testRomanArabic() {
@@ -1676,6 +1897,111 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         numNear("PPMT(0.1,2,3,1000,0,1)", -302.1148036253773, accuracy: 1e-9)
         numNear("IPMT(0.1,2,3,1000,0,1)+PPMT(0.1,2,3,1000,0,1)", -365.5589123867066, accuracy: 1e-9)
     }
+
+    func testXirrLat109() {
+        // M7 lát 109 — XIRR tái tạo điểm dừng lặp của Excel 2016 (golden
+        // batch 5): guess mặc định cho 1.4315411210060125, guess 0.5 cho
+        // 1.4315411299467087, trong khi nghiệm đúng là 1.4315411281303407
+        // (Newton hội tụ đầy đủ cho nghiệm đúng — probe LO 24.2.7.2
+        // probe_lat109.py: LO cũng trả nghiệm đúng 1.43154112813034 với mọi
+        // guess). Excel chia đôi trên [guess, guess+1] mở rộng gấp đôi bề
+        // rộng tới khi đổi dấu, dừng khi |f/f'| < 1e-8 (độ chính xác
+        // 0,000001% theo tài liệu Microsoft); giá trị guess 0.5 khớp đúng
+        // từng bit, guess mặc định lệch 2 ULP (4,4e-16) — vẫn trong 1e-12.
+        numNear("XIRR(A1:A5,B1:B5)", 1.4315411210060125, accuracy: 1e-12, cells: fin)
+        numNear("XIRR(A1:A5,B1:B5,0.5)", 1.4315411299467087, accuracy: 1e-12, cells: fin)
+        // Guess khác vẫn về gần nghiệm đúng (mở rộng khoảng xuống dưới khi
+        // f(guess) < 0): sai số cho phép 1e-7, gấp 10 lần ngưỡng dừng 1e-8.
+        numNear("XIRR(A1:A5,B1:B5,2)", 1.4315411281303407, accuracy: 1e-7, cells: fin)
+        numNear("XIRR(A1:A5,B1:B5,-0.5)", 1.4315411281303407, accuracy: 1e-7, cells: fin)
+        numNear("XIRR(A1:A5,B1:B5,0)", 1.4315411281303407, accuracy: 1e-7, cells: fin)
+        // Hồi quy: toàn dương → #NUM!; ngày trước ngày đầu → #NUM!.
+        XCTAssertEqual(calc("XIRR(A2:A5,B2:B5)", fin), err("#NUM!"), "toàn dương")
+        XCTAssertEqual(calc("XIRR(A1:A5,B1:B5)", finBadDate), err("#NUM!"), "ngày trước ngày đầu")
+    }
+
+    func testEuroConvertLat100() {
+        // M7 lát 100 — EUROCONVERT, hàm còn thiếu cuối cùng có thể cài ngoại
+        // tuyến (tỉ giá cố định Quy định (EC) 1103/97). Giá trị kỳ vọng lấy từ
+        // probe LibreOffice 24.2.7.2 (lat100-probe.log, lat100b-probe.log) và
+        // kiểm độc lập bằng Python (phép đổi + làm tròn); hai nguồn khớp nhau
+        // trên mọi ca số (kể cả triangulation tri=3: trung gian 51.129).
+        // Chuyển đổi cơ bản + làm tròn theo tiền đích (ESP/ITL 0 chữ số, còn lại 2).
+        numNear("EUROCONVERT(100,\"EUR\",\"DEM\")", 195.58)
+        numNear("EUROCONVERT(100,\"DEM\",\"EUR\")", 51.13)
+        numNear("EUROCONVERT(100,\"EUR\",\"FRF\")", 655.96)
+        numNear("EUROCONVERT(100,\"FRF\",\"EUR\")", 15.24)
+        numNear("EUROCONVERT(100,\"DEM\",\"FRF\")", 335.39)
+        numNear("EUROCONVERT(100,\"FRF\",\"DEM\")", 29.82)
+        numNear("EUROCONVERT(1000,\"ITL\",\"ESP\")", 86)
+        numNear("EUROCONVERT(100,\"ESP\",\"ITL\")", 1164)
+        numNear("EUROCONVERT(100,\"EUR\",\"ESP\")", 16639)
+        numNear("EUROCONVERT(100,\"EUR\",\"ITL\")", 193627)
+        numNear("EUROCONVERT(100,\"EUR\",\"GRD\")", 34075)
+        numNear("EUROCONVERT(1,\"EUR\",\"ESP\")", 166)
+        numNear("EUROCONVERT(1,\"EUR\",\"ITL\")", 1936)
+        numNear("EUROCONVERT(1,\"EUR\",\"GRD\")", 340.75)
+        numNear("EUROCONVERT(3.7,\"EUR\",\"GRD\")", 1260.78)
+        numNear("EUROCONVERT(3.7,\"EUR\",\"ITL\")", 7164)
+        numNear("EUROCONVERT(123.456,\"EUR\",\"DEM\")", 241.46)
+        // Bảng tỉ giá đầy đủ (1.000.000 EUR, full precision).
+        numNear("EUROCONVERT(1000000,\"EUR\",\"ATS\",TRUE)", 13760300)
+        numNear("EUROCONVERT(1000000,\"EUR\",\"BEF\",TRUE)", 40339900)
+        numNear("EUROCONVERT(1000000,\"EUR\",\"ESP\",TRUE)", 166386000)
+        numNear("EUROCONVERT(1000000,\"EUR\",\"FIM\",TRUE)", 5945730)
+        numNear("EUROCONVERT(1000000,\"EUR\",\"GRD\",TRUE)", 340750000)
+        numNear("EUROCONVERT(1000000,\"EUR\",\"IEP\",TRUE)", 787564)
+        numNear("EUROCONVERT(1000000,\"EUR\",\"LUF\",TRUE)", 40339900)
+        numNear("EUROCONVERT(1000000,\"EUR\",\"NLG\",TRUE)", 2203710)
+        numNear("EUROCONVERT(1000000,\"EUR\",\"PTE\",TRUE)", 200482000)
+        // full_precision: TRUE → không làm tròn; 1/0 ép như TRUE/FALSE.
+        numNear("EUROCONVERT(100,\"EUR\",\"DEM\",TRUE)", 195.583)
+        numNear("EUROCONVERT(100,\"EUR\",\"DEM\",FALSE)", 195.58)
+        numNear("EUROCONVERT(123.456,\"EUR\",\"FRF\",TRUE)", 809.81827392, accuracy: 1e-7)
+        numNear("EUROCONVERT(123.456,\"EUR\",\"FRF\",FALSE)", 809.82)
+        numNear("EUROCONVERT(100,\"EUR\",\"DEM\",1)", 195.583)
+        numNear("EUROCONVERT(100,\"EUR\",\"DEM\",0)", 195.58)
+        // Triangulation: làm tròn EUR trung gian tới tri chữ số thập phân.
+        numNear("EUROCONVERT(100,\"DEM\",\"FRF\",FALSE,3)", 335.38)
+        numNear("EUROCONVERT(100,\"DEM\",\"FRF\",FALSE,5)", 335.39)
+        numNear("EUROCONVERT(100,\"DEM\",\"FRF\",TRUE,3)", 335.38425453, accuracy: 1e-7)
+        numNear("EUROCONVERT(1000,\"DEM\",\"FRF\",FALSE,3)", 3353.86)
+        numNear("EUROCONVERT(1000,\"DEM\",\"FRF\",TRUE,3)", 3353.85566444, accuracy: 1e-7)
+        numNear("EUROCONVERT(10,\"DEM\",\"FRF\",TRUE,3)", 33.53908141, accuracy: 1e-7)
+        // Cùng tiền tệ → trả nguyên số, không làm tròn; mã không phân biệt hoa/thường.
+        numNear("EUROCONVERT(123.456,\"EUR\",\"EUR\")", 123.456)
+        numNear("EUROCONVERT(123.456,\"DEM\",\"DEM\")", 123.456)
+        numNear("EUROCONVERT(100,\"eur\",\"dem\")", 195.58)
+        numNear("EUROCONVERT(\"100\",\"EUR\",\"DEM\")", 195.58)
+        numNear("EUROCONVERT(-50,\"EUR\",\"DEM\")", -97.79)
+        numNear("EUROCONVERT(0,\"EUR\",\"DEM\")", 0)
+        // Lỗi: mã lạ / khoảng trắng trong mã / thiếu-thừa đối số → #VALUE!;
+        // triangulation < 3 → #NUM! theo tài liệu Microsoft (LO trả #VALUE!
+        // — khác biệt đã biết, xem KNOWN_ORACLE_DIFFERENCES).
+        XCTAssertEqual(calc("EUROCONVERT(100,\"XXX\",\"EUR\")"), err("#VALUE!"), "mã nguồn lạ")
+        XCTAssertEqual(calc("EUROCONVERT(100,\"EUR\",\"XXX\")"), err("#VALUE!"), "mã đích lạ")
+        XCTAssertEqual(calc("EUROCONVERT(100,\" EUR \",\"DEM\")"), err("#VALUE!"), "khoảng trắng trong mã")
+        XCTAssertEqual(calc("EUROCONVERT(100,\"EUR\")"), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("EUROCONVERT(100,\"EUR\",\"DEM\",FALSE,3,1)"), err("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc("EUROCONVERT(\"abc\",\"EUR\",\"DEM\")"), err("#VALUE!"), "số không phải số")
+        XCTAssertEqual(calc("EUROCONVERT(100,\"DEM\",\"FRF\",FALSE,2)"), err("#NUM!"), "triangulation < 3")
+        XCTAssertEqual(calc("EUROCONVERT(100,\"DEM\",\"FRF\",FALSE,0)"), err("#NUM!"), "triangulation 0")
+        XCTAssertEqual(calc("EUROCONVERT(100,\"DEM\",\"FRF\",FALSE,-1)"), err("#NUM!"), "triangulation âm")
+        // Hàm còn lại ngoài phạm vi engine ngoại tuyến (cần dữ liệu trực
+        // tuyến / pivot cache / macro XLM) → #NAME? như tên hàm chưa biết.
+        // M7 lát 101: thêm TRANSLATE/DETECTLANGUAGE (dịch vụ Microsoft
+        // Translator trực tuyến, Excel 365).
+        XCTAssertEqual(calc("STOCKHISTORY(1)"), err("#NAME?"), "dữ liệu chứng khoán trực tuyến")
+        XCTAssertEqual(calc("IMAGE(\"https://example.com/a.png\")"), err("#NAME?"), "ảnh từ URL")
+        XCTAssertEqual(calc("WEBSERVICE(\"https://example.com\")"), err("#NAME?"), "dữ liệu web trực tuyến")
+        XCTAssertEqual(calc("RTD(\"prog\",\"topic\")"), err("#NAME?"), "dữ liệu thời gian thực")
+        XCTAssertEqual(calc("CUBEVALUE(\"conn\",\"member\")"), err("#NAME?"), "OLAP ngoài")
+        XCTAssertEqual(calc("GETPIVOTDATA(\"x\",A1)"), err("#NAME?"), "cần pivot cache")
+        XCTAssertEqual(calc("CALL(\"x\")"), err("#NAME?"), "macro XLM")
+        XCTAssertEqual(calc("TRANSLATE(\"hello\",\"en\",\"vi\")"), err("#NAME?"), "dịch trực tuyến")
+        XCTAssertEqual(calc("DETECTLANGUAGE(\"bonjour\")"), err("#NAME?"), "nhận diện ngôn ngữ trực tuyến")
+    }
+
     func testDepreciationSecuritiesLat58() {
         // DDB / SYD / VDB — 23 ca golden batch 5
         numNear("DDB(2400,300,10,1)", 480)

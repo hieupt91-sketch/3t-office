@@ -21,6 +21,9 @@ public enum FormulaToken: Equatable {
     case at // toán tử giao ngầm "@" (M7 lát 36)
     case spill // toán tử tràn "#" (M7 lát 37): A1# = toàn bộ vùng tràn neo tại A1
     case lparen, rparen, comma, colon, lbrace, rbrace, semicolon
+    /// Ngoặc vuông của tham chiếu có cấu trúc (M7 lát 103): `Bang1[Gia]`,
+    /// `Bang1[[#Data],[Gia]]`, `Bang1[@Gia]`.
+    case lbracket, rbracket
 }
 
 /// Cắt chuỗi công thức (không gồm "=" đầu) thành token.
@@ -39,33 +42,51 @@ public enum FormulaTokenizer {
     }
 
     public static func tokenize(_ text: String) throws -> [FormulaToken] {
-        let s = Array(text)
+        // M7 lát 82: quét theo unicodeScalars thay vì grapheme cluster
+        // (Character). Trước đây '"' + dấu kết hợp (vd. U+FF9E) gộp thành một
+        // Character nên LEN("ﾞ") không thấy dấu '"' mở chuỗi → #NAME?.
+        // isIdentPart vẫn nhận dấu kết hợp (Mn/Mc/Me) để tên có dấu tách
+        // (vd. sheet "Dữ" dạng decomposed) quét như một từ như trước.
+        let s = Array(text.unicodeScalars)
         var i = 0
         var out: [FormulaToken] = []
+        /// Độ sâu ngoặc vuông (M7 lát 103): trong `[...]` thì `#Data`,
+        /// `#This Row` là mục đặc tả của tham chiếu có cấu trúc, không phải
+        /// hằng lỗi hay toán tử tràn.
+        var bracketDepth = 0
 
-        func isIdentStart(_ c: Character) -> Bool { c == "$" || c == "_" || c.isLetter }
-        func isIdentPart(_ c: Character) -> Bool { c == "$" || c == "_" || c == "." || c.isLetter || c.isNumber }
+        func textOf(_ scalars: ArraySlice<Unicode.Scalar>) -> String {
+            String(scalars.map { Character($0) })
+        }
+        func isDigit(_ c: Unicode.Scalar) -> Bool { c.isASCII && c.value >= 48 && c.value <= 57 }
+        func isIdentStart(_ c: Unicode.Scalar) -> Bool { c == "$" || c == "_" || c.properties.isAlphabetic }
+        func isIdentPart(_ c: Unicode.Scalar) -> Bool {
+            c == "$" || c == "_" || c == "." || c.properties.isAlphabetic || isDigit(c)
+                || c.properties.generalCategory == .nonspacingMark
+                || c.properties.generalCategory == .spacingMark
+                || c.properties.generalCategory == .enclosingMark
+        }
 
         while i < s.count {
             let c = s[i]
             if c == " " || c == "\t" || c == "\n" || c == "\r" { i += 1; continue }
 
-            if c.isASCII && c.isNumber || (c == "." && i + 1 < s.count && s[i + 1].isASCII && s[i + 1].isNumber) {
+            if isDigit(c) || (c == "." && i + 1 < s.count && isDigit(s[i + 1])) {
                 let start = i
-                while i < s.count, s[i].isASCII, s[i].isNumber { i += 1 }
+                while i < s.count, isDigit(s[i]) { i += 1 }
                 if i < s.count, s[i] == "." {
                     i += 1
-                    while i < s.count, s[i].isASCII, s[i].isNumber { i += 1 }
+                    while i < s.count, isDigit(s[i]) { i += 1 }
                 }
                 if i < s.count, s[i] == "E" || s[i] == "e" {
                     var j = i + 1
                     if j < s.count, s[j] == "+" || s[j] == "-" { j += 1 }
-                    if j < s.count, s[j].isASCII, s[j].isNumber {
-                        while j < s.count, s[j].isASCII, s[j].isNumber { j += 1 }
+                    if j < s.count, isDigit(s[j]) {
+                        while j < s.count, isDigit(s[j]) { j += 1 }
                         i = j
                     }
                 }
-                guard let d = Double(truncateLiteralTo15SignificantDigits(String(s[start..<i]))) else {
+                guard let d = Double(truncateLiteralTo15SignificantDigits(textOf(s[start..<i]))) else {
                     throw FormulaSyntaxError(message: "số không hợp lệ", position: start)
                 }
                 out.append(.number(d))
@@ -82,7 +103,7 @@ public enum FormulaTokenizer {
                         if i + 1 < s.count, s[i + 1] == "\"" { str.append("\""); i += 2; continue }
                         closed = true; i += 1; break
                     }
-                    str.append(s[i]); i += 1
+                    str.append(Character(s[i])); i += 1
                 }
                 guard closed else { throw FormulaSyntaxError(message: "chuỗi chưa đóng", position: start) }
                 out.append(.string(str))
@@ -99,7 +120,7 @@ public enum FormulaTokenizer {
                         if i + 1 < s.count, s[i + 1] == "'" { name.append("'"); i += 2; continue }
                         closed = true; i += 1; break
                     }
-                    name.append(s[i]); i += 1
+                    name.append(Character(s[i])); i += 1
                 }
                 guard closed else { throw FormulaSyntaxError(message: "tên sheet chưa đóng nháy", position: start) }
                 guard i < s.count, s[i] == "!" else { throw FormulaSyntaxError(message: "thiếu '!' sau tên sheet", position: i) }
@@ -109,9 +130,18 @@ public enum FormulaTokenizer {
             }
 
             if c == "#" {
-                let rest = String(s[i...]).uppercased()
+                let rest = textOf(s[i...]).uppercased()
                 if let e = errorLiterals.first(where: { rest.hasPrefix($0) }) {
                     out.append(.error(e)); i += e.count; continue
+                }
+                // M7 lát 103: trong ngoặc vuông, `#` + tên là mục đặc tả
+                // (`#Data`, `#Headers`, `#Totals`, `#All`, `#This Row`) —
+                // gộp thành một tên để parser nhận dạng, kể cả `#This`
+                // (phần `Row` đến sau như một tên riêng, parser nối lại).
+                if bracketDepth > 0, i + 1 < s.count, isIdentStart(s[i + 1]) {
+                    var j = i + 1
+                    while j < s.count, isIdentPart(s[j]) { j += 1 }
+                    out.append(.name(textOf(s[i..<j]))); i = j; continue
                 }
                 // Toán tử tràn "#" (M7 lát 37): hậu tố sau một tham chiếu hoặc
                 // biểu thức trả tham chiếu/mảng (A1#, $A$1#, Data!A1#, Tên#, (A1)#,
@@ -131,7 +161,7 @@ public enum FormulaTokenizer {
             if isIdentStart(c) {
                 let start = i
                 while i < s.count, isIdentPart(s[i]) { i += 1 }
-                var word = String(s[start..<i])
+                var word = textOf(s[start..<i])
                 if i < s.count, s[i] == "!" { i += 1; out.append(.sheet(word)); continue }
                 if i < s.count, s[i] == "(" { out.append(.function(FormulaTokenizer.canonicalFunctionName(word))); continue }
                 // Tham số LAMBDA/LET trong tệp mang tiền tố _xlpm. (vd. _xlpm.x): bỏ tiền tố để khớp tên khai báo.
@@ -145,6 +175,8 @@ public enum FormulaTokenizer {
             }
 
             switch c {
+            case "[": bracketDepth += 1; out.append(.lbracket)
+            case "]": bracketDepth = max(0, bracketDepth - 1); out.append(.rbracket)
             case "(": out.append(.lparen)
             case ")": out.append(.rparen)
             case ",": out.append(.comma)

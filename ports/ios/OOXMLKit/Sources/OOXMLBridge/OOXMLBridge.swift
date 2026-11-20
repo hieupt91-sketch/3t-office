@@ -27,6 +27,10 @@ public final class OOXMLBridge {
     private var counter = 0
     /// Bộ đọc theo cửa sổ hàng đã lập chỉ mục, theo "handle\u{0}part" (chỉ dùng lại khi sheet chưa bị sửa).
     private var rowReaders: [String: SheetRowReader] = [:]
+    /// Engine công thức đã tính cho từng tài liệu mở, theo handle (M7 lát 128): chỉ dựng khi
+    /// `sheet.readRows` được gọi với `spill: true`; bỏ khi sheet bị sửa (cùng tín hiệu
+    /// `package.isModified` như `rowReaders`) hoặc khi đóng tài liệu.
+    private var spillEngines: [String: FormulaEngine] = [:]
 
     public init() {}
 
@@ -85,6 +89,7 @@ public final class OOXMLBridge {
             let handle = try args.string("handle")
             docs[handle] = nil
             rowReaders = rowReaders.filter { !$0.key.hasPrefix(handle + "\u{0}") }
+            spillEngines[handle] = nil
             return [:]
         case "exportBytes": return ["base64": try exportBytes(args).base64EncodedString()]
         case "save": return try save(args)
@@ -864,28 +869,162 @@ public final class OOXMLBridge {
             rowReaders[key] = reader
         }
         let cells: [Cell]
+        let windowRange: CellRange?
+        let windowRows: ClosedRange<Int>?
         if let r = args.optString("range") {
             guard let range = CellRange(r) else { throw SpreadsheetError.invalidReference(r) }
             cells = try reader.cells(in: range)
+            windowRange = range
+            windowRows = nil
         } else {
             let from = max(1, args.optInt("from") ?? 1)
             let count = max(1, args.optInt("count") ?? 200)
             cells = try reader.cells(inRows: from...(from + count - 1))
+            windowRange = nil
+            windowRows = from...(from + count - 1)
         }
         let styles = wb.styles
-        return ["cells": cells.map { cellJSON($0, styles: styles) }, "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
+        var cellDicts = cells.map { cellJSON($0, styles: styles) }
+        // M7 lát 128: phủ giá trị tràn khi gọi với `spill: true` (mặc định tắt — xem
+        // `overlaySpillCells`: dựng engine phải nạp DOM mọi sheet + tính lại toàn bộ).
+        if args.optBool("spill") ?? false {
+            cellDicts = try overlaySpillCells(cellDicts, handle: handle, workbook: wb,
+                                               sheetName: info.name, part: part,
+                                               range: windowRange, rows: windowRows)
+        }
+        return ["cells": cellDicts, "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
+    }
+
+    /// Engine công thức dùng chung cho lớp phủ tràn (M7 lát 128/131/132): dựng từ
+    /// workbook rồi tính lại toàn bộ, giữ theo handle và tính lại khi sheet bị sửa
+    /// (cùng tín hiệu `package.isModified` như `rowReaders`).
+    private func spillEngine(handle: String, workbook: Workbook, part: PartName) throws -> FormulaEngine {
+        let engine: FormulaEngine
+        if workbook.package.isModified(part) {
+            spillEngines[handle] = nil
+            engine = try FormulaEngine(workbook: workbook)
+            engine.recalculate()
+            spillEngines[handle] = engine
+        } else if let cached = spillEngines[handle] {
+            engine = cached
+        } else {
+            engine = try FormulaEngine(workbook: workbook)
+            engine.recalculate()
+            spillEngines[handle] = engine
+        }
+        return engine
+    }
+
+    /// Phủ giá trị tràn lên kết quả `sheet.readRows` (M7 lát 128) và `sheet.read`
+    /// (M7 lát 131): ô tràn không lưu giá trị trong tệp nên bộ đọc trả rỗng (hoặc không có
+    /// ô); khi gọi với `spill: true`, dựng `FormulaEngine` từ workbook, tính lại rồi thêm
+    /// các ô tràn nằm trong cửa sổ (ô đã có trong kết quả mà giá trị lưu rỗng thì thay bằng
+    /// giá trị tràn; ô có giá trị lưu khác rỗng không đụng tới — tràn vào ô đó đã bị chặn
+    /// nên engine không ghi chỉ mục). Neo bị chặn cũng được phủ `#SPILL!` lên chính neo
+    /// (M7 lát 132; neo không bị chặn giữ nguyên giá trị lưu, không tính lại neo).
+    /// `sheet.read` không `range` thì phủ toàn sheet
+    /// (cả `range` và `rows` đều nil → mọi ô tràn đều trong cửa sổ).
+    /// Mặc định TẮT: dựng engine phải nạp DOM mọi sheet + tính lại toàn bộ, ngược với mục
+    /// tiêu màn hình đầu nhanh của đường lười (M-2: tệp 10 MB hiện màn hình đầu ~535 ms) —
+    /// giao diện chỉ bật khi cần hiện giá trị tràn và chấp nhận chi phí đó; phần nối vào UI
+    /// thuộc P1/P3 của #18. Engine được giữ theo handle và tính lại khi sheet bị sửa.
+    private func overlaySpillCells(_ dicts: [[String: Any]], handle: String, workbook: Workbook,
+                                   sheetName: String, part: PartName,
+                                   range: CellRange?, rows: ClosedRange<Int>?) throws -> [[String: Any]] {
+        let engine = try spillEngine(handle: handle, workbook: workbook, part: part)
+        let spill = engine.spillCells(sheet: sheetName)
+        // M7 lát 173: neo của từng ô tràn, để ô tổng hợp kế thừa định dạng số của neo.
+        let anchors = engine.spillAnchors(sheet: sheetName)
+        // M7 lát 132: tràn bị chặn thì `spill` rỗng nhưng vẫn phải phủ #SPILL!
+        // lên neo — chỉ về sớm khi cả hai đều rỗng.
+        let blocked = engine.spillBlockedAnchors(sheet: sheetName)
+        guard !spill.isEmpty || !blocked.isEmpty else { return dicts }
+        let inWindow: (CellReference) -> Bool = { ref in
+            if let range { return range.contains(ref) }
+            if let rows { return rows.contains(ref.row) }
+            return true // M7 lát 131: sheet.read không range → phủ toàn sheet.
+        }
+        var byRef: [String: [String: Any]] = [:]
+        for d in dicts { if let r = d["ref"] as? String { byRef[r] = d } }
+        for (ref, val) in spill where inWindow(ref) {
+            if var existing = byRef[ref.a1] {
+                let stored = existing["value"] as? [String: Any]
+                guard stored?["t"] as? String == "empty" else { continue }
+                existing["value"] = BridgeValue.json(val)
+                byRef[ref.a1] = existing
+            } else {
+                // M7 lát 173: ô tràn tổng hợp kế thừa định dạng số của neo
+                // (Excel áp định dạng của neo cho cả vùng tràn); neo ngoài
+                // cửa sổ đọc thì không có định dạng để chép → giữ style 0.
+                var d: [String: Any] = ["ref": ref.a1, "value": BridgeValue.json(val), "style": 0]
+                if let anchor = anchors[ref], let ad = byRef[anchor.a1] {
+                    if let s = ad["style"] { d["style"] = s }
+                    if let nf = ad["numberFormat"] { d["numberFormat"] = nf }
+                    if let dt = ad["isDate"] { d["isDate"] = dt }
+                }
+                byRef[ref.a1] = d
+            }
+        }
+        // M7 lát 132: neo bị chặn → phủ #SPILL! lên chính neo. Ô neo lưu giá trị
+        // rỗng trong tệp nên mặc định không thấy lỗi; Excel hiển thị #SPILL! tại
+        // neo. Ghi đè bất kể giá trị lưu (kể cả số đã lưu cũ — engine đã tính
+        // lại và khẳng định tràn bị chặn); neo không bị chặn giữ nguyên giá trị
+        // lưu (lát 131: không tính lại neo).
+        for (ref, val) in blocked where inWindow(ref) {
+            if var existing = byRef[ref.a1] {
+                existing["value"] = BridgeValue.json(val)
+                byRef[ref.a1] = existing
+            } else {
+                byRef[ref.a1] = ["ref": ref.a1, "value": BridgeValue.json(val), "style": 0]
+            }
+        }
+        // Giữ thứ tự hàng-cột như bộ đọc hàng trả (ô tràn tổng hợp chèn đúng vị trí).
+        return byRef.values.sorted {
+            let a = CellReference($0["ref"] as? String ?? "") ?? CellReference(column: 1, row: 1)
+            let b = CellReference($1["ref"] as? String ?? "") ?? CellReference(column: 1, row: 1)
+            return (a.row, a.column) < (b.row, b.column)
+        }
     }
 
     private func sheetRead(_ args: Args) throws -> [String: Any] {
+        let handle = try args.string("handle")
+        let wb = try workbook(args)
         let ws = try worksheet(args)
         let styles = ws.workbook.styles
         let cells: [Cell]
-        if let r = args.optString("range"), let range = CellRange(r) {
-            cells = ws.cells.filter { range.contains($0.reference) }
+        let range: CellRange?
+        if let r = args.optString("range"), let parsed = CellRange(r) {
+            cells = ws.cells.filter { parsed.contains($0.reference) }
+            range = parsed
         } else {
             cells = ws.cells
+            range = nil
         }
-        return ["cells": cells.map { cellJSON($0, styles: styles) }, "used": ws.usedRange?.description ?? ""]
+        var cellDicts = cells.map { cellJSON($0, styles: styles) }
+        var used = ws.usedRange
+        // M7 lát 131: phủ giá trị tràn khi gọi với `spill: true` (mặc định tắt — xem
+        // `overlaySpillCells`); không `range` thì phủ toàn sheet.
+        if args.optBool("spill") ?? false,
+           let info = wb.sheets.first(where: { $0.name == ws.name }),
+           info.kind == .worksheet, let part = info.part {
+            cellDicts = try overlaySpillCells(cellDicts, handle: handle, workbook: wb,
+                                               sheetName: info.name, part: part,
+                                               range: range, rows: nil)
+            // M7 lát 133: `used` gồm cả ô tràn. Ô tràn không lưu giá trị trong tệp
+            // nên `usedRange` theo ô đã lưu không thấy chúng; hợp nhất toàn bộ ô
+            // tràn của sheet (mức sheet — không giới hạn theo `range` yêu cầu, vì
+            // `used` vốn là trường mức sheet). Tràn bị chặn không có ô tràn nào
+            // nên không mở rộng `used` (neo đã nằm trong vùng đã lưu); neo bị chặn
+            // hợp nhất cùng cho đủ (đã có trong vùng đã lưu).
+            let engine = try spillEngine(handle: handle, workbook: wb, part: part)
+            for ref in engine.spillCells(sheet: info.name).keys {
+                used = (used ?? CellRange(ref, ref)).union(CellRange(ref, ref))
+            }
+            for ref in engine.spillBlockedAnchors(sheet: info.name).keys {
+                used = (used ?? CellRange(ref, ref)).union(CellRange(ref, ref))
+            }
+        }
+        return ["cells": cellDicts, "used": used?.description ?? ""]
     }
 
     /// Ghi nhiều giá trị một lượt. Thử đường vá (`SheetPatcher`, không dựng DOM cả sheet) trước; nếu sheet

@@ -922,6 +922,12 @@ public final class Worksheet {
         workbook.package.markModified(part)
     }
 
+    /// Các hàng đang ẩn tay (thuộc tính `hidden="1"`) — M7 lát 72
+    /// (SUBTOTAL 101–111 / AGGREGATE bỏ hàng ẩn, qua `FormulaEngine(workbook:)`).
+    public var hiddenRows: [Int] {
+        rows.filter { $0.value.attribute("hidden") == "1" }.map { $0.key }.sorted()
+    }
+
     /// Thiết lập sáu lề, hướng giấy và mã khổ giấy cho trang in.
     /// Lề tính bằng inch; chiều cao hàng in không bị thay đổi.
     /// Lưu workbook để ghi cấu hình trang vào tệp XLSX.

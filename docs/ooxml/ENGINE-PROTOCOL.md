@@ -215,6 +215,15 @@ sequenceDiagram
   - `handle` (bắt buộc).
   - `sheet` hoặc `sheetIndex` (tùy chọn).
   - `range` (chuỗi, tùy chọn, ví dụ `"A1:E2"`): Nếu có, chỉ trả về các ô nằm trong phạm vi ô này; nếu không, trả về toàn bộ các ô đã có dữ liệu trong worksheet ([OOXMLBridge.swift:719-724](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift#L719-L724)).
+  - `spill` (mặc định `false`, M7 lát 131): `true` thì phủ thêm giá trị tràn của các công thức
+    mảng động (cùng lớp phủ như `sheet.readRows` ở §4.1b; không `range` thì phủ toàn sheet).
+    Khi bật, bridge dựng `FormulaEngine` từ workbook và tính lại toàn bộ; engine được giữ
+    theo handle và tính lại khi sheet bị sửa. Neo bị chặn hiển thị `#SPILL!` (M7 lát 132);
+    neo không bị chặn vẫn giữ giá trị lưu (không tính lại neo). `used` gồm cả ô tràn khi
+    bật (M7 lát 133, mức sheet — không giới hạn theo `range` yêu cầu, vì ô tràn không lưu
+    giá trị trong tệp nên `usedRange` theo ô đã lưu không thấy chúng); tràn bị chặn không
+    mở rộng `used` (không có ô tràn nào). Mặc định tắt để giữ mục tiêu màn hình đầu
+    nhanh của đường lười (M-2); phần nối vào UI thuộc P1/P3 của #18.
 - **Định dạng ô trả về:**
   - `ref`: Chuỗi tham chiếu A1 (ví dụ `"A1"`).
   - `value`: Đối tượng JSON `{t: "n"|"s"|"b"|"e"|"empty", v: ...}` biểu diễn giá trị ô ([BridgeJSON.swift:67-75](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/BridgeJSON.swift#L67-L75)).
@@ -242,6 +251,14 @@ sequenceDiagram
   - `handle` (bắt buộc); `sheet` hoặc `sheetIndex` (tùy chọn).
   - `range` (ví dụ `"A1:H50"`): chỉ trả ô trong vùng; hoặc
   - `from` (hàng đầu, mặc định 1) và `count` (số hàng, mặc định 200).
+  - `spill` (mặc định `false`, M7 lát 128): `true` thì phủ thêm giá trị tràn của các công thức
+    mảng động trong cửa sổ (ô tràn không lưu giá trị trong tệp nên mặc định trả rỗng/không có ô).
+    Khi bật, bridge dựng `FormulaEngine` từ workbook và tính lại toàn bộ (nạp DOM mọi sheet),
+    engine được giữ theo handle và tính lại khi sheet bị sửa; chỉ ô tràn nằm trong cửa sổ mới
+    được thêm (ô đã có giá trị lưu khác rỗng không đụng tới; ô tràn tổng hợp có `style: 0`).
+    Neo bị chặn hiển thị `#SPILL!` (M7 lát 132).
+    Mặc định tắt để giữ mục tiêu màn hình đầu nhanh của đường lười (M-2); phần nối vào UI
+    thuộc P1/P3 của #18. `sheet.read` (đường DOM) cũng phủ tràn từ M7 lát 131 (cùng lớp phủ).
 - **Trả về:** `{"cells": [...], "rowCount": <số hàng có trong tệp>, "lastRow": <số hàng lớn nhất>}`. Mỗi ô có cùng định dạng với `sheet.read`.
 - **Ngữ nghĩa:** kết quả giống hệt `sheet.read` cho cùng vùng (có test so khớp trên mọi fixture). Sau khi sheet bị sửa trong phiên, lệnh đọc từ bản đã sửa (lập lại ảnh chụp mỗi lần gọi, chậm hơn); khi chưa sửa, chỉ mục được dùng lại giữa các lần gọi.
 - **Mở nhanh:** kết hợp với `open` có `"lazy": true` (hoãn kiểm tra toàn gói tới lúc lưu, không dựng bảng chuỗi trong RAM). Mặc định của `open` không đổi.
