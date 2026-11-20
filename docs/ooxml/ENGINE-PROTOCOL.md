@@ -305,6 +305,23 @@ sequenceDiagram
 
 ---
 
+### 4.1g. Tính lại công thức: cờ `recalculate` và `workbook.recalculate`
+
+Tệp do phần mềm khác sinh ra thường chỉ có công thức `<f>` mà không có giá trị lưu sẵn `<v>`. Excel tự tính khi mở, còn đọc thẳng thì ô công thức ra rỗng. Có ba cách xin tính lại:
+
+- `open {…, recalculate: true}`: tính ngay khi mở. Kết quả trả thêm `recalc: {formulas, circular, ms}`.
+- `sheet.readRows` / `sheet.read` với `recalculate: true`: ô công thức trả giá trị vừa tính. Nếu handle chưa tính lần nào thì lần đọc này tự tính.
+- `workbook.recalculate {handle}`: tính lại tường minh. Kết quả `{formulas, circular, ms}`.
+
+Quy tắc:
+- **Không có cờ thì hành vi không đổi:** vẫn trả giá trị lưu trong tệp.
+- **Kết quả được giữ theo handle** cho các lần đọc sau. **Mọi lệnh không chỉ đọc** (sửa ô, lưu, đổi cấu trúc…) đều xóa kết quả đó, nên lần đọc kế tiếp có `recalculate: true` sẽ tính lại. Hiện tại là tính lại cả workbook, chưa tính theo đồ thị phụ thuộc.
+- **Hàm chưa hỗ trợ:** nếu engine trả `#NAME?` (hàm chưa hỗ trợ hoặc cú pháp lạ) mà tệp có giá trị lưu sẵn, engine giữ giá trị lưu sẵn và thêm trường `recalcError: "#NAME?"` vào ô. Như vậy một hàm thiếu không làm mất con số Excel đã tính.
+- Ô lỗi trả `{"t":"e","v":"#N/A"}`. `TODAY()`/`NOW()` tính theo đồng hồ và múi giờ của máy chạy engine.
+- Chi phí: dựng mô hình đầy đủ của mọi sheet (không dùng đường lười), nên tốn nhiều hơn `sheet.readRows` thường. Với tệp lớn, chỉ bật khi tệp thật sự thiếu `<v>`.
+
+Nghiệm thu: `tests/fixtures/ooxml/formula-no-cache-9fn/` (12 ô, 0 `<v>`) khớp toàn bộ `.expected.json` ở cả 4 tổ hợp: mở thường hoặc `lazy`, đọc bằng `sheet.readRows` hoặc `sheet.read`.
+
 ### 4.2. `sheet.setValue`
 - **Mã nguồn:** [OOXMLBridge.swift:728-731](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift#L728-L731) và [BridgeJSON.swift:41-64](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/BridgeJSON.swift#L41-L64).
 - **Tham số:** `handle`, `sheet`/`sheetIndex`, `ref` (tọa độ ô, ví dụ `"C2"`), `value` (giá trị).
