@@ -17955,9 +17955,15 @@ def _p1_stamp_cell_metadata(
     original_string: str | None,
     xf_index: int | None,
     native_cell_format: dict | None = None,
+    fast_attributes: bool | None = None,
 ) -> str:
-    """Apply repeat and metadata while scanning the opening tag only once."""
-    fast_attributes = os.environ.get("VNO_XLSX_FAST_METADATA_ATTRIBUTES") != "0"
+    """Apply repeat and metadata while scanning the opening tag only once.
+
+    ``fast_attributes`` lets a caller that stamps many cells read the env switch once (the per-cell
+    os.environ lookup was ~8% of the lan14 metadata overlay); None reads it here as before.
+    """
+    if fast_attributes is None:
+        fast_attributes = os.environ.get("VNO_XLSX_FAST_METADATA_ATTRIBUTES") != "0"
     opening_end = cell_xml.find(">")
     if opening_end < 0:
         return cell_xml
@@ -18029,15 +18035,22 @@ def _p1_apply_metadata_row(
         (native_format_targets or {}, "native_format"),
     )
     columns = {}
+    fast_attributes = os.environ.get("VNO_XLSX_FAST_METADATA_ATTRIBUTES") != "0"
+    # One scan of the row's cells (slice + repeat count), reused for the span and for stamping: the old code walked
+    # the row twice whenever a source map was huge.
+    cells = []
+    for cell_start, cell_end in _sheet_open_xml_blocks(
+        row_xml, ("table:table-cell", "table:covered-table-cell")
+    ):
+        cell = row_xml[cell_start:cell_end]
+        cells.append((cell_start, cell_end, cell, _repeat_count(cell, "table:number-columns-repeated")))
     # xlsx ghi style tới cột 16384 dù FODS đã cắt còn vài chục ô. Gộp cả map đó
     # mỗi hàng là phần lớn của overlay_cell_metadata trên lan06 (~1,4 s).
     huge = any(len(source) > 4096 for source, _kind in sources)
     if huge:
         span = 0
-        for cell_start, cell_end in _sheet_open_xml_blocks(
-            row_xml, ("table:table-cell", "table:covered-table-cell")
-        ):
-            span += _repeat_count(row_xml[cell_start:cell_end], "table:number-columns-repeated")
+        for _cell in cells:
+            span += _cell[3]
         for source, kind in sources:
             if span > 0 and len(source) > span * 4:
                 for col in range(1, span + 1):
@@ -18055,12 +18068,8 @@ def _p1_apply_metadata_row(
     pieces, cursor, column = [], 0, 1
     sorted_columns = sorted(columns)
     target_index = 0
-    for start, end in _sheet_open_xml_blocks(
-        row_xml, ("table:table-cell", "table:covered-table-cell")
-    ):
+    for start, end, cell, repeat in cells:
         pieces.append(row_xml[cursor:start])
-        cell = row_xml[start:end]
-        repeat = _repeat_count(cell, "table:number-columns-repeated")
         while target_index < len(sorted_columns) and sorted_columns[target_index] < column:
             target_index += 1
         hit_end = target_index
@@ -18095,7 +18104,9 @@ def _p1_apply_metadata_row(
                         run_end += 1
                 if col > at:
                     pieces.append(
-                        _p1_stamp_cell_metadata(cell, col - at, None, None, None)
+                        _p1_stamp_cell_metadata(
+                            cell, col - at, None, None, None, fast_attributes=fast_attributes
+                        )
                     )
                 pieces.append(
                     _p1_stamp_cell_metadata(
@@ -18105,6 +18116,7 @@ def _p1_apply_metadata_row(
                         meta.get("string"),
                         meta.get("xf"),
                         meta.get("native_format"),
+                        fast_attributes=fast_attributes,
                     )
                 )
                 at = hits[run_end - 1] + 1
@@ -18112,7 +18124,7 @@ def _p1_apply_metadata_row(
             if at < column + repeat:
                 pieces.append(
                     _p1_stamp_cell_metadata(
-                        cell, column + repeat - at, None, None, None
+                        cell, column + repeat - at, None, None, None, fast_attributes=fast_attributes
                     )
                 )
         cursor, column = end, column + repeat
