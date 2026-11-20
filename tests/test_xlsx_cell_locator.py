@@ -151,18 +151,15 @@ class OutputCellLocatorEquivalenceTests(unittest.TestCase):
                 self.assertRegex(sheet, r'<c r="A5"[^>]* t="s"><v>0</v></c>', "A5 phải thành ô chuỗi rỗng")
                 self.assertIn('<c r="A6" s="1" t="s"><v>1</v></c>', sheet, "A6 đã có giá trị thì phải để yên")
 
-    def test_a_row_missing_from_the_output_is_appended_at_the_end_as_before(self):
-        """Chốt hành vi CÓ SẴN của `_insert_or_replace_cells`, không phải điều nên đúng.
-
-        Hàng 2 không có trong sheet đầu ra, nên ô lỗi A2 được chèn vào một thẻ `<row>`
-        MỚI nối vào CUỐI `sheetData` — tức `sheetData` không còn tăng dần theo số hàng
-        (`for row_num in sorted(pending)` chạy sau `pieces.append(body[cursor:])`). Đây là
-        chuyện của `_insert_or_replace_cells`, nằm ngoài phạm vi vé tối ưu này; bài kiểm
-        chỉ ghim lại để ai sửa nó sau này biết mình đang đổi hành vi."""
+    def test_a_row_missing_from_the_output_is_inserted_in_row_order(self):
+        """Hàng 2 không có trong sheet đầu ra: ô lỗi A2 nằm trong một thẻ `<row>` MỚI, và thẻ
+        đó phải đứng ĐÚNG chỗ (Excel đòi `<row>` tăng dần theo `r`). Trước vé P8 hàng mới bị
+        nối vào cuối (1,3,4,5,6,2) và bài kiểm này ghim hành vi sai đó lại."""
         fast, legacy = _both_paths(self.output, self.source)
         order = re.findall(r'<row r="(\d+)"', fast[SHEET_ENTRY])
         self.assertEqual(order, re.findall(r'<row r="(\d+)"', legacy[SHEET_ENTRY]))
-        self.assertEqual(order, ["1", "3", "4", "5", "6", "2"])
+        self.assertEqual(order, ["1", "2", "3", "4", "5", "6"])
+
 
     def test_uppercase_cell_tags_fall_back_to_the_old_scan(self):
         locator = patcher._OutputCellLocator(OUTPUT_SHEET.replace('<c r="A1"', '<C r="A1"'))
@@ -255,6 +252,46 @@ class StepsDoNotScaleWithCellCountTests(unittest.TestCase):
             f"{self.MAX_RATIO:.0f}) — có bước đang quét lại từng ô của sheet đầu ra thay vì "
             f"chỉ chạm các toạ độ cần sửa; hãy kiểm `_OutputCellLocator`.",
         )
+
+
+
+class InsertOrReplaceRowOrderTests(unittest.TestCase):
+    """Vé P8: `_insert_or_replace_cells` giữ `<row>` tăng dần khi phải tạo hàng mới."""
+
+    @staticmethod
+    def _rows(xml):
+        return [int(n) for n in re.findall(r'<row r="(\d+)"', xml)]
+
+    @staticmethod
+    def _run(sheet_data, coords):
+        xml = f'<worksheet><sheetData>{sheet_data}</sheetData></worksheet>' if sheet_data is not None \
+            else '<worksheet><sheetData/></worksheet>'
+        return patcher._insert_or_replace_cells(xml, {c: f'<c r="{c}"><v>9</v></c>' for c in coords})
+
+    def test_new_row_before_all_existing_rows(self):
+        out = self._run('<row r="3"><c r="A3"><v>1</v></c></row><row r="5"><c r="A5"><v>1</v></c></row>', ["B1"])
+        self.assertEqual(self._rows(out), [1, 3, 5])
+
+    def test_new_rows_in_the_middle_and_at_the_end(self):
+        out = self._run('<row r="1"><c r="A1"><v>1</v></c></row><row r="4"><c r="A4"><v>1</v></c></row>',
+                        ["C3", "A2", "B9", "A7"])
+        self.assertEqual(self._rows(out), [1, 2, 3, 4, 7, 9])
+        self.assertIn('<row r="1"><c r="A1"><v>1</v></c></row>', out, "hàng có sẵn giữ nguyên byte")
+
+    def test_existing_row_gets_cell_and_new_row_is_ordered(self):
+        out = self._run('<row r="2"><c r="B2"><v>1</v></c></row>', ["A2", "A1"])
+        self.assertEqual(self._rows(out), [1, 2])
+        self.assertIn('<row r="2"><c r="A2"><v>9</v></c><c r="B2"><v>1</v></c></row>', out)
+
+    def test_empty_self_closing_sheet_data(self):
+        out = self._run(None, ["B3", "A1"])
+        self.assertEqual(self._rows(out), [1, 3])
+        self.assertIn('<sheetData><row r="1">', out)
+
+    def test_whitespace_between_rows_is_kept(self):
+        out = self._run('\n  <row r="1"><c r="A1"><v>1</v></c></row>\n  <row r="3"><c r="A3"><v>1</v></c></row>\n', ["A2"])
+        self.assertEqual(self._rows(out), [1, 2, 3])
+        self.assertIn('</row>\n  <row r="2">', out)
 
 
 if __name__ == "__main__":

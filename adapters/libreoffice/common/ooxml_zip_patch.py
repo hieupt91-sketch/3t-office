@@ -4291,10 +4291,22 @@ def _insert_or_replace_cells(sheet_xml: str, replacements_by_coord: dict[str, st
             pending.setdefault(int(hit.group(2)), {})[_column_index(hit.group(1))] = (coord.upper(), xml)
     body = sheet_data.group(2) or ""
     pieces: list[str] = []; cursor = 0
+
+    def new_row(num: int) -> str:
+        cells = "".join(xml for _, (_coord, xml) in sorted(pending.pop(num).items()))
+        return f'<row r="{num}">{cells}</row>'
+
+    # Hàng MỚI (chưa có trong sheetData) phải chèn đúng chỗ để <row> tăng dần theo r như Excel
+    # yêu cầu; trước đây chúng bị nối vào cuối (thứ tự 1,3,4,5,6,2).
+    new_nums = sorted(pending); next_new = 0
     for row_match in row_re.finditer(body):
         pieces.append(body[cursor:row_match.start()]); cursor = row_match.end()
         row_attr = re.search(r'\br="(\d+)"', row_match.group(1))
         row_num = int(row_attr.group(1)) if row_attr else -1
+        while row_num > 0 and next_new < len(new_nums) and new_nums[next_new] < row_num:
+            if new_nums[next_new] in pending:
+                pieces.append(new_row(new_nums[next_new]))
+            next_new += 1
         wanted = pending.pop(row_num, {})
         if not wanted:
             pieces.append(row_match.group(0)); continue
@@ -4315,8 +4327,7 @@ def _insert_or_replace_cells(sheet_xml: str, replacements_by_coord: dict[str, st
         pieces.append(f"<row{row_match.group(1)}>" + "".join(xml for _, xml in existing) + "</row>")
     pieces.append(body[cursor:])
     for row_num in sorted(pending):
-        cells = "".join(xml for _, (_coord, xml) in sorted(pending[row_num].items()))
-        pieces.append(f'<row r="{row_num}">{cells}</row>')
+        pieces.append(new_row(row_num))
     rebuilt = "".join(pieces)
     wrapper = (sheet_data.group(1) + rebuilt + sheet_data.group(3)) if sheet_data.group(1) else "<sheetData>" + rebuilt + "</sheetData>"
     return sheet_xml[:sheet_data.start()] + wrapper + sheet_xml[sheet_data.end():]
