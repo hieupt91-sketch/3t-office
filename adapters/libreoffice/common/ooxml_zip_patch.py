@@ -4641,6 +4641,100 @@ def _restore_structured_formula_cells_step(
             replacements[out_path] = next_xml
 
 
+def _parse_cell_rst_full(raw: str) -> tuple[str | None, str, str]:
+    """Quét toàn bộ thuộc tính của thẻ mở ô <c ...> để đọc (r, s, t).
+
+    Dùng làm đường lùi khi thẻ ô không khớp đường nhanh (ví dụ: dùng nháy đơn, có
+    khoảng trắng lạ, thuộc tính khác, trùng tên thuộc tính, hoặc chứa thực thể XML).
+    Giữ đúng 100% ngữ nghĩa của _xml_attrs():
+      - nháy kép (\"...\") và nháy đơn ('...')
+      - trùng tên lấy lần CUỐI (lần quét sau ghi đè lần trước)
+      - giải thực thể khi có '&' (_unescape_xml)
+      - khoảng trắng quanh '=' đúng tập [ \t\r\n]
+    """
+    if not raw:
+        return None, "", ""
+    r = None
+    s = ""
+    t = ""
+    n = len(raw)
+    i = 0
+    while i < n:
+        while i < n and raw[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        start_name = i
+        while i < n and (raw[i].isalnum() or raw[i] in "_:.-"):
+            i += 1
+        if start_name == i:
+            i += 1
+            continue
+        name = raw[start_name:i]
+        while i < n and raw[i] in " \t\r\n":
+            i += 1
+        if i >= n or raw[i] != "=":
+            continue
+        i += 1
+        while i < n and raw[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        q = raw[i]
+        if q != '"' and q != "'":
+            continue
+        i += 1
+        end = raw.find(q, i)
+        if end < 0:
+            break
+        val = raw[i:end]
+        i = end + 1
+        if "&" in val:
+            val = _unescape_xml(val)
+        if name == "r":
+            r = val
+        elif name == "s":
+            s = val
+        elif name == "t":
+            t = val
+    return r, s, t
+
+
+def _cell_attrs_r_s_t(raw: str) -> tuple[str | None, str, str]:
+    """Trích xuất 3 thuộc tính (r, s, t) từ thẻ mở ô <c ...> mà không dựng dict.
+
+    Đường nhanh: 99.99% thẻ ô XLSX chuẩn có dạng ` r=\"...\" s=\"...\" [t=\"...\"]` không
+    chứa thực thể '&'. Dùng str.startswith và str.find (hoàn toàn chạy trong C, không
+    cắt chuỗi trung gian, không phân bổ dict).
+    Đường lùi: _parse_cell_rst_full xử lý mọi biến thể cú pháp XML hợp lệ.
+    """
+    if raw.startswith(' r="'):
+        q1 = raw.find('"', 4)
+        if q1 > 0:
+            n = len(raw)
+            if q1 + 1 == n:
+                r = raw[4:q1]
+                if '&' not in r:
+                    return r, "", ""
+            elif raw.startswith(' s="', q1 + 1):
+                q2 = raw.find('"', q1 + 5)
+                if q2 > 0:
+                    if q2 + 1 == n:
+                        r = raw[4:q1]
+                        s = raw[q1 + 5:q2]
+                        if '&' not in r and '&' not in s:
+                            return r, s, ""
+                    elif raw.startswith(' t="', q2 + 1):
+                        q3 = raw.find('"', q2 + 5)
+                        if q3 + 1 == n:
+                            r = raw[4:q1]
+                            s = raw[q1 + 5:q2]
+                            t = raw[q2 + 5:q3]
+                            if '&' not in r and '&' not in s and '&' not in t:
+                                return r, s, t
+    return _parse_cell_rst_full(raw)
+
+
 def _restore_formula_results_and_missing_errors_step(
     xlsx_bytes: bytes, source_xlsx_bytes: bytes, replacements: dict[str, str], copier: "_SourceXfCopier | None"
 ) -> None:
@@ -4680,22 +4774,32 @@ def _restore_formula_results_and_missing_errors_step(
         # 4–6 regex chưa biên dịch mỗi ô. Dùng mẫu biên dịch sẵn ở mức module; nội dung mẫu
         # không đổi một ký tự.
         for match in cell_re.finditer(src_xml):
-            attrs = _xml_attrs(match.group(1)); coord = (attrs.get("r") or "").upper(); body = match.group(2) or ""
+            r_val, s_val, t_val = _cell_attrs_r_s_t(match.group(1))
+            coord = r_val.upper() if r_val else ""
+            body = match.group(2) or ""
             formula = _CELL_F_BODY_RE.search(body)
             formula_attrs = _CELL_F_ATTRS_RE.search(body)
             value = _CELL_V_ANY_TEXT_RE.search(body)
             if coord and formula and value:
+                attrs: dict[str, str] = {}
+                if r_val is not None:
+                    attrs["r"] = r_val
+                if s_val:
+                    attrs["s"] = s_val
+                if t_val:
+                    attrs["t"] = t_val
                 source[coord] = (attrs, formula.group(1), value.group(1), body)
             if coord and formula and formula_attrs and not _CELL_T_ATTR_OPEN_RE.search(formula_attrs.group(1)):
                 source_formulas[coord] = formula.group(1)
             if coord and formula:
                 source_formula_cells.add(coord)
-            if coord and attrs.get("s", "").isdigit():
-                source_styles[coord] = int(attrs["s"])
-            if coord and not formula and attrs.get("t", "").lower() == "e" and value:
+            s_is_digit = s_val.isdigit()
+            if coord and s_is_digit:
+                source_styles[coord] = int(s_val)
+            kind = t_val.lower()
+            if coord and not formula and kind == "e" and value:
                 literal_errors[coord] = value.group(1).strip()
             if not formula:
-                kind = attrs.get("t", "").lower()
                 is_empty = False
                 string_value = None
                 if kind == "s" and value:
@@ -4720,7 +4824,7 @@ def _restore_formula_results_and_missing_errors_step(
                             column = column * 26 + ord(char) - 64
                         source_strings[(int(coord_match.group(2)), column)] = string_value
                 if is_empty:
-                    empty_cells[coord] = int(attrs["s"]) if attrs.get("s", "").isdigit() else None
+                    empty_cells[coord] = int(s_val) if s_is_digit else None
         source_repairs[sheet_name] = {
             "formulas": source_formulas,
             "literal_errors": literal_errors,
