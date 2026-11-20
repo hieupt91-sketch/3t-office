@@ -31,6 +31,10 @@ public final class OOXMLBridge {
     private var paragraphCache: [String: [Paragraph]] = [:]
     private var tableCache: [String: [Table]] = [:]
     private var slideCache: [String: [Slide]] = [:]
+    /// Kết quả tính lại công thức theo handle → tên sheet (chuẩn) → ô. Lập bởi `workbook.recalculate` hoặc cờ
+    /// `recalculate: true`; mọi lệnh không nằm trong `recalcStableOps` xóa kết quả của handle (bảo thủ: thà tính lại
+    /// còn hơn trả số cũ sau khi đã sửa).
+    private var recalcCache: [String: [String: [CellReference: CellValue]]] = [:]
 
     public init() {}
 
@@ -90,6 +94,12 @@ public final class OOXMLBridge {
 
     /// Các lệnh `slide.*` KHÔNG đổi danh sách slide (sửa nội dung/định dạng trong một slide hoặc chỉ đọc). Lệnh khác
     /// (xóa, nhân đôi, di chuyển, thay thế toàn bản… và mọi lệnh mới) xóa bộ nhớ đệm danh sách slide của handle.
+    /// Các lệnh CHỈ ĐỌC — giữ nguyên kết quả tính lại của handle. Lệnh khác (kể cả lệnh mới) xóa nó.
+    private static let recalcStableOps: Set<String> = [
+        "info", "sheet.read", "sheet.readRows", "sheet.layout", "sheet.drawings", "sheet.drawingImage",
+        "workbook.styles", "workbook.recalculate", "exportBytes", "sheet.hyperlinks", "sheet.autoFilter",
+    ]
+
     private static let slideListStableOps: Set<String> = [
         "slide.read", "slide.setText", "slide.setTitle", "slide.renameShape", "slide.setTableCell", "slide.setNotes",
         "slide.transition", "slide.setTransition", "slide.removeTransition", "slide.animations", "slide.animationSteps",
@@ -109,8 +119,12 @@ public final class OOXMLBridge {
            let handle = args.optString("handle") {
             slideCache[handle] = nil
         }
+        if !Self.recalcStableOps.contains(op), let handle = args.optString("handle") {
+            recalcCache[handle] = nil
+        }
         switch op {
         case "open": return try open(args)
+        case "workbook.recalculate": return try workbookRecalculate(handle: try args.string("handle"), force: true)
         case "info": return try info(args)
         case "close":
             let handle = try args.string("handle")
@@ -300,7 +314,39 @@ public final class OOXMLBridge {
                 }
             }
         }
-        return try info(handle: handle)
+        var out = try info(handle: handle)
+        if args.optBool("recalculate") == true, case .workbook = docs[handle] {
+            out["recalc"] = try workbookRecalculate(handle: handle, force: true)
+        }
+        return out
+    }
+
+    /// Tính lại MỌI công thức của workbook bằng `FormulaEngine` và giữ kết quả cho các lần đọc sau của handle.
+    ///
+    /// Vì sao cần: tệp do phần mềm khác sinh ra thường chỉ có `<f>` mà không có `<v>` (giá trị lưu sẵn) — đọc thẳng thì
+    /// ô công thức rỗng. Excel tự tính khi mở; engine trước đây không có lệnh nào làm việc đó qua giao thức.
+    /// result: {formulas: số ô công thức đã tính, circular: số ô vòng lặp, ms}.
+    @discardableResult
+    private func workbookRecalculate(handle: String, force: Bool) throws -> [String: Any] {
+        guard case .workbook(let wb)? = docs[handle] else { throw BridgeError("handle", "handle không phải bảng tính") }
+        if !force, recalcCache[handle] != nil { return [:] }
+        let start = Date()
+        let engine = try FormulaEngine(workbook: wb)
+        let values = engine.recalculate()
+        var bySheet: [String: [CellReference: CellValue]] = [:]
+        for (addr, v) in values { bySheet[addr.sheet, default: [:]][addr.ref] = v }
+        recalcCache[handle] = bySheet
+        return ["formulas": values.count, "circular": engine.circularCells.count,
+                "ms": Int(Date().timeIntervalSince(start) * 1000)]
+    }
+
+    /// Kết quả tính lại của một sheet khi người gọi xin `recalculate: true` (tính lần đầu nếu handle chưa có); nil nếu
+    /// không xin.
+    private func recalcValues(_ args: Args, sheetName: String) throws -> [CellReference: CellValue]? {
+        guard args.optBool("recalculate") == true else { return nil }
+        let handle = try args.string("handle")
+        try workbookRecalculate(handle: handle, force: false)
+        return recalcCache[handle]?.first(where: { $0.key.caseInsensitiveCompare(sheetName) == .orderedSame })?.value ?? [:]
     }
 
     private func exportBytes(_ args: Args) throws -> Data {
@@ -1143,7 +1189,7 @@ public final class OOXMLBridge {
 
     /// `sheet.layout` — bố cục hiển thị (cột, ô gộp, freeze panes, vùng lọc, hàng trong cửa sổ). Không parse dữ liệu ô.
     private func sheetLayout(_ args: Args) throws -> [String: Any] {
-        let (_, reader) = try rowReader(for: args)
+        let (_, reader, _) = try rowReader(for: args)
         var window: ClosedRange<Int>?
         if args.optInt("from") != nil || args.optInt("count") != nil {
             let from = max(1, args.optInt("from") ?? 1)
@@ -1288,9 +1334,22 @@ public final class OOXMLBridge {
         }
     }
 
-    private func cellJSON(_ c: Cell, styles: StyleInfoCache) -> [String: Any] {
-        var o: [String: Any] = ["ref": c.reference.a1, "value": BridgeValue.json(c.value), "style": c.styleIndex]
+    /// `recalc`: kết quả tính lại của sheet (nil = trả giá trị lưu trong tệp). Ô công thức lấy giá trị tính lại, trừ khi
+    /// engine trả `#NAME?` (hàm chưa hỗ trợ/cú pháp lạ) mà tệp CÓ giá trị lưu sẵn: giữ giá trị lưu sẵn để một hàm thiếu
+    /// không làm mất số đúng Excel đã tính, và báo thêm `recalcError`.
+    private func cellJSON(_ c: Cell, styles: StyleInfoCache, recalc: [CellReference: CellValue]? = nil) -> [String: Any] {
+        var value = c.value
+        var recalcError: String?
+        if c.formula != nil, let recalc, let computed = recalc[c.reference] {
+            if case .error(let e) = computed, e == "#NAME?", c.value != .empty {
+                recalcError = e
+            } else {
+                value = computed
+            }
+        }
+        var o: [String: Any] = ["ref": c.reference.a1, "value": BridgeValue.json(value), "style": c.styleIndex]
         if let f = c.formula { o["formula"] = f }
+        if let recalcError { o["recalcError"] = recalcError }
         if let info = styles.info(c.styleIndex) {
             o["numberFormat"] = info.code
             if info.isDate { o["isDate"] = true }
@@ -1302,7 +1361,7 @@ public final class OOXMLBridge {
     /// args: handle, sheet | sheetIndex, và `range` ("A1:H50") hoặc `from` (hàng đầu, mặc định 1) + `count` (mặc định 200).
     /// result: cells (cùng định dạng với `sheet.read`), rowCount (số hàng có trong tệp), lastRow (số hàng lớn nhất).
     /// Bộ đọc hàng của sheet theo `sheet`/`sheetIndex`; dùng lại chỉ mục khi sheet chưa bị sửa trong phiên.
-    private func rowReader(for args: Args) throws -> (workbook: Workbook, reader: SheetRowReader) {
+    private func rowReader(for args: Args) throws -> (workbook: Workbook, reader: SheetRowReader, sheetName: String) {
         let handle = try args.string("handle")
         let wb = try workbook(args)
         let info: SheetInfo
@@ -1329,7 +1388,7 @@ public final class OOXMLBridge {
             reader = try wb.rowReader(forSheetNamed: info.name)
             rowReaders[key] = reader
         }
-        return (wb, reader)
+        return (wb, reader, info.name)
     }
 
     /// Khi KHÔNG hỏi `range` cụ thể: cắt theo CỘT NỘI DUNG CUỐI và trả định dạng vùng ngoài theo DẢI.
@@ -1344,7 +1403,7 @@ public final class OOXMLBridge {
     /// rộng màn hình; `0` = không cần). Vùng rỗng của `lan06` là khối 10 cột lặp tới XFD nên không gộp được, phải
     /// có biên này; ai cần xa hơn thì hỏi lại với `styleToColumn` lớn hơn và đọc `styleRunsThroughColumn`.
     private func sheetReadRows(_ args: Args) throws -> [String: Any] {
-        let (wb, reader) = try rowReader(for: args)
+        let (wb, reader, sheetName) = try rowReader(for: args)
         let cells: [Cell]
         var clippedAtColumn: Int?
         var styleRuns: [SheetRowReader.StyleRun] = []
@@ -1374,7 +1433,8 @@ public final class OOXMLBridge {
         }
         let styles = wb.styles
         let infoCache = StyleInfoCache(styles)
-        var out: [String: Any] = ["cells": cells.map { cellJSON($0, styles: infoCache) },
+        let recalc = try recalcValues(args, sheetName: sheetName)
+        var out: [String: Any] = ["cells": cells.map { cellJSON($0, styles: infoCache, recalc: recalc) },
                                   "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
         // Tới `clippedAtColumn` thì trả theo từng ô; từ đó tới `styleRunsThroughColumn` trả theo dải định dạng;
         // xa hơn nữa KHÔNG có thông tin trong lần gọi này — hỏi lại với `styleToColumn` lớn hơn.
@@ -1405,7 +1465,8 @@ public final class OOXMLBridge {
             cells = ws.cells
         }
         let infoCache = StyleInfoCache(styles)
-        return ["cells": cells.map { cellJSON($0, styles: infoCache) }, "used": ws.usedRange?.description ?? ""]
+        let recalc = try recalcValues(args, sheetName: ws.name)
+        return ["cells": cells.map { cellJSON($0, styles: infoCache, recalc: recalc) }, "used": ws.usedRange?.description ?? ""]
     }
 
     /// Ghi nhiều giá trị một lượt. Thử đường vá (`SheetPatcher`, không dựng DOM cả sheet) trước; nếu sheet
