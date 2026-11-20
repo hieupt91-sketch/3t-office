@@ -98,6 +98,40 @@ final class FormulaRecalcIssue11Tests: XCTestCase {
         XCTAssertEqual(calc("SUMIFS(T!B:B,T!A1:A5,\"x\")", other: t), .error("#VALUE!"))
     }
 
+    /// Chỉ mục SUMIF dùng chung (nhiều SUMIF cùng cặp vùng) phải cho đúng kết quả từng công thức.
+    func testSharedSumifIndexMatchesPlainEvaluation() {
+        let e = FormulaEngine()
+        e.addSheet("S"); e.addSheet("D")
+        let keys = ["An", "bình", "AN", "Bình", "chi", "an", "x*"]
+        for (i, k) in keys.enumerated() {
+            e.setValue(.string(k), sheet: "D", at: "A\(i + 1)")
+            e.setValue(.number(Double(i + 1)), sheet: "D", at: "B\(i + 1)")
+        }
+        e.setValue(.number(5), sheet: "D", at: "A8"); e.setValue(.number(100), sheet: "D", at: "B8")   // số, không khớp chữ
+        e.setFormula("1+1", sheet: "D", at: "B5")                     // ô công thức trong vùng cộng: chi -> 2
+        e.setValue(.string("lỗi"), sheet: "D", at: "A9"); e.setFormula("NA()", sheet: "D", at: "B9")
+        e.setValue(.string("5"), sheet: "D", at: "A10"); e.setValue(.number(1000), sheet: "D", at: "B10")  // chuỗi số khớp tiêu chí số
+        let cases: [(String, CellValue)] = [
+            ("SUMIF(D!A1:A10,\"an\",D!B1:B10)", .number(1 + 3 + 6)),
+            ("SUMIF(D!A1:A10,\"BÌNH\",D!B1:B10)", .number(2 + 4)),
+            ("SUMIF(D!A1:A10,\"chi\",D!B1:B10)", .number(2)),
+            ("SUMIF(D!A1:A10,\"không có\",D!B1:B10)", .number(0)),
+            ("SUMIF(D!A1:A10,\"x~*\",D!B1:B10)", .number(7)),              // có ~ → không qua chỉ mục
+            ("SUMIF(D!A1:A10,\"lỗi\",D!B1:B10)", .error("#N/A")),
+            ("AVERAGEIF(D!A1:A10,\"an\",D!B1:B10)", .number(10.0 / 3)),
+            ("AVERAGEIF(D!A1:A10,\"zz\",D!B1:B10)", .error("#DIV/0!")),
+            ("SUMIF(D!A1:A10,5,D!B1:B10)", .number(1100)),
+            ("SUMIF(D!A1:A10,\"5\",D!B1:B10)", .number(1100)),
+            ("SUMIF(D!A1:A10,7,D!B1:B10)", .number(0)),
+            ("AVERAGEIF(D!A1:A10,5,D!B1:B10)", .number(550)),
+        ]
+        for (i, (f, _)) in cases.enumerated() { e.setFormula(f, sheet: "S", at: "A\(i + 1)") }
+        e.recalculate()
+        for (i, (f, want)) in cases.enumerated() {
+            XCTAssertEqual(e.value(sheet: "S", at: "A\(i + 1)"), want, f)
+        }
+    }
+
     /// Ô công thức trỏ ô trống được ô khác thấy là 0 (không phải trống) — như Excel.
     func testDependentSeesZero() {
         let e = FormulaEngine()

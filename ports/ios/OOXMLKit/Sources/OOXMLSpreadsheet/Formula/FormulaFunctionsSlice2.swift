@@ -1667,9 +1667,64 @@ extension FormulaEvaluator {
         try need(a, 2...3)
         // Sau hàng cuối có dữ liệu thì vùng cộng toàn trống: không đóng góp gì → cắt (issue #11, lan06 311 s).
         let rowsCap = rowsNeeded(a.count == 3 ? [a[0], a[2]] : [a[0]])
+        // Chỉ mục dùng chung cho tiêu chí "=văn bản" (xem FormulaAggregateCache).
+        var cacheKey: String?
+        // Chỉ tham chiếu viết thẳng (A1:B5, Sheet!A:A): vùng sinh ra từ OFFSET/INDIRECT không nằm trong
+        // phụ thuộc tĩnh nên ô trong đó chưa chắc đã tính xong khi SUMIF chạy.
+        func literalRef(_ e: FormulaExpr) -> Bool {
+            switch e { case .cell, .range: return true; default: return false }
+        }
+        if let cache = context.aggregateCache, literalRef(a[0]), a.count == 2 || literalRef(a[2]),
+           case .ref(let s0, let r0) = eval(a[0]) {
+            var k = "\(s0)\u{1}\(r0)\u{1}\(rowsCap ?? -1)"
+            if a.count == 3 {
+                if case .ref(let s2, let r2) = eval(a[2]) { k += "\u{1}\(s2)\u{1}\(r2)" } else { k = "" }
+            }
+            if !k.isEmpty {
+                cacheKey = k
+                if let index = cache.sumif[k] {
+                    let crit = try criterion(a[1])
+                    let hit: FormulaAggregateCache.Bucket?? = crit.plainEqualsKey.map { index.text[$0] }
+                        ?? crit.plainEqualsNumber.map { index.number[$0] }
+                    if let found = hit {
+                        let b = found ?? FormulaAggregateCache.Bucket()
+                        if let e = b.firstError { return .error(e) }
+                        if average { return b.count > 0 ? .number(b.sum / Double(b.count)) : .error(FormulaErrors.div0) }
+                        return .number(b.sum)
+                    }
+                }
+            }
+        }
+        let cycleEventsBefore = context.cycleEvents
         let g = try grid(a[0], maxRows: rowsCap)
         let crit = try criterion(a[1])
         let target = a.count == 3 ? aligned(try grid(a[2], maxRows: rowsCap), rows: g.nRows, cols: g.nCols) : g.rows
+        if let cacheKey, let cache = context.aggregateCache, crit.plainEqualsKey != nil || crit.plainEqualsNumber != nil,
+           cache.sumif[cacheKey] == nil, context.cycleEvents == cycleEventsBefore {
+            var index = FormulaAggregateCache.Index()
+            func add(_ b: inout FormulaAggregateCache.Bucket, _ t: CellValue) {
+                switch t {
+                case .error(let e): if b.firstError == nil { b.firstError = e }
+                case .number(let d): if b.firstError == nil { b.sum += d; b.count += 1 }
+                default: break
+                }
+            }
+            for r in 0..<g.nRows {
+                for c in 0..<g.nCols {
+                    switch g.rows[r][c] {
+                    case .string(let s):
+                        add(&index.text[FormulaCriterion.cellKey(s), default: FormulaAggregateCache.Bucket()], target[r][c])
+                        if let d = FormulaCriterion.numberKey(s) {
+                            add(&index.number[d, default: FormulaAggregateCache.Bucket()], target[r][c])
+                        }
+                    case .number(let d):
+                        add(&index.number[d, default: FormulaAggregateCache.Bucket()], target[r][c])
+                    default: break
+                    }
+                }
+            }
+            cache.sumif[cacheKey] = index
+        }
         var total = 0.0, n = 0
         for r in 0..<g.nRows {
             for c in 0..<g.nCols where crit.matches(g.rows[r][c]) {

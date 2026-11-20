@@ -11,7 +11,9 @@ extension FormulaEngine {
             for c in ws.cells {
                 if let f = c.formula {
                     setFormula(f, sheet: name, at: c.reference.a1)
-                } else {
+                } else if c.value != .empty {
+                    // Ô trống chỉ mang định dạng: engine coi ô vắng mặt là .empty y hệt, nên không nạp.
+                    // (lan01: 2,7 triệu ô như vậy trên 16 000 cột → tính lại 11 s; bỏ qua → 0,35 s.)
                     setValue(c.value, sheet: name, at: c.reference.a1)
                 }
             }
