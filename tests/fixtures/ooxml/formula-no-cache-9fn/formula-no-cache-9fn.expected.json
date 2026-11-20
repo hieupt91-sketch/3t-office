@@ -1,0 +1,62 @@
+{
+  "A1": {
+    "formula": "=VLOOKUP(\"A02\",DuLieu!A2:D5,4,FALSE)",
+    "expected": 120,
+    "note": "VLOOKUP khop chinh xac"
+  },
+  "A2": {
+    "formula": "=SUM(DuLieu!C2:C5)",
+    "expected": 26,
+    "note": "SUM"
+  },
+  "A3": {
+    "formula": "=TEXT(1234567.891,\"#,##0.00\")",
+    "expected": "1,234,567.89",
+    "note": "TEXT dinh dang so"
+  },
+  "A4": {
+    "formula": "=TRIM(DuLieu!B2)",
+    "expected": "Gao tam",
+    "note": "TRIM gop khoang trang giua va bo hai dau"
+  },
+  "A5": {
+    "formula": "=SUMIF(DuLieu!A2:A5,\"A01\",DuLieu!C2:C5)",
+    "expected": 15,
+    "note": "SUMIF theo ma"
+  },
+  "A6": {
+    "formula": "=NA()",
+    "expected": "#N/A",
+    "note": "NA tra loi #N/A"
+  },
+  "A7": {
+    "formula": "=TODAY()",
+    "expected": "<ngay chay>",
+    "note": "TODAY: chi kiem kieu so ngay, khong kiem gia tri"
+  },
+  "A8": {
+    "formula": "=LEFT(\"VNOffice\",2)",
+    "expected": "VN",
+    "note": "LEFT"
+  },
+  "A9": {
+    "formula": "=RIGHT(\"VNOffice\",6)",
+    "expected": "Office",
+    "note": "RIGHT"
+  },
+  "B1": {
+    "formula": "=SUMIF(DuLieu!A2:A5,\"A01\",DuLieu!C2:C5)*2",
+    "expected": 30,
+    "note": "chuoi buoc 1"
+  },
+  "B2": {
+    "formula": "=B1+VLOOKUP(\"A03\",DuLieu!A2:D5,3,FALSE)",
+    "expected": 37,
+    "note": "chuoi buoc 2 (phu thuoc B1)"
+  },
+  "B3": {
+    "formula": "=LEFT(TEXT(B2*1000,\"#,##0\"),2)",
+    "expected": "37",
+    "note": "chuoi buoc 3 (phu thuoc B2)"
+  }
+}
