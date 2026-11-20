@@ -1337,11 +1337,27 @@ public final class OOXMLBridge {
     /// `recalc`: kết quả tính lại của sheet (nil = trả giá trị lưu trong tệp). Ô công thức lấy giá trị tính lại, trừ khi
     /// engine trả `#NAME?` (hàm chưa hỗ trợ/cú pháp lạ) mà tệp CÓ giá trị lưu sẵn: giữ giá trị lưu sẵn để một hàm thiếu
     /// không làm mất số đúng Excel đã tính, và báo thêm `recalcError`.
+    /// Công thức có tham chiếu sổ ngoài dạng `[n]` (ngoài chuỗi "...") hay không.
+    static func referencesExternalWorkbook(_ formula: String) -> Bool {
+        var inString = false
+        var chars = Array(formula.unicodeScalars)[...]
+        while let ch = chars.popFirst() {
+            if ch == "\"" { inString.toggle(); continue }
+            guard !inString, ch == "[" else { continue }
+            var digits = 0
+            while let d = chars.first, ("0"..."9").contains(d) { digits += 1; chars = chars.dropFirst() }
+            if digits > 0, chars.first == "]" { return true }
+        }
+        return false
+    }
+
     private func cellJSON(_ c: Cell, styles: StyleInfoCache, recalc: [CellReference: CellValue]? = nil) -> [String: Any] {
         var value = c.value
         var recalcError: String?
-        if c.formula != nil, let recalc, let computed = recalc[c.reference] {
-            if case .error(let e) = computed, e == "#NAME?", c.value != .empty {
+        if let f = c.formula, let recalc, let computed = recalc[c.reference] {
+            // Sổ ngoài ([1]Sheet!A1 hoặc '[1]Tên sheet'!A1): engine không mở được sổ khác nên lỗi nào trả về
+            // cũng không đáng tin — giữ số Excel đã lưu như #NAME? (issue #11, lỗi 4: dạng có nháy ra #REF!).
+            if case .error(let e) = computed, e == "#NAME?" || OOXMLBridge.referencesExternalWorkbook(f), c.value != .empty {
                 recalcError = e
             } else {
                 value = computed
