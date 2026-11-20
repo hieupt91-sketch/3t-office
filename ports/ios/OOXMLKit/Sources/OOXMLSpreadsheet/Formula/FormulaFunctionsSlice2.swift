@@ -196,7 +196,10 @@ extension FormulaEvaluator {
         return String(v)
     }
 
-    private func grid(_ e: FormulaExpr) throws -> Grid {
+    /// `clipRowsToData`: chỉ dùng cho tra cứu dọc (VLOOKUP/MATCH cột) — hàng sau hàng cuối có dữ
+    /// liệu đều trống nên không đổi kết quả; tránh dựng 1 048 576 hàng cho `A:E` (issue #11, lỗi 2:
+    /// trước đây vượt maxGridCells → #VALUE!, và ~200 ms mỗi công thức). Giữ nguyên số cột.
+    private func grid(_ e: FormulaExpr, clipRowsToData: Bool = false) throws -> Grid {
         switch eval(e) {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
@@ -204,7 +207,10 @@ extension FormulaEvaluator {
         case .lambda: throw fail(FormulaErrors.value)
         case .array(let rows):
             return Grid(sheet: nil, origin: nil, rows: rows)
-        case .ref(let sh, let r):
+        case .ref(let sh, var r):
+            if clipRowsToData, let ext = context.usedExtent(sheet: sh), r.end.row > ext.maxRow {
+                r = CellRange(r.start, CellReference(column: r.end.column, row: max(r.start.row, ext.maxRow)))
+            }
             let nr = r.end.row - r.start.row + 1, nc = r.end.column - r.start.column + 1
             guard nr * nc <= maxGridCells else { throw fail(FormulaErrors.value) }
             var rows: [[CellValue]] = []
@@ -396,7 +402,31 @@ extension FormulaEvaluator {
     private func vhlookup(_ a: [FormulaExpr], vertical: Bool) throws -> CellValue {
         try need(a, 3...4)
         let key = try sc(a[0])
-        let g = try grid(a[1])
+        if case .ref(let sh, var r) = eval(a[1]) {
+            // Vùng tham chiếu: chỉ đọc cột (hàng) khoá rồi đúng MỘT ô kết quả như Excel — không dựng cả
+            // khối A:G (issue #11, lan06: dựng cả khối buộc tính mọi ô công thức trong khối → vòng giả).
+            let idx = try nm(a[2]).rounded(.towardZero)
+            let approx = a.count == 4 ? try bl(a[3]) : true
+            guard idx >= 1 else { throw fail(FormulaErrors.value) }
+            let span = Int(idx)
+            if vertical, let ext = context.usedExtent(sheet: sh), r.end.row > ext.maxRow {
+                r = CellRange(r.start, CellReference(column: r.end.column, row: max(r.start.row, ext.maxRow)))
+            }
+            let nr = r.end.row - r.start.row + 1, nc = r.end.column - r.start.column + 1
+            guard span <= (vertical ? nc : nr) else { throw fail(FormulaErrors.ref) }
+            guard (vertical ? nr : nc) <= maxGridCells else { throw fail(FormulaErrors.value) }
+            let vec: [CellValue] = vertical
+                ? (r.start.row...r.end.row).map { context.cellValue(sheet: sh, ref: CellReference(column: r.start.column, row: $0)) }
+                : (r.start.column...r.end.column).map { context.cellValue(sheet: sh, ref: CellReference(column: $0, row: r.start.row)) }
+            guard let hit = lookupIndex(key, in: vec, mode: approx ? 1 : 0) else { throw fail(FormulaErrors.na) }
+            let ref = vertical
+                ? CellReference(column: r.start.column + span - 1, row: r.start.row + hit)
+                : CellReference(column: r.start.column + hit, row: r.start.row + span - 1)
+            let out = context.cellValue(sheet: sh, ref: ref)
+            if case .empty = out { return .number(0) }
+            return out
+        }
+        let g = try grid(a[1], clipRowsToData: vertical)
         let idx = try nm(a[2]).rounded(.towardZero)
         let approx = a.count == 4 ? try bl(a[3]) : true
         guard idx >= 1 else { throw fail(FormulaErrors.value) }
@@ -412,7 +442,7 @@ extension FormulaEvaluator {
     private func match(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...3)
         let key = try sc(a[0])
-        let g = try grid(a[1])
+        let g = try grid(a[1], clipRowsToData: true)
         let t = a.count == 3 ? try nm(a[2]) : 1
         guard g.nRows == 1 || g.nCols == 1 else { throw fail(FormulaErrors.na) }
         let mode = t > 0 ? 1 : (t < 0 ? -1 : 0)

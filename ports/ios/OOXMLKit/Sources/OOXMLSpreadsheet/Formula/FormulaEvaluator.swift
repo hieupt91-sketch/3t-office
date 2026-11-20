@@ -15,6 +15,13 @@ protocol FormulaContext {
     /// Biểu thức đích của tên hằng/công thức (M7 lát 17). nil nếu tên không tồn tại
     /// hoặc tên đó là tên vùng (đích là ô/vùng, xem `definedNameTarget`).
     func definedNameExpr(_ name: String) -> FormulaExpr?
+    /// Hàng/cột lớn nhất có ô (giá trị hoặc công thức) trên sheet; nil = không biết.
+    /// Dùng để cắt vùng cả cột (A:E) theo dữ liệu thật thay vì dựng 1 048 576 hàng.
+    func usedExtent(sheet: String) -> (maxRow: Int, maxColumn: Int)?
+}
+
+extension FormulaContext {
+    func usedExtent(sheet: String) -> (maxRow: Int, maxColumn: Int)? { nil }
 }
 
 enum FormulaErrors {

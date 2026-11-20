@@ -118,7 +118,8 @@ struct FormulaCriterion {
             return op == "<>"
         case (.text(let t), .string(let s)):
             if op == "=" || op == "<>" {
-                let eq = wildcard!.matches(s)
+                // Tiêu chí là giá trị lỗi (ví dụ ô #N/A) thì wildcard = nil: lỗi không bao giờ bằng ô văn bản.
+                let eq = wildcard?.matches(s) ?? false
                 return op == "=" ? eq : !eq
             }
             let o = s.compare(t, options: [.caseInsensitive])
