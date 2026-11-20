@@ -4075,6 +4075,32 @@ def _restore_empty_string_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: bytes
         if empty_idx is None:
             continue
 
+        # Lọc trước những ô KHÔNG phải sửa: ở đầu ra chúng đã CÓ giá trị, và nhánh `else`
+        # của vòng dựng lại hàng bên dưới chỉ ghi lại y nguyên ô đó (`cols.pop` rồi
+        # `rebuilt.append(cm.group(0))`). Đã đo trên dữ liệu khách: lan14 có 29.791 ô
+        # rỗng và CẢ 29.791 đều thuộc diện này, lan20 56/56, lan25 686/686 — nghĩa là
+        # bước này đi qua 1,25 triệu ô (9,7 s) để rồi không sửa gì. Sau khi lọc, nếu
+        # không còn hàng nào cần dựng lại thì bỏ luôn cả lượt quét hàng.
+        # Chỉ lọc khi `sheetData` không có khoảng trắng giữa các thẻ và hàng bỏ qua đúng
+        # bằng các thẻ ô nối liền (xem `row_holds_only_cells`): với XML có thụt lề, vòng
+        # dựng lại hàng cũ ĐỔI byte và ta phải giữ đúng hành vi đó.
+        if by_row and _SHEET_TAG_GAP_RE.search(sd_content) is None:
+            locator = _OutputCellLocator(sheet_xml)
+            located = locator.locate(wanted) if locator.available else None
+            if located is not None:
+                for coord, (_tag, _open_end, body_start, body_end, _cell_end) in located:
+                    if body_start is None or not _CELL_HAS_VALUE_RE.search(sheet_xml[body_start:body_end]):
+                        continue
+                    split = _COORD_SPLIT_RE.fullmatch(coord)
+                    row_cells = by_row.get(int(split.group(2)))
+                    if row_cells is not None:
+                        row_cells.pop(_column_index_fast(split.group(1)), None)
+                for row_number in [row for row, row_cells in by_row.items() if not row_cells]:
+                    if locator.row_holds_only_cells(row_number):
+                        del by_row[row_number]
+                if not by_row:
+                    continue
+
         def _cell_xml(col_idx: int, row_num: int, s_attr: str) -> str:
             return f'<c r="{_column_letter(col_idx)}{row_num}"{s_attr} t="s"><v>{empty_idx}</v></c>'
 
@@ -4199,29 +4225,52 @@ def _restore_literal_error_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: byte
             norm = lambda s: _TRUE_FALSE_CALL_RE.sub(r"\1", _WS_RUN_RE.sub("", _unescape_xml(s))).upper()
             return norm(a) == norm(b)
 
-        def _fix_cell(match: "re.Match[str]") -> str:
-            # Chạy MỘT LẦN MỖI Ô (1.260.188 lần trên lan14) — dùng mẫu biên dịch sẵn.
-            attrs, body = match.group(1), match.group(2)
-            coord = _CELL_R_ATTR_RE.search(attrs)
-            if not coord:
-                return match.group(0)
-            key = coord.group(1).upper()
+        def repair(attrs: str, body: str, key: str) -> str | None:
+            """None = không phải sửa. Dùng CHUNG cho đường sửa đích danh và đường quét cũ."""
             formula = _CELL_F_SPLIT_RE.search(body)
             if not formula:
-                return match.group(0)
+                return None
             expected_error = literal_errors.get(key)
             if expected_error is not None and _CELL_T_ERROR_ATTR_RE.search(attrs):
                 value = _CELL_V_TEXT_RE.search(body)
                 if value and value.group(1).strip() == expected_error and formula.group(2).strip() == expected_error:
                     return f"<c{attrs}>" + body[:formula.start()] + body[formula.end():] + "</c>"
-                return match.group(0)
+                return None
             source_text = source_formulas.get(key)
             if source_text is not None and not _CELL_T_ATTR_OPEN_RE.search(formula.group(1)) \
                     and formula.group(2) != source_text and _same_formula(formula.group(2), source_text):
                 return f"<c{attrs}>" + body[:formula.start()] + f"<f{formula.group(1)}>{source_text}</f>" + body[formula.end():] + "</c>"
-            return match.group(0)
+            return None
 
-        new_xml = re.sub(r'<c\b((?:[^>/]|/(?!>))*)>([\s\S]*?)</c>', _fix_cell, sheet_xml, flags=re.IGNORECASE)
+        # Chỉ hai nhóm toạ độ này có thể bị sửa; trên lan14 là 67.155 ô trong số 1.260.188
+        # ô mà bản cũ gọi hàm Python cho từng cái.
+        locator = _OutputCellLocator(sheet_xml)
+        located = locator.locate(set(literal_errors) | set(source_formulas)) if locator.available else None
+        if located is None:
+            def _fix_cell(match: "re.Match[str]") -> str:
+                attrs, body = match.group(1), match.group(2)
+                coord = _CELL_R_ATTR_RE.search(attrs)
+                if not coord:
+                    return match.group(0)
+                next_cell = repair(attrs, body, coord.group(1).upper())
+                return next_cell if next_cell is not None else match.group(0)
+            new_xml = re.sub(r'<c\b((?:[^>/]|/(?!>))*)>([\s\S]*?)</c>', _fix_cell, sheet_xml, flags=re.IGNORECASE)
+        else:
+            pieces: list[str] = []
+            cursor = 0
+            for coord, (tag_start, open_end, body_start, body_end, cell_end) in located:
+                if body_start is None:
+                    continue  # mẫu cũ chỉ khớp `<c …>…</c>`, bỏ qua thẻ tự đóng
+                next_cell = repair(sheet_xml[tag_start + 2:open_end], sheet_xml[body_start:body_end], coord)
+                if next_cell is None:
+                    continue
+                pieces.append(sheet_xml[cursor:tag_start])
+                pieces.append(next_cell)
+                cursor = cell_end
+            new_xml = sheet_xml
+            if pieces:
+                pieces.append(sheet_xml[cursor:])
+                new_xml = "".join(pieces)
         if new_xml != sheet_xml:
             replacements[entry_path] = new_xml
 
@@ -4271,6 +4320,146 @@ def _insert_or_replace_cells(sheet_xml: str, replacements_by_coord: dict[str, st
     rebuilt = "".join(pieces)
     wrapper = (sheet_data.group(1) + rebuilt + sheet_data.group(3)) if sheet_data.group(1) else "<sheetData>" + rebuilt + "</sheetData>"
     return sheet_xml[:sheet_data.start()] + wrapper + sheet_xml[sheet_data.end():]
+
+
+_SHEET_ROW_OPEN_RE = re.compile(r"<row\b[^>]*>", re.IGNORECASE)
+_SHEET_ROW_R_ATTR_RE = re.compile(r'\br="(\d+)"', re.IGNORECASE)
+# Toạ độ ô viết chữ thường: phép tìm theo chuỗi `r="A5"` sẽ không thấy `r="a5"` mà bản
+# cũ (có `.upper()`) vẫn khớp → gặp thì nhường lại lượt quét cũ. Mẫu cố ý KHÔNG có `\b`
+# để giữ tiền tố hằng `r="` cho module re quét nhanh (có `\b` thì re quét từng ký tự,
+# ~40 MB/s). Phải đòi ĐÚNG dạng toạ độ (chữ rồi số): nếu chỉ viết `r="[a-z]` thì
+# `xmlns:r="http://…"` ở ngay thẻ <worksheet> cũng khớp và đường đích danh không bao giờ
+# chạy. Khớp lầm chỉ làm mất phần tăng tốc, không sai kết quả.
+_SHEET_LOWER_COORD_RE = re.compile(r'r="[A-Za-z]*[a-z][A-Za-z]*[0-9]+"')
+# Khoảng trắng giữa hai thẻ (XML có thụt lề / xuống dòng). Dùng trong vùng `sheetData`
+# thôi: ngay sau khai báo `<?xml …?>` luôn có một dấu xuống dòng, nên quét cả tệp thì
+# mẫu này khớp với MỌI sheet.
+_SHEET_TAG_GAP_RE = re.compile(r">[ \t\r\n]+<")
+
+
+class _OutputCellLocator:
+    """Tìm ĐÍCH DANH ô theo toạ độ trong sheet XML đầu ra — không đi qua từng ô.
+
+    Vì sao cần: hai bước "sửa theo tệp gốc" chạy `cell_re.sub(fix, out_xml)`, tức MỘT lần
+    gọi hàm Python cho MỖI ô của sheet đầu ra (1.435.645 lần với lan14) trong khi tập toạ
+    độ đáng quan tâm chỉ là 68.125 ô — 4,7%. 95% số lần gọi chỉ để kết luận "không liên
+    quan", mà mỗi lần vẫn trả giá `_xml_attrs()` (5,5 µs) cho cả danh sách thuộc tính.
+
+    Vì sao KHÔNG dùng `_insert_or_replace_cells` (cũng một lượt, nhưng theo HÀNG): đã đo
+    trên lan14 — 68.125 toạ độ ấy rải trên 33.621 hàng trong tổng 33.643 hàng (99,9%), và
+    tập ô rỗng của bước S13 là 29.791 toạ độ trên đúng 29.791 hàng (một ô mỗi hàng). Cách
+    theo hàng vì thế vẫn phải đi hết gần như mọi ô: không lợi gì.
+
+    Cách làm ở đây: một lượt dựng chỉ mục hàng (33.643 vòng lặp — rẻ hơn 43 lần so với đi
+    từng ô), rồi mỗi toạ độ là một `str.find('r="A5"')` CHẠY TRONG C, bị chặn trong đúng
+    khoảng của hàng đó. Toạ độ không có trong đầu ra thì phép tìm chỉ quét hết một hàng
+    (~2 KB) rồi trả -1, nên "ô bị LibreOffice làm mất" cũng rẻ.
+
+    `available = False` khi sheet có dạng mà phép tìm theo chuỗi không an toàn (thẻ ô viết
+    hoa `<C`, toạ độ chữ thường, số hàng trùng nhau) — hàm gọi phải quay về lượt quét cũ.
+    """
+
+    __slots__ = ("_xml", "_rows", "available")
+
+    def __init__(self, sheet_xml: str) -> None:
+        self._xml = sheet_xml
+        self._rows: dict[int, tuple[int, int]] = {}
+        self.available = False
+        if os.environ.get("VNO_CELL_SCAN_LEGACY") == "1":
+            return  # cờ hoàn tác: quay về đúng lượt quét từng ô của bản cũ
+        # `cell_re` của bản cũ có IGNORECASE nên khớp cả `<C r=…>`; find() thì không.
+        if "<C" in sheet_xml or _SHEET_LOWER_COORD_RE.search(sheet_xml) is not None:
+            return
+        marks: list[tuple[int, int, int | None]] = []
+        for match in _SHEET_ROW_OPEN_RE.finditer(sheet_xml):
+            number = _SHEET_ROW_R_ATTR_RE.search(match.group(0))
+            marks.append((match.start(), match.end(), int(number.group(1)) if number else None))
+        total = len(sheet_xml)
+        for index, (_start, open_end, number) in enumerate(marks):
+            if number is None:
+                continue
+            if number in self._rows:
+                return  # hai thẻ <row> cùng số hàng: không biết ô thuộc hàng nào
+            # Hết hàng = chỗ bắt đầu thẻ <row> kế tiếp. Dùng mốc này thay cho `</row>`
+            # cũng đủ: giữa `</row>` và `<row>` kế tiếp không thể có thẻ ô.
+            self._rows[number] = (open_end, marks[index + 1][0] if index + 1 < len(marks) else total)
+        self.available = True
+
+    def _cell_span(self, coord: str, low: int, high: int) -> tuple[int, int, int | None, int | None, int] | None:
+        """(đầu thẻ, hết thuộc tính, đầu nội dung, hết nội dung, hết ô) — nội dung None nếu thẻ tự đóng."""
+        xml = self._xml
+        needle = f'r="{coord}"'
+        at = xml.find(needle, low, high)
+        while at >= 0:
+            tag = xml.rfind("<c", low, at)
+            # Phải nằm trong THẺ MỞ của ô đó: không có '>' nào chen giữa (nếu có thì
+            # chuỗi `r="A5"` kia là văn bản trong nội dung ô khác), và ký tự sau `<c`
+            # không phải chữ/số (ứng với `\b` của mẫu cũ, để `<cx …>` không bị nhận là ô).
+            after = xml[tag + 2:tag + 3] if tag >= 0 else ""
+            if tag >= 0 and not (after.isalnum() or after == "_") and xml.find(">", tag, at) < 0:
+                gt = xml.find(">", at)
+                if gt < 0:
+                    return None
+                if xml[gt - 1] == "/":
+                    # Mẫu cũ `(?:[^>/]|/(?!>))*` không nuốt dấu '/' cuối → hết thuộc tính là gt-1.
+                    return (tag, gt - 1, None, None, gt + 1)
+                close = xml.find("</c>", gt + 1)
+                if close < 0:
+                    return None
+                return (tag, gt, gt + 1, close, close + 4)
+            at = xml.find(needle, at + 1, high)
+        return None
+
+    def row_holds_only_cells(self, row_number: int) -> bool:
+        """Thân hàng BẮT ĐẦU bằng thẻ ô và KẾT THÚC bằng thẻ ô?
+
+        Vòng dựng lại hàng của bước S13 phát ra `"".join(các thẻ ô)`, nghĩa là nó BỎ mọi
+        nội dung không phải thẻ ô nằm trong hàng. Muốn bỏ qua một hàng mà không đổi byte
+        thì phải chắc thân hàng đúng bằng các thẻ ô nối liền nhau. Hai phép kiểm ở đây
+        (cùng với cổng "không có khoảng trắng giữa các thẻ" ở chỗ gọi) bắt được mọi dạng
+        thực tế; lược đồ XLSX cũng chỉ cho phép `<c>` nằm trong `<row>`.
+        """
+        bounds = self._rows.get(row_number)
+        if bounds is None:
+            return False
+        start, end = bounds
+        if not self._xml.startswith("<c", start):
+            return False
+        after = self._xml[start + 2:start + 3]
+        if after.isalnum() or after == "_":
+            return False
+        close = self._xml.rfind("</row>", start, end)
+        if close < 0:
+            return False
+        return self._xml.endswith("</c>", 0, close) or self._xml.endswith("/>", 0, close)
+
+    def locate(self, coords) -> list[tuple[str, tuple[int, int, int | None, int | None, int]]] | None:
+        """Các toạ độ CÓ trong đầu ra, theo thứ tự tài liệu. None = phải dùng lượt quét cũ.
+
+        Trả None khi ô trong một hàng không xếp theo thứ tự cột: lúc đó vị trí tìm được
+        không còn tăng dần nên không thể ghép lại kết quả bằng cách cắt chuỗi.
+        """
+        by_row: dict[int, list[tuple[int, str]]] = {}
+        for coord in coords:
+            split = _COORD_SPLIT_RE.fullmatch(coord)
+            if split is not None:
+                by_row.setdefault(int(split.group(2)), []).append((_column_index_fast(split.group(1)), coord))
+        found: list[tuple[str, tuple[int, int, int | None, int | None, int]]] = []
+        for row_number in sorted(by_row):
+            bounds = self._rows.get(row_number)
+            if bounds is None:
+                continue  # hàng không có trong đầu ra
+            row_start, row_end = bounds
+            cursor = row_start
+            for _column, coord in sorted(by_row[row_number]):
+                span = self._cell_span(coord, cursor, row_end)
+                if span is None:
+                    if self._cell_span(coord, row_start, cursor) is not None:
+                        return None  # ô nằm trước con trỏ → hàng không theo thứ tự cột
+                    continue
+                cursor = span[4]
+                found.append((coord, span))
+        return found
 
 
 _VND_FORMULA_RE = re.compile(r"^=?\s*(?:_xll\.)?VND\s*\(", re.IGNORECASE)
@@ -4542,18 +4731,52 @@ def _restore_formula_results_and_missing_errors_step(
         }
         if not source:
             continue
-        seen: set[str] = set()
-        def fix(match: re.Match[str]) -> str:
-            # Hàm này chạy MỘT LẦN MỖI Ô (1.495.995 lần trên lan14) nên mọi mẫu ở đây dùng
-            # bản đã biên dịch sẵn ở mức module; nội dung mẫu không đổi.
-            attrs = _xml_attrs(match.group(1)); coord = (attrs.get("r") or "").upper(); seen.add(coord)
-            item = source.get(coord); body = match.group(2) or ""
+
+        def repair(attrs: str, body: str, item: tuple) -> str | None:
+            """Ô đầu ra giữ đúng công thức của tệp gốc → trả lại giá trị đã tính của tệp gốc.
+
+            None = không phải sửa. Dùng CHUNG cho cả đường sửa đích danh và đường quét
+            từng ô, nên hai đường không thể lệch nhau về điều kiện sửa."""
             formula = _CELL_F_BODY_RE.search(body)
-            if not item or not formula or _WS_RUN_RE.sub("", _unescape_xml(formula.group(1))).upper() != _WS_RUN_RE.sub("", _unescape_xml(item[1])).upper():
-                return match.group(0)
+            if not formula or _WS_RUN_RE.sub("", _unescape_xml(formula.group(1))).upper() != _WS_RUN_RE.sub("", _unescape_xml(item[1])).upper():
+                return None
             next_body = _CELL_V_BLOCK_RE.sub(lambda _m: f"<v>{item[2]}</v>", body, count=1)
-            return f"<c{match.group(1)}>{next_body}</c>"
-        out_xml = cell_re.sub(fix, out_xml)
+            return f"<c{attrs}>{next_body}</c>"
+
+        locator = _OutputCellLocator(out_xml)
+        located = locator.locate(source) if locator.available else None
+        if located is None:
+            # Đường lùi: đúng lượt quét cũ, một lần gọi hàm mỗi ô.
+            seen: set[str] = set()
+            def fix(match: re.Match[str]) -> str:
+                attrs = _xml_attrs(match.group(1)); coord = (attrs.get("r") or "").upper(); seen.add(coord)
+                item = source.get(coord)
+                if not item:
+                    return match.group(0)
+                next_cell = repair(match.group(1), match.group(2) or "", item)
+                return next_cell if next_cell is not None else match.group(0)
+            out_xml = cell_re.sub(fix, out_xml)
+        else:
+            # `seen` của bản cũ là MỌI toạ độ đầu ra, nhưng nó chỉ dùng ở đúng một chỗ:
+            # `if coord in seen` cho các toạ độ NẰM TRONG `source`. Vậy chỉ cần biết toạ độ
+            # nào của `source` có mặt ở đầu ra — và lượt tìm đích danh cho biết điều đó
+            # miễn phí, KHÔNG phải quét lại sheet lần nữa (nếu không thì chỉ là đổi chỗ
+            # chi phí chứ không phải tối ưu).
+            seen = {coord for coord, _span in located}
+            pieces: list[str] = []
+            cursor = 0
+            for coord, (tag_start, open_end, body_start, body_end, cell_end) in located:
+                if body_start is None:
+                    continue  # thẻ tự đóng: không có <f> nên bản cũ cũng giữ nguyên
+                next_cell = repair(out_xml[tag_start + 2:open_end], out_xml[body_start:body_end], source[coord])
+                if next_cell is None:
+                    continue
+                pieces.append(out_xml[cursor:tag_start])
+                pieces.append(next_cell)
+                cursor = cell_end
+            if pieces:
+                pieces.append(out_xml[cursor:])
+                out_xml = "".join(pieces)
         missing: dict[str, str] = {}
         for coord, (attrs, formula, value, _body) in source.items():
             if coord in seen or attrs.get("t", "").lower() != "e":
@@ -5960,11 +6183,20 @@ def _apply_accounting_number_formats_from_fods(
         return label
 
     target_cells: dict[str, dict] = {}
+    # Một bảng tính chỉ có vài chục định dạng số khác nhau nhưng hàng trăm nghìn ô mang
+    # định dạng (lan14: 220.843 bản ghi, ~30 chuỗi JSON khác nhau). Nhớ lại kết quả phân
+    # tích theo chuỗi thô; `config` chỉ được ĐỌC bằng .get() nên dùng chung là an toàn.
+    configs: dict[str, dict] = {}
     for sheet_name, column_number, column_repeat, row_number, raw_format, numeric_cell in records:
-        try:
-            config = json.loads(raw_format)
-        except (json.JSONDecodeError, TypeError):
-            config = {}
+        if raw_format in configs:
+            config = configs[raw_format]
+        else:
+            try:
+                config = json.loads(raw_format)
+            except (json.JSONDecodeError, TypeError):
+                config = {}
+            if len(configs) < 4096:
+                configs[raw_format] = config
         # Ô kiểu chữ (value-type="string") giữ General như file gốc
         # (LibreOffice gán N0 cho một số ô chữ → nếu ghi lại sẽ đổi General thành "0;0;0;@").
         # excelCodeInferred: mã do app tự suy ra từ kiểu số mặc định của LibreOffice (không có trong file gốc) → không ghi lại.
