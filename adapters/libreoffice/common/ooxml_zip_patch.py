@@ -1588,7 +1588,64 @@ def make_all_sheets_visible_for_import(xlsx_bytes: bytes) -> bytes:
     )
     if visible_xml == workbook_xml:
         return xlsx_bytes
+    # Gói này chỉ là bản TẠM cho LibreOffice nhập: chép nguyên dữ liệu nén của mọi thành viên khác
+    # thay vì giải nén + nén lại cả gói (lan14 9,7 MB: 1,35 s -> vài chục ms). Không chép được thì
+    # quay về đường cũ — nội dung giải nén của hai đường giống hệt nhau.
+    fast = _replace_zip_entry_copying_raw(xlsx_bytes, XLSX_WORKBOOK_ENTRY, visible_xml.encode("utf-8"))
+    if fast is not None:
+        return fast
     return patch_ooxml_zip(xlsx_bytes, {XLSX_WORKBOOK_ENTRY: visible_xml})
+
+
+def _replace_zip_entry_copying_raw(zip_bytes: bytes, name: str, payload: bytes) -> bytes | None:
+    """Thay MỘT thành viên đã có; các thành viên khác chép nguyên khối nén (không giải nén/nén lại).
+
+    Cùng thứ tự và cùng quy tắc bỏ thư mục như `patch_ooxml_zip`. Trả None (để dùng đường cũ) khi
+    gặp thứ không chắc chép thô được: thành viên mã hoá, kiểu nén khác STORED/DEFLATED, header cục
+    bộ không khớp, hoặc lỗi bất kỳ.
+    """
+    import struct
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zin:
+            infos = zin.infolist()
+        if not any(i.filename == name for i in infos):
+            return None
+        dest = io.BytesIO()
+        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for item in infos:
+                if item.is_dir() or not item.filename or item.filename.endswith("/"):
+                    continue
+                if item.filename == name:
+                    info = zipfile.ZipInfo(filename=item.filename, date_time=item.date_time)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    zout.writestr(info, payload)
+                    continue
+                if item.flag_bits & 0x1 or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    return None
+                off = item.header_offset
+                if zip_bytes[off:off + 4] != b"PK\x03\x04":
+                    return None
+                name_len, extra_len = struct.unpack("<HH", zip_bytes[off + 26:off + 30])
+                start = off + 30 + name_len + extra_len
+                raw = zip_bytes[start:start + item.compress_size]
+                if len(raw) != item.compress_size:
+                    return None
+                info = zipfile.ZipInfo(filename=item.filename, date_time=item.date_time)
+                info.compress_type = item.compress_type
+                info.CRC = item.CRC
+                info.compress_size = item.compress_size
+                info.file_size = item.file_size
+                zip64 = info.file_size > zipfile.ZIP64_LIMIT or info.compress_size > zipfile.ZIP64_LIMIT
+                info.header_offset = zout.fp.tell()
+                zout.fp.write(info.FileHeader(zip64))
+                zout.fp.write(raw)
+                zout.filelist.append(info)
+                zout.NameToInfo[info.filename] = info
+                zout.start_dir = zout.fp.tell()
+        return dest.getvalue()
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
