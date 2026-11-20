@@ -2488,16 +2488,28 @@ def _sheet_open_payload_enabled() -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
-_SHEET_LARGE_FODS_CHARS = 20 * 1024 * 1024
+_SHEET_LARGE_FODS_CHARS = 20 * 1024 * 1024  # ngưỡng CŨ, chỉ còn để tham chiếu
+
+
+def _sheet_open_payload_disabled() -> bool:
+    """Cờ HOÀN TÁC: `SHEET_OPEN_PAYLOAD=0/false/off/no` quay về đường FODS/DOM cũ."""
+    value = os.environ.get("SHEET_OPEN_PAYLOAD", "").strip().lower()
+    return value in {"0", "false", "off", "no"}
 
 
 def _should_use_sheet_open_payload(fods_xml: str) -> bool:
-    """Use the compact path automatically only for workbooks that need it.
+    """Dùng đường nạp nhanh (payload nén) cho MỌI cỡ sổ XLSX.
 
-    Small workbooks deliberately retain the established FODS bridge/parser.
-    The environment switch remains useful for focused parity tests.
+    Trước 20/11/2026 chỉ bật khi FODS > 20 MB; sổ nhỏ giữ đường FODS/DOM. Đo trên app thật,
+    `lan01` (FODS 6,1 MB), lượt ấm: tới lúc chỉnh sửa được 9,91 s → 7,92 s, phía JS
+    2,45 s → 0,67 s (`parseFods` dựng DOM 6,1 triệu ký tự được thay bằng
+    `buildSheetPayloadModel` 0,45 s), và bỏ luôn `reoverlay_xf_indices` 539 ms của nhánh cũ.
+    Căn cứ đổi mặc định: đợt rà 27 tệp khách mở → sửa → lưu với `SHEET_OPEN_PAYLOAD=1`
+    cho 27/27 PASS, `diffs=0`, lint sạch (lan14 không chạy vì thiếu RAM — nó vốn đã đi
+    đường này vì FODS > 20 MB). Lưới an toàn sẵn có: đóng gói lỗi thì tự lùi về đường
+    FODS; JS dựng model lỗi thì lấy bản FODS dự phòng giữ trong phiên.
     """
-    return _sheet_open_payload_enabled() or len(fods_xml or "") > _SHEET_LARGE_FODS_CHARS
+    return not _sheet_open_payload_disabled()
 
 
 def _optimize_fods_for_sheet_legacy(fods_xml: str) -> str:

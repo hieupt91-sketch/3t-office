@@ -30,9 +30,11 @@ class SheetOpenPayloadTests(unittest.TestCase):
             with patch.dict(os.environ, {"SHEET_OPEN_PAYLOAD": value}, clear=True):
                 self.assertTrue(main._sheet_open_payload_enabled(), value)
 
-    def test_large_fods_uses_payload_while_small_fods_keeps_legacy_path(self):
+    def test_payload_path_is_default_for_every_size_with_explicit_rollback(self):
+        # 20/11/2026: đường nạp nhanh thành mặc định cho MỌI cỡ sổ (27/27 tệp khách đạt
+        # diffs=0). `SHEET_OPEN_PAYLOAD=0` là cờ hoàn tác về đường FODS/DOM cũ.
         with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(main._should_use_sheet_open_payload("x" * 1024))
+            self.assertTrue(main._should_use_sheet_open_payload("x" * 1024))
             self.assertTrue(
                 main._should_use_sheet_open_payload(
                     "x" * (main._SHEET_LARGE_FODS_CHARS + 1)
@@ -40,6 +42,9 @@ class SheetOpenPayloadTests(unittest.TestCase):
             )
         with patch.dict(os.environ, {"SHEET_OPEN_PAYLOAD": "1"}, clear=True):
             self.assertTrue(main._should_use_sheet_open_payload("tiny"))
+        for value in ("0", "false", "off", "no"):
+            with patch.dict(os.environ, {"SHEET_OPEN_PAYLOAD": value}, clear=True):
+                self.assertFalse(main._should_use_sheet_open_payload("tiny"), value)
 
     def test_fused_pass_matches_existing_final_xf_transform_and_record_counts(self):
         fods_path = SAMPLES / "src" / "sample-sheet.fods"

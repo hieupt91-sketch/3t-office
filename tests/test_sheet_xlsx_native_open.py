@@ -9,6 +9,7 @@ runs the same path through soffice when it is installed.
 from __future__ import annotations
 
 import io
+import os
 import tempfile
 import unittest
 import zipfile
@@ -18,6 +19,18 @@ from unittest.mock import patch
 import main
 
 patcher = main._ooxml_zip_patch()
+
+
+def _delivered_fods(result: dict) -> str:
+    """FODS mà JS nhận được, bất kể đường nạp nào.
+
+    Đường cũ (`SHEET_OPEN_PAYLOAD=0`): cả chuỗi trong `content`. Đường nạp nhanh (mặc định
+    từ 20/11/2026): `content` rỗng, phần cấu trúc sổ (gồm thẻ `office:spreadsheet`) đi trong
+    `sheetPayload.supportXml`.
+    """
+    if result.get("content"):
+        return result["content"]
+    return (result.get("sheetPayload") or {}).get("supportXml") or ""
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,28 +89,50 @@ class SheetXlsxNativeOpenTests(unittest.TestCase):
         self.assertIn(b'lockStructure="1"', entry)
 
     def test_open_document_dialog_overlays_fods_before_returning_content(self):
+        # Kiểm CẢ HAI đường nạp: từ 20/11/2026 đường payload là mặc định (FODS đi trong
+        # `sheetPayload.supportXml`), còn `SHEET_OPEN_PAYLOAD=0` là cờ hoàn tác về đường cũ
+        # (FODS đi trong `content`). Lớp khoá cấu trúc phải được đắp ở CẢ HAI.
+        for env in ({}, {"SHEET_OPEN_PAYLOAD": "0"}):
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    xlsx_path = Path(temp_dir) / "BaoCao.xlsx"
+                    xlsx_path.write_bytes(_fake_xlsx(LOCKED_WORKBOOK_XML))
+                    api = main.VnOfficeApi("sheet", str(xlsx_path))
+
+                    def fake_convert(src_path, target_ext, out_dir, app_kind=None):
+                        self.assertTrue(src_path.endswith("BaoCao.xlsx"))
+                        self.assertEqual((target_ext, app_kind), ("fods", "sheet"))
+                        output = Path(out_dir) / "BaoCao.fods"
+                        output.write_text(LO_FODS, encoding="utf-8")
+                        return str(output)
+
+                    with patch.object(main, "_run_soffice_convert", side_effect=fake_convert):
+                        with patch.object(main, "_active_window", return_value=None):
+                            result = api.open_document_dialog("sheet")
+
+                self.assertEqual(result.get("status"), "ok")
+                content = _delivered_fods(result)
+                self.assertIn('table:structure-protected="true"', content)
+                self.assertTrue(patcher.fods_has_structure_protection(content))
+                workbook_xml = result.get("ooxmlWorkbookXml") or ""
+                self.assertIn('lockStructure="1"', workbook_xml)
+
+    def test_open_unlocked_xlsx_does_not_invent_structure_lock_on_payload_path(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            xlsx_path = Path(temp_dir) / "BaoCao.xlsx"
-            xlsx_path.write_bytes(_fake_xlsx(LOCKED_WORKBOOK_XML))
+            xlsx_path = Path(temp_dir) / "Mo.xlsx"
+            xlsx_path.write_bytes(_fake_xlsx(UNLOCKED_WORKBOOK_XML))
             api = main.VnOfficeApi("sheet", str(xlsx_path))
 
             def fake_convert(src_path, target_ext, out_dir, app_kind=None):
-                self.assertTrue(src_path.endswith("BaoCao.xlsx"))
-                self.assertEqual((target_ext, app_kind), ("fods", "sheet"))
-                output = Path(out_dir) / "BaoCao.fods"
+                output = Path(out_dir) / f"{Path(src_path).stem}.fods"
                 output.write_text(LO_FODS, encoding="utf-8")
                 return str(output)
 
             with patch.object(main, "_run_soffice_convert", side_effect=fake_convert):
-                with patch.object(main, "_active_window", return_value=None):
-                    result = api.open_document_dialog("sheet")
+                result = api.open_document_dialog("sheet")
 
         self.assertEqual(result.get("status"), "ok")
-        content = result.get("content") or ""
-        self.assertIn('table:structure-protected="true"', content)
-        self.assertTrue(patcher.fods_has_structure_protection(content))
-        workbook_xml = result.get("ooxmlWorkbookXml") or ""
-        self.assertIn('lockStructure="1"', workbook_xml)
+        self.assertFalse(patcher.fods_has_structure_protection(_delivered_fods(result)))
 
     def test_open_unlocked_xlsx_does_not_invent_structure_lock(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -141,7 +176,7 @@ class SheetXlsxNativeOpenTests(unittest.TestCase):
                 result = api.open_document_dialog("sheet")
 
         self.assertEqual(result.get("status"), "ok", result)
-        content = result.get("content") or ""
+        content = _delivered_fods(result)
         self.assertTrue(
             patcher.fods_has_structure_protection(content),
             "Mở lại XLSX đã Lưu phải overlay table:structure-protected (LibreOffice convert không map ngược)",
