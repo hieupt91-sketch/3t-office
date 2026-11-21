@@ -331,6 +331,35 @@ class SourceMasterTests(unittest.TestCase):
             self.assertIn('r:id="rIdVnoM1"', package.read("ppt/presentation.xml").decode())
             self.assertTrue(any(re.fullmatch(r"ppt/theme/theme1\d\d\.xml", n) for n in names))
 
+    def test_master_images_do_not_duplicate_default_content_types(self):
+        # P15 (21/11): bản cái/chủ đề có ảnh (logo, nền chủ đề Ion...) -> mỗi ảnh thêm một <Default Extension="png">
+        # trùng lặp; PowerPoint từ chối mở cả tệp (E_FAIL) dù LibreOffice vẫn mở được.
+        source = _master_package("SRC", True, 3)
+        extra = {
+            "ppt/media/image2.png": b"\x89PNG-bg",
+            "ppt/media/image3.jpeg": b"JPEG-bg",
+            "ppt/slideLayouts/_rels/slideLayout1.xml.rels": (
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.png"/>'
+                '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image3.jpeg"/></Relationships>'
+            ).encode(),
+        }
+        with zipfile.ZipFile(io.BytesIO(source)) as package:
+            ct = package.read("[Content_Types].xml").decode()
+        extra["[Content_Types].xml"] = ct.replace("</Types>", '<Default Extension="jpeg" ContentType="image/jpeg"/></Types>').encode()
+        source = patcher.patch_ooxml_zip(source, extra)
+        converted = _master_package("SOFFICE", False, 1)
+        fodp = _fodp(2, [' vno:src-layout="ppt/slideLayouts/slideLayout1.xml"'] * 2)
+        out = patcher._restore_source_masters(converted, source, fodp, None)
+        self.assertNotEqual(out, converted)
+        with zipfile.ZipFile(io.BytesIO(out)) as package:
+            content_types = package.read("[Content_Types].xml").decode()
+        defaults = [ext.lower() for ext in re.findall(r'<Default\b[^>]*\bExtension="([^"]+)"', content_types)]
+        self.assertEqual(len(defaults), len(set(defaults)), defaults)
+        self.assertIn("jpeg", defaults)
+        self.assertIn("png", defaults)
+
     def test_content_types_with_contenttype_before_partname_are_still_copied(self):
         # Google Slides ghi ContentType trước PartName: nếu không đọc được, master/layout/theme rơi về application/xml và PowerPoint từ chối mở.
         source = _master_package("SRC", True, 3)
