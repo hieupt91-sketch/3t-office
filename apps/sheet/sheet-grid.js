@@ -6722,22 +6722,24 @@ export class SheetGridController {
     // thật đã xác nhận: nếu không có bước này, hàng cố định biến mất khỏi DOM
     // (và khỏi màn hình) ngay khi cuộn đủ xa để rơi ra ngoài cửa sổ ảo hóa
     // (buffer ảo hóa mặc định chỉ 8 hàng - dễ xảy ra với sheet trên ~40 hàng).
+    // Dựng các hàng trong một lượt vẽ chỉ đọc quy tắc định dạng có điều kiện (xem
+    // `_withConditionalRenderPass()`): đây là đường nóng khi cuộn.
     const frozenFrag = document.createDocumentFragment();
-    for (let r = 1; r <= frozenRows; r++) {
-      if (this._isRowSkipped(r)) continue;
-      const tr = this._buildRowTr(r, startColNum, endColNum);
-      tr.classList.add("vno-frozen-row");
-      frozenFrag.appendChild(tr);
-    }
-    this.tbody.insertBefore(frozenFrag, this.topSpacer);
-
     const frag = document.createDocumentFragment();
-    for (let r = startRow; r <= endRow; r++) {
-      if (r <= frozenRows) continue; // đã dựng riêng ở trên, tránh trùng lặp DOM
-      if (this._isRowSkipped(r)) continue;
-      frag.appendChild(this._buildRowTr(r, startColNum, endColNum));
-    }
-
+    this._withConditionalRenderPass(() => {
+      for (let r = 1; r <= frozenRows; r++) {
+        if (this._isRowSkipped(r)) continue;
+        const tr = this._buildRowTr(r, startColNum, endColNum);
+        tr.classList.add("vno-frozen-row");
+        frozenFrag.appendChild(tr);
+      }
+      this.tbody.insertBefore(frozenFrag, this.topSpacer);
+      for (let r = startRow; r <= endRow; r++) {
+        if (r <= frozenRows) continue; // đã dựng riêng ở trên, tránh trùng lặp DOM
+        if (this._isRowSkipped(r)) continue;
+        frag.appendChild(this._buildRowTr(r, startColNum, endColNum));
+      }
+    }, { cacheValues: false });
     this.tbody.insertBefore(frag, this.bottomSpacer);
     this._applyFreezeVisuals();
     this._updateFrozenImages();
@@ -19148,14 +19150,69 @@ export class SheetGridController {
       .find(rule => conditionalRuleMatches(rule, value, col, row, context)) || null;
   }
 
+  /**
+   * Chạy `fn` trong một "lượt vẽ" chỉ ĐỌC quy tắc định dạng có điều kiện: trong lượt này
+   * khung số của vùng (`_cfBoundsCache`), giá trị vùng (`_cfRenderCache`), ngữ cảnh và danh
+   * sách quy tắc theo từng cột (`_cfPass`) được nhớ tạm, rồi xoá hết khi xong (kể cả khi lỗi).
+   *
+   * Vì sao: CUỘN tệp khách `lan14` (sheet có 547 quy tắc, gần như mỗi quy tắc chỉ phủ một ô,
+   * 821 ô đang hiện) mỗi lần dựng lại cửa sổ hàng mất ~150-300 ms, 2/3 trong số đó là
+   * `_conditionalCellVisual()` kiểm MỌI quy tắc cho MỌI ô và chuẩn hoá lại vùng mỗi lần
+   * (CPU profile qua CDP, `tests/live/cdp/claude-sheet-scroll-probe.desktop.mjs`).
+   * Lượt lồng nhau dùng lại bộ nhớ tạm của lượt ngoài và không xoá nó.
+   * `cacheValues: false` (lượt dựng hàng khi cuộn) KHÔNG nhớ tạm giá trị vùng, giữ đúng hành
+   * vi cũ của đường dựng hàng; chỉ nhớ tạm những thứ thuần tuý suy ra từ vùng/quy tắc.
+   */
+  _withConditionalRenderPass(fn, { cacheValues = true } = {}) {
+    if (this._cfPass) return fn();
+    const ownBounds = !this._cfBoundsCache;
+    const ownValues = cacheValues && !this._cfRenderCache;
+    if (ownBounds) this._cfBoundsCache = new Map();
+    if (ownValues) this._cfRenderCache = new Map();
+    this._cfPass = { rules: null, byCol: new Map(), context: null };
+    try {
+      return fn();
+    } finally {
+      this._cfPass = null;
+      if (ownBounds) this._cfBoundsCache = null;
+      if (ownValues) this._cfRenderCache = null;
+    }
+  }
+
   _conditionalCellVisual(col, row) {
     const rules = this.conditionalFormattingBySheet[this.activeSheet] || [];
     // Sheet không có quy tắc nào thì không cần dựng ngữ cảnh (6 closure) lẫn đọc giá trị ô.
     if (!rules.length) return {};
+    let candidates = rules;
+    let context = null;
+    const pass = this._cfPass;
+    if (pass) {
+      // Trong lượt vẽ: chỉ xét các quy tắc có vùng phủ CỘT của ô. Quy tắc bị bỏ qua là đúng
+      // những quy tắc mà `conditionalRuleMatches()` sẽ trả false ngay ở `context.contains()`
+      // (cùng phép so chỉ số cột với `_rangeContains()`), nên kết quả không đổi; thứ tự quy
+      // tắc được giữ nguyên.
+      if (pass.rules !== rules) {
+        pass.rules = rules;
+        pass.byCol = new Map();
+        pass.context = null;
+      }
+      const colIndex = this._columnIndexInCols(col);
+      candidates = pass.byCol.get(colIndex);
+      if (!candidates) {
+        candidates = rules.filter(rule => {
+          if (!rule) return false;
+          const bounds = this._rangeBoundsCached(rule.range);
+          return colIndex >= bounds.c0 && colIndex <= bounds.c1;
+        });
+        pass.byCol.set(colIndex, candidates);
+      }
+      if (!candidates.length) return {};
+      context = pass.context || (pass.context = this._conditionalContext());
+    }
     const value = this.cellsData.get(`${col}${row}`)?.val ?? "";
-    const context = this._conditionalContext();
+    if (!context) context = this._conditionalContext();
     const visual = {};
-    for (const rule of rules) {
+    for (const rule of candidates) {
       if (!conditionalRuleMatches(rule, value, col, row, context)) continue;
       if (["dataBar", "colorScale2", "colorScale3", "iconSet"].includes(rule.type)) {
         Object.assign(visual, conditionalVisual(rule, value, context));
@@ -19270,19 +19327,14 @@ export class SheetGridController {
 
   _refreshVisibleRuleVisuals() {
     if (!this.container?.querySelectorAll) return;
-    this._cfRenderCache = new Map();
-    // Nhớ tạm khung số của các vùng trong đúng lượt vẽ này — xem `_rangeBoundsCached()`.
-    this._cfBoundsCache = new Map();
-    try {
+    // Nhớ tạm khung số/giá trị vùng trong đúng lượt vẽ này — xem `_rangeBoundsCached()` và
+    // `_withConditionalRenderPass()`; bộ nhớ tạm bị xoá kể cả khi một ô lỗi, nên không sống
+    // sang lượt sau để trả về khung số của vùng đã thay đổi.
+    this._withConditionalRenderPass(() => {
       this.container.querySelectorAll(".vno-grid-cell[data-coord]").forEach(dom => {
         this._applyRuleVisuals(dom, dom.dataset.col, Number(dom.dataset.row));
       });
-    } finally {
-      // Phải xoá kể cả khi một ô lỗi, nếu không bộ nhớ tạm sống sang lượt sau và có thể
-      // trả về khung số của vùng đã thay đổi.
-      this._cfRenderCache = null;
-      this._cfBoundsCache = null;
-    }
+    });
   }
 
   _showValidationDropdown(cell, col, row) {
