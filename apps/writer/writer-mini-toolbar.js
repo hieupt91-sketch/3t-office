@@ -68,14 +68,27 @@ export class WriterMiniToolbar {
     return { selection, range };
   }
 
+  _rangeKey() {
+    const selection = window.getSelection?.();
+    if (!selection || !selection.rangeCount || selection.isCollapsed) return null;
+    const range = selection.getRangeAt(0);
+    return [range.startContainer, range.startOffset, range.endContainer, range.endOffset];
+  }
+
   _onMouseUp(event) {
     if (event.button !== 0 || this.element?.contains(event.target)) return;
+    // Chỉ hiện khi chính cú kéo chuột này tạo vùng chọn (như Word). Kéo biên cột/hàng bảng hay kéo đối tượng giữ
+    // nguyên vùng bôi đen cũ không được bật lại thanh nổi (nó che ô bảng và nuốt cú nhấp kế tiếp).
+    const before = this._selectionAtMouseDown;
+    this._selectionAtMouseDown = null;
     setTimeout(() => {
       const current = this._selectionInBody();
       if (!current || current.selection.isCollapsed || !current.selection.toString().trim()) {
         if (this.mode === "selection") this.hide();
         return;
       }
+      const after = this._rangeKey();
+      if (before && after && before.every((value, index) => value === after[index])) return;
       this.show({ mode: "selection", range: current.range, pointer: { x: event.clientX, y: event.clientY } });
     }, 0);
   }
@@ -85,6 +98,7 @@ export class WriterMiniToolbar {
   }
 
   _onMouseDown(event) {
+    if (event.button === 0 && this.body.contains?.(event.target)) this._selectionAtMouseDown = this._rangeKey();
     if (!this.isVisible() || this.element.contains(event.target)) return;
     // Bắt đầu bôi đen mới hoặc nhấp ra ngoài: bỏ thanh cũ (bôi xong sẽ hiện lại ở mouseup).
     if (event.button === 2 && this.mode === "contextmenu" && this.body.contains(event.target)) return;
