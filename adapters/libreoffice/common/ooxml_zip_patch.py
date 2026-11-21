@@ -10075,9 +10075,28 @@ def _drop_unreferenced_media_step(xlsx_bytes: bytes, replacements: dict) -> None
                 value = url_unquote(target.group(1))
                 full = value.lstrip("/") if value.startswith("/") else posixpath.normpath(posixpath.join(folder, value))
                 referenced.add(full.lower())
-    for name in final_names:
-        if name.lower().startswith("xl/media/") and name.lower() not in referenced:
-            replacements[name] = None
+    dropped = [name for name in final_names if name.lower().startswith("xl/media/") and name.lower() not in referenced]
+    if not dropped:
+        return
+    for name in dropped:
+        replacements[name] = None
+    # An <Override> for a part that is no longer in the package is a dangling content type.
+    content_types = replacements.get("[Content_Types].xml")
+    if content_types is None:
+        raw = read_zip_entry(xlsx_bytes, "[Content_Types].xml")
+        content_types = raw.decode("utf-8", errors="replace") if raw else None
+    if isinstance(content_types, bytes):
+        content_types = content_types.decode("utf-8", errors="replace")
+    if content_types:
+        gone = {"/" + name.lower() for name in dropped}
+        cleaned = re.sub(
+            r'<Override\b[^>]*\bPartName\s*=\s*["\']([^"\']+)["\'][^>]*/>',
+            lambda m: "" if url_unquote(m.group(1)).lower() in gone else m.group(0),
+            content_types,
+            flags=re.IGNORECASE,
+        )
+        if cleaned != content_types:
+            replacements["[Content_Types].xml"] = cleaned
 
 
 # Một lần mở XLSX đọc đi đọc lại cùng một sheet (lan06: sheet3 ~76 MB, hơn mười helper).

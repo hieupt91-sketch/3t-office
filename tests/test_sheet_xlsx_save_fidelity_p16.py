@@ -36,6 +36,24 @@ class SheetUnreferencedMediaTests(unittest.TestCase):
         patcher._drop_unreferenced_media_step(xlsx, replacements)
         self.assertEqual(replacements, {"xl/media/image1.png": None})
 
+    def test_dropped_media_override_removed_from_content_types(self):
+        types = (
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/media/image1.png" ContentType="image/png"/>'
+            '<Override PartName="/xl/media/image2.png" ContentType="image/png"/></Types>'
+        )
+        rels = '<Relationships><Relationship Id="r" Target="../media/image2.png"/></Relationships>'
+        xlsx = package({
+            "[Content_Types].xml": types, "xl/drawings/_rels/drawing1.xml.rels": rels,
+            "xl/media/image1.png": b"orphan", "xl/media/image2.png": b"used",
+        })
+        replacements: dict = {}
+        patcher._drop_unreferenced_media_step(xlsx, replacements)
+        self.assertIsNone(replacements["xl/media/image1.png"])
+        self.assertNotIn("/xl/media/image1.png", replacements["[Content_Types].xml"])
+        self.assertIn("/xl/media/image2.png", replacements["[Content_Types].xml"])
+
     def test_media_referenced_by_pending_replacement_rels_is_kept(self):
         xlsx = package({"xl/media/image1.png": b"x", "xl/drawings/_rels/drawing1.xml.rels": "<Relationships/>"})
         replacements = {"xl/drawings/_rels/drawing1.xml.rels": '<Relationships><Relationship Id="r" Target="../media/image1.png"/></Relationships>'}
