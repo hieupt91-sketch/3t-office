@@ -2610,6 +2610,9 @@ export class AppShell {
   _updateDocumentTitle() {
     const title = this.documentName ? `${this.documentName} — ${this.appTitle}` : this.appTitle;
     if (typeof document !== "undefined") document.title = title;
+    // P19: tên tệp dài bị cắt bằng "…" trên tab (shell.css) → tooltip giữ tên đầy đủ.
+    const tabNameEl = this.rootEl?.querySelector?.(".vno-doc-tab span");
+    if (tabNameEl?.setAttribute) tabNameEl.setAttribute("title", this.documentName || "");
     globalUnoBridge.setWindowTitle(title).catch(() => false);
   }
 
