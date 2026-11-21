@@ -1085,6 +1085,15 @@ li.vno-page-auto-gap {
   text-align: left;
 }
 
+/* Danh sách tạo bằng nút Dấu đầu dòng/Đánh số (chưa có thụt lề riêng từ DOCX): thụt 1,27 cm mỗi cấp như Word
+   và như tệp sau khi lưu (LibreOffice ghi li margin-left 1,25 cm). Reset `* { padding: 0 }` của shell làm chữ
+   danh sách nằm sát lề, dấu đầu dòng tràn ra lề trái và cấp 2 không thụt vào. Danh sách nhập từ DOCX đã có
+   margin-left trên <li> và danh sách đa cấp có quy tắc riêng nên không bị cộng dồn. */
+.vno-writer-body :is(ul, ol):not([class*="vno-ml-"], [data-vno-multilevel-config], [style*="margin-left"], [style*="padding-left"]):not(:has(> li[style*="margin-left"], > li[style*="padding-left"])),
+.vno-print-preview-body :is(ul, ol):not([class*="vno-ml-"], [data-vno-multilevel-config], [style*="margin-left"], [style*="padding-left"]):not(:has(> li[style*="margin-left"], > li[style*="padding-left"])) {
+  padding-left: 1.27cm;
+}
+
 /* Multilevel list canvas markers (3 levels). Class is the persist key; FODT uses LMulti*. */
 .vno-writer-page ol.vno-ml-decimal,
 .vno-writer-page ol.vno-ml-letter,
