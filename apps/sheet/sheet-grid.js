@@ -1556,7 +1556,12 @@ export class SheetGridController {
 
   _ensureRowTopsCache(sheetName = this.activeSheet) {
     if (!this._rowTopsCache) this._rowTopsCache = {};
-    if (!this._rowTopsCache[sheetName] || !this._rowTopsCache[sheetName].valid) {
+    const cached = this._rowTopsCache[sheetName];
+    // Bộ đệm phải được dựng lại khi số hàng thay đổi: tổng chiều cao cộng phần đuôi
+    // (count - limit) * rowHeight theo rowCount LÚC DỰNG. Lỗi thật (lan14.xlsx): bộ đệm dựng khi
+    // rowCount còn 1.048.576, sau đó trình mở tệp hạ rowCount xuống ~33.700 -> tổng 26 triệu px
+    // trong khi các hàng thật chỉ cao ~2.500 px, khoảng đệm dưới khổng lồ và vị trí cuộn nhảy loạn.
+    if (!cached || !cached.valid || cached.count !== (this.rowCount || MAX_ROW_COUNT)) {
       this._buildRowTopsCache(sheetName);
     }
     return this._rowTopsCache[sheetName];
@@ -1588,7 +1593,7 @@ export class SheetGridController {
     }
     const totalHeight = tops[limit + 1] + (count - limit) * this.rowHeight;
     if (!this._rowTopsCache) this._rowTopsCache = {};
-    this._rowTopsCache[sheetName] = { tops, limit, totalHeight, valid: true };
+    this._rowTopsCache[sheetName] = { tops, limit, totalHeight, count, valid: true };
     return this._rowTopsCache[sheetName];
   }
 
@@ -6695,8 +6700,11 @@ export class SheetGridController {
     // Cập nhật khoảng cách cuộn ảo - loại trừ các hàng cố định (freeze) khỏi
     // vùng đệm phía trên, vì chúng luôn được dựng riêng bên dưới, không nằm
     // trong cửa sổ ảo hóa theo cuộn.
-    const topHeight = frozenRows > 0 && startRow > frozenRows
-      ? this._rowTop(startRow) - this._rowBottom(frozenRows)
+    // Các hàng 1..frozenRows luôn nằm TRƯỚC topSpacer, nên topSpacer chỉ phủ các hàng
+    // frozenRows+1..startRow-1. Dùng _rowTop (đã tính hàng ẩn = 0) thay cho _rowBottom
+    // (cộng cả chiều cao hàng cố định cuối dù hàng đó bị ẩn).
+    const topHeight = frozenRows > 0
+      ? Math.max(0, this._rowTop(Math.max(startRow, frozenRows + 1)) - this._rowTop(frozenRows + 1))
       : this._rowTop(startRow);
     const bottomHeight = Math.max(0, this._totalHeight() - this._rowTop(endRow + 1));
     const topTd = this.topSpacer.querySelector("td");
@@ -6795,13 +6803,26 @@ export class SheetGridController {
 
     if (frozenRows === 0 && frozenCols === 0) return;
 
-    // Offset dọc tích lũy cho từng hàng cố định, cộng thêm 24px chiều cao
-    // header cột (luôn sticky top:0 riêng, không nằm trong tbody ảo hóa).
+    // Offset dọc tích lũy cho từng hàng cố định, cộng thêm chiều cao header cột
+    // (luôn sticky top:0 riêng, không nằm trong tbody ảo hóa). Header cao hơn 24px khi
+    // đang lọc (nút lọc xuống dòng) nên đo thật khi có layout.
     const rowTops = new Map();
-    let rowTop = 24;
+    const measuredHeader = Number(this.theadRow?.offsetHeight);
+    let rowTop = measuredHeader > 0 ? measuredHeader : 24;
+    const frozenTrHeights = new Map();
+    if (frozenRows > 0) {
+      for (const tr of this.tbody.querySelectorAll("tr.vno-frozen-row")) {
+        const h = Number(tr.offsetHeight);
+        if (h > 0) frozenTrHeights.set(Number(tr.dataset.row), h);
+      }
+    }
     for (let r = 1; r <= frozenRows; r++) {
       rowTops.set(r, rowTop);
-      rowTop += this.getRowHeight(r);
+      // Hàng cố định bị ẩn (lọc/ẩn tay/gộp nhóm) không được dựng nên không chiếm chỗ.
+      // Lỗi thật (lan14.xlsx: 12 hàng cố định, hàng 1-7 ẩn): cộng cả chiều cao hàng ẩn làm
+      // khối tiêu đề dính ở top ~200px, vẽ đè GIỮA các hàng dữ liệu thay vì sát dưới tiêu đề cột.
+      // Hàng hiển thị dùng chiều cao THẬT đã vẽ (nội dung có thể làm hàng cao hơn giá trị lưu).
+      if (!this._isRowSkipped(r)) rowTop += frozenTrHeights.get(r) ?? this.getRowHeight(r);
     }
 
     // Offset ngang tích lũy cho từng cột cố định, cộng thêm 44px chiều rộng
