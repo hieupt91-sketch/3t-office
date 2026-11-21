@@ -266,6 +266,7 @@ import { runWriterDocxAuditTests } from "./unit/writer-docx-audit.test.js";
 import { runWriterDocFontSpacingTests } from "./unit/writer-doc-font-spacing.test.js";
 import { runWriterNumberingOracleQ83Tests } from "./unit/writer-numbering-oracle-q83.test.js";
 import { runWriterZoomWheelTests } from "./unit/writer-zoom-wheel.test.js";
+import { runWriterP20UserTestTests } from "./unit/writer-p20-user-test.test.js";
 import { runWriterLegacyKeepNextTests } from "./unit/writer-legacy-keep-next.test.js";
 import { runSheetDateValuesTests } from "./unit/sheet-date-values.test.js";
 import { runNotificationBarTests } from "./unit/notification-bar.test.js";
@@ -606,6 +607,7 @@ async function runAll() {
     { title: "213. CH-9.4 — PID ledger, orphan sweep an toàn và Help", runner: runCh9ProcessCleanupTests },
     { title: "214. CH-9.5 — JSONL hiệu năng, Options bridge, rotation và Help", runner: runCh9PerformanceLogTests },
     { title: "215. Unit Tests — VN Writer Ctrl+wheel zoom", runner: runWriterZoomWheelTests },
+    { title: "215b. Unit Tests — VN Writer P20: lỗi kiểm thử như người dùng (danh sách, bảng, thu phóng, dán, đầu/chân trang)", runner: runWriterP20UserTestTests },
     { title: "216. Unit Tests — VN Writer table controls, move handle, drag resize and contextual ribbon tabs", runner: runWriterTableControlsTests },
     { title: "217. Unit Tests — VN Writer picture resize handles, aspect ratio & wrap text", runner: runWriterPictureResizeWrapTests },
     { title: "218. Unit Tests — VN Writer numbered list restart at 1 and continue numbering", runner: runWriterNumberedListRestartTests },
