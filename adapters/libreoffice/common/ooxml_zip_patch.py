@@ -3932,7 +3932,12 @@ def _restore_normal_font_and_layout(
         
         # Restore row heights
         if row_heights is not None:
-            sheet_xml = _restore_row_heights(sheet_xml, row_heights)
+            source_custom_heights = None
+            if source_entry_path:
+                source_entry = read_zip_entry(source_xlsx_bytes, source_entry_path)
+                if source_entry:
+                    source_custom_heights = _source_custom_row_heights(source_entry.decode("utf-8", errors="replace"))
+            sheet_xml = _restore_row_heights(sheet_xml, row_heights, source_custom_heights)
 
         # S30b: hàng tự động (không customHeight trong file gốc) còn nguyên chiều cao lúc mở -> trả lại đúng
         # ht/không customHeight của file gốc (Excel tự tính lại khi mở; app chỉ hiển thị theo S30a)
@@ -5646,11 +5651,36 @@ def _restore_sheet_format_pr(sheet_xml: str, format_pr: dict) -> str:
     return sheet_xml[:anchor.start()] + f"<sheetFormatPr {attrs}/>" + sheet_xml[anchor.start():]
 
 
-def _restore_row_heights(sheet_xml: str, row_heights_cm: dict[int, float]) -> str:
+_ROW_HEIGHT_SNAP_PT = 0.8  # under one screen pixel (0.75 pt)
+
+
+def _source_custom_row_heights(source_sheet_xml: str) -> dict[int, str]:
+    """{row: ht text} of the source rows with customHeight (Excel's exact point value)."""
+    heights: dict[int, str] = {}
+    for match in re.finditer(r"<row\b([^>]*?)/?>", source_sheet_xml or "", re.IGNORECASE):
+        attrs = match.group(1)
+        if not re.search(r'\bcustomHeight="(?:1|true)"', attrs, re.IGNORECASE):
+            continue
+        row = re.search(r'\br="(\d+)"', attrs)
+        height = re.search(r'(?<![A-Za-z])ht="([^"]*)"', attrs)
+        if row and height:
+            heights[int(row.group(1))] = height.group(1)
+    return heights
+
+
+def _restore_row_heights(
+    sheet_xml: str, row_heights_cm: dict[int, float], source_heights: dict[int, str] | None = None
+) -> str:
     """Restore row heights in worksheet XML.
-    
+
     Formula: pt = height_cm * 72 / 2.54
+
+    P16: the app keeps row heights in whole screen pixels, so an untouched custom row of
+    17.1 pt came back as 16.5 pt (21/11: 33 607 rows of one LAN workbook, 11 of 28 files) and
+    Excel paginates differently. A height within one pixel of the source row's custom ``ht`` is
+    that rounding, not an edit: write the source value back.
     """
+    source_heights = source_heights or {}
     # Find row elements and update ht attribute
     def replace_row(match: re.Match) -> str:
         attrs_str = match.group(1)
@@ -5662,11 +5692,19 @@ def _restore_row_heights(sheet_xml: str, row_heights_cm: dict[int, float]) -> st
             return match.group(0)
         height_cm = row_heights_cm[row_num]
         height_pt = height_cm * 72 / 2.54
+        height_text = f"{height_pt:.2f}"
+        source_text = source_heights.get(row_num)
+        if source_text is not None:
+            try:
+                if abs(float(source_text) - height_pt) < _ROW_HEIGHT_SNAP_PT:
+                    height_text = source_text
+            except ValueError:
+                pass
         # Update or add ht attribute
         # `\b` keeps customHeight="…" untouched (Excel rejects a non-boolean value there).
-        new_attrs = re.sub(r'(?<![A-Za-z])ht\s*=\s*"[^"]*"', f'ht="{height_pt:.2f}"', attrs_str, flags=re.IGNORECASE)
+        new_attrs = re.sub(r'(?<![A-Za-z])ht\s*=\s*"[^"]*"', f'ht="{height_text}"', attrs_str, flags=re.IGNORECASE)
         if not re.search(r'(?<![A-Za-z])ht=', new_attrs):
-            new_attrs += f' ht="{height_pt:.2f}"'
+            new_attrs += f' ht="{height_text}"'
         # Also set customHeight="1" if not present
         if 'customHeight=' not in new_attrs:
             new_attrs += ' customHeight="1"'
@@ -9997,9 +10035,49 @@ def postprocess_sheet_xlsx(
         if next_workbook_xml != workbook_xml:
             replacements[XLSX_WORKBOOK_ENTRY] = next_workbook_xml
 
+    if source_xlsx_bytes:
+        try:
+            _drop_unreferenced_media_step(xlsx_bytes, replacements)
+        except Exception:
+            pass
+
     if not replacements:
         return xlsx_bytes
     return patch_ooxml_zip(xlsx_bytes, replacements)
+
+
+def _drop_unreferenced_media_step(xlsx_bytes: bytes, replacements: dict) -> None:
+    """P16: drawings restored from the source package bring their own ``vnosrc_`` media, while the
+    LibreOffice copies stay in xl/media with no relationship pointing at them — every saved LAN
+    workbook with pictures came out about twice its size (21/11: 14 of 28, e.g. 10 MB -> 20 MB).
+    Drop xl/media parts that no relationship part of the final package targets."""
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as package:
+        names = [item.filename for item in package.infolist() if not item.is_dir()]
+        final_names = {name for name in names if replacements.get(name, "") is not None} | {
+            name for name, payload in replacements.items() if payload is not None
+        }
+        referenced: set[str] = set()
+        for name in final_names:
+            if not name.endswith(".rels"):
+                continue
+            payload = replacements.get(name)
+            if payload is None:
+                payload = package.read(name) if name in names else b""
+            rels_xml = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else str(payload)
+            folder = name.rsplit("/_rels/", 1)[0] if "/_rels/" in name else ""
+            for match in re.finditer(r"<Relationship\b([^>]*)>", rels_xml, re.IGNORECASE):
+                attrs = match.group(1)
+                if re.search(r'TargetMode\s*=\s*["\']External["\']', attrs, re.IGNORECASE):
+                    continue
+                target = re.search(r'\bTarget\s*=\s*["\']([^"\']+)["\']', attrs, re.IGNORECASE)
+                if not target:
+                    continue
+                value = url_unquote(target.group(1))
+                full = value.lstrip("/") if value.startswith("/") else posixpath.normpath(posixpath.join(folder, value))
+                referenced.add(full.lower())
+    for name in final_names:
+        if name.lower().startswith("xl/media/") and name.lower() not in referenced:
+            replacements[name] = None
 
 
 # Một lần mở XLSX đọc đi đọc lại cùng một sheet (lan06: sheet3 ~76 MB, hơn mười helper).
