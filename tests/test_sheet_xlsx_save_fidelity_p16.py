@@ -89,6 +89,15 @@ class SheetRowHeightSnapTests(unittest.TestCase):
         self.assertIn('<row r="2" ht="40.00" customHeight="1">', out)
         self.assertIn('<row r="3" ht="15">', out)
 
+    def test_neighbour_height_after_row_insert_is_not_snapped(self):
+        # Row inserted above: saved row 1 now holds the 16.5 pt row; the source row 1 was 15.8 pt.
+        source = '<worksheet><sheetData><row r="1" ht="15.8" customHeight="1"/></sheetData></worksheet>'
+        out = patcher._restore_row_heights(
+            '<worksheet><sheetData><row r="1" ht="16.5" customHeight="1"/></sheetData></worksheet>',
+            {1: cm(16.5)}, patcher._source_custom_row_heights(source),
+        )
+        self.assertIn('ht="16.50"', out)
+
     def test_without_source_keeps_previous_behaviour(self):
         out = patcher._restore_row_heights(SAVED, {1: cm(16.5)})
         self.assertIn('<row r="1" ht="16.50" customHeight="1">', out)

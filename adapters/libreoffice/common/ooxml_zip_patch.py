@@ -5651,7 +5651,16 @@ def _restore_sheet_format_pr(sheet_xml: str, format_pr: dict) -> str:
     return sheet_xml[:anchor.start()] + f"<sheetFormatPr {attrs}/>" + sheet_xml[anchor.start():]
 
 
-_ROW_HEIGHT_SNAP_PT = 0.8  # under one screen pixel (0.75 pt)
+def _row_height_is_pixel_rounding(source_pt: float, saved_pt: float) -> bool:
+    """True when ``saved_pt`` is exactly the source height snapped to whole 96-dpi pixels
+    (floor or round), i.e. the app's display rounding of that same row and not an edit or a
+    neighbouring row moved by an inserted row (21/11 scenario c: a 0.8 pt window snapped a
+    shifted row to its neighbour's height)."""
+    pixels = source_pt * 4 / 3
+    for snapped in (math.floor(pixels + 1e-6), round(pixels)):
+        if abs(snapped * 0.75 - saved_pt) < 0.02:
+            return abs(source_pt - saved_pt) > 1e-6
+    return False
 
 
 def _source_custom_row_heights(source_sheet_xml: str) -> dict[int, str]:
@@ -5696,7 +5705,7 @@ def _restore_row_heights(
         source_text = source_heights.get(row_num)
         if source_text is not None:
             try:
-                if abs(float(source_text) - height_pt) < _ROW_HEIGHT_SNAP_PT:
+                if _row_height_is_pixel_rounding(float(source_text), height_pt):
                     height_text = source_text
             except ValueError:
                 pass
