@@ -129,6 +129,13 @@ export class SlidesAdapter {
     this.isFinal = false;
   }
 
+  /**
+   * P19: Writer/Sheet lưu đường dẫn tệp ở `_sourcePath`, Slides ở `sourceFilePath`. Công cụ đo/kiểm thử chờ
+   * `adapter._sourcePath` khớp tệp vừa mở thì với Slides luôn chờ mãi (tưởng "mở không xong"). Bí danh cùng giá trị.
+   */
+  get _sourcePath() { return this.sourceFilePath || null; }
+  set _sourcePath(value) { this.sourceFilePath = value || ""; }
+
   /** Gắn tham chiếu AppShell — xem chú thích trong WriterAdapter.setShell(). */
   setShell(shell) {
     this.shell = shell;
