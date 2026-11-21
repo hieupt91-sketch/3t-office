@@ -1022,6 +1022,30 @@ export class WriterAdapter {
   }
 
   /**
+   * Enter trên mục danh sách rỗng (thoát danh sách như Word) làm Chromium tạo <div> trần ngay dưới vùng soạn thảo
+   * vì dấu phân đoạn mặc định của trình duyệt là div: đoạn mới mất khoảng cách/giãn dòng của kiểu Bình thường và
+   * nút Dấu đầu dòng vẫn sáng. Đổi khối đó thành <p> (Bình thường) và giữ nguyên con trỏ.
+   */
+  _promoteBareDivAfterListExit() {
+    const root = this.bodyDom;
+    const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
+    if (!root || !selection?.rangeCount) return false;
+    const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
+    const block = anchor?.closest?.("div");
+    if (!block || block.parentElement !== root || block.attributes.length) return false;
+    const paragraph = document.createElement("p");
+    while (block.firstChild) paragraph.appendChild(block.firstChild);
+    if (!paragraph.firstChild) paragraph.appendChild(document.createElement("br"));
+    block.replaceWith(paragraph);
+    const range = document.createRange();
+    range.setStart(paragraph, 0);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  }
+
+  /**
    * Giữ hành vi nhập liên tục giống Writer/Word ở ranh giới một vùng vừa được định
    * dạng. Chromium đặt caret ở trong thẻ <b> khi người dùng chọn một đoạn, Ctrl+B,
    * nhấn mũi tên phải rồi gõ tiếp; nếu không can thiệp, chữ mới bị in đậm ngoài ý
@@ -1034,6 +1058,7 @@ export class WriterAdapter {
         const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
         const anchor = selection?.anchorNode?.nodeType === 1 ? selection.anchorNode : selection?.anchorNode?.parentElement;
         this._normalizeParagraphAfterHeading = Boolean(anchor?.closest?.("h1,h2,h3") && this.bodyDom.contains(anchor));
+        this._insertParagraphFromListItem = Boolean(anchor?.closest?.("li") && this.bodyDom.contains(anchor));
       }
       if (!this._resetInlineFormattingOnNextInput) return;
       if (event.inputType !== "insertText" && event.inputType !== "insertCompositionText") return;
@@ -1049,6 +1074,10 @@ export class WriterAdapter {
     this.bodyDom.addEventListener("beforeinput", this._workflowBeforeInputHandler);
 
     this._workflowInputHandler = (event) => {
+      if (event.inputType === "insertParagraph" && this._insertParagraphFromListItem) {
+        this._insertParagraphFromListItem = false;
+        this._promoteBareDivAfterListExit();
+      }
       if (event.inputType !== "insertParagraph" || !this._normalizeParagraphAfterHeading) return;
       this._normalizeParagraphAfterHeading = false;
       try {
