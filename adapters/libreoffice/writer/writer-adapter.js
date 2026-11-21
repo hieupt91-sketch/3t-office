@@ -21124,6 +21124,7 @@ export class WriterAdapter {
 
       const canInsertGaps = typeof this.bodyDom.insertBefore === "function" && typeof document.createElement === "function";
       const innerGapEls = [];
+      const bodyGapEls = [];
       for (const { el, soft, kind, table } of canInsertGaps ? gapBeforeEls : []) {
         let gap;
         if (kind === "tr") {
@@ -21145,8 +21146,10 @@ export class WriterAdapter {
         gap.setAttribute("data-vno-soft-break", soft ? "true" : "false");
         if (el.parentNode && typeof el.parentNode.insertBefore === "function") el.parentNode.insertBefore(gap, el);
         if (kind === "tr" || kind === "li") innerGapEls.push(kind === "tr" ? gap.firstElementChild : gap);
+        else bodyGapEls.push(gap);
       }
       this._bleedInnerPageGaps(innerGapEls);
+      this._bleedBodyPageGaps(bodyGapEls);
 
       this._alignPageRelativeFloats();
 
@@ -21221,6 +21224,30 @@ export class WriterAdapter {
       } catch {}
     }
     return best;
+  }
+
+  /**
+   * P17 (21/11, ảnh chụp bản cài 0.9.13 trên d07): dải ngắt trang thân văn bản dùng lề âm cố định -113/-56px (lề 3/1,5 cm
+   * của mẫu NĐ30), nên với tài liệu nhập có lề khác dải thò ra bên trái và hụt bên phải trang. Đo lề thật của thân so với
+   * mép `.vno-writer-page` (đổi về px CSS khi đang thu phóng) rồi đặt --vno-gap-left/right cho CSS. Chỉ đổi chiều ngang,
+   * không đổi chiều cao dải nên phân trang không xê dịch.
+   */
+  _bleedBodyPageGaps(gaps) {
+    if (!gaps?.length || typeof this.bodyDom?.closest !== "function" || typeof this.bodyDom.getBoundingClientRect !== "function") return;
+    const page = this.bodyDom.closest(".vno-writer-page");
+    if (!page || typeof page.getBoundingClientRect !== "function") return;
+    const pageRect = page.getBoundingClientRect();
+    const bodyRect = this.bodyDom.getBoundingClientRect();
+    if (!(pageRect.width > 0) || !(bodyRect.width > 0)) return;
+    const scale = page.offsetWidth > 0 ? page.offsetWidth / pageRect.width : 1;
+    const left = Math.round((pageRect.left - bodyRect.left) * scale);
+    const right = Math.round((pageRect.right - bodyRect.right) * scale);
+    if (left > 0 || right < 0) return; // thân không nằm trong trang: giữ giá trị mặc định
+    for (const gap of gaps) {
+      if (!gap?.style?.setProperty) continue;
+      gap.style.setProperty("--vno-gap-left", `${left}px`);
+      gap.style.setProperty("--vno-gap-right", `${-right}px`);
+    }
   }
 
   _bleedInnerPageGaps(cells) {

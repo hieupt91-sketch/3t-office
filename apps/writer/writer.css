@@ -871,11 +871,13 @@
   border-color: #334155;
 }
 
+/* P17: lề ngang = lề thật của trang (--vno-gap-left/right do _bleedBodyPageGaps đo; mặc định là lề mẫu NĐ30) để dải
+   phủ đúng hai mép trang -> hai tờ giấy rời nhau. Chiều cao giữ nguyên (phân trang không đổi). */
 .vno-page-auto-gap {
   height: 64px;
-  margin: 16px -56px 16px -113px;
+  margin: 16px var(--vno-gap-right, -56px) 16px var(--vno-gap-left, -113px);
   background: var(--vno-bg-app);
-  box-shadow: inset 0 6px 8px -6px rgba(15, 23, 42, 0.25), inset 0 -6px 8px -6px rgba(15, 23, 42, 0.25);
+  box-shadow: inset 0 7px 6px -5px rgba(15, 23, 42, 0.22), inset 0 -7px 6px -5px rgba(15, 23, 42, 0.16);
   user-select: none;
   pointer-events: none;
 }
