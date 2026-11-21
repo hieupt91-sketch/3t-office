@@ -87,7 +87,17 @@ try {
             exit 21
         }
         'Unblock' {
-            Get-ChildItem -LiteralPath $InstallDir -File -Force -Recurse | Unblock-File -ErrorAction Stop
+            # Best effort (P17, 21/11/2026): files written by this installer never carry the download mark, so one
+            # unreadable leftover (e.g. a >260-char *.vno-restore-tmp left by a rolled-back update under app\seed)
+            # must not abort the whole install. Use the \\?\ prefix so long paths are reachable on PowerShell 5.1.
+            $root = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+            if (-not $root.StartsWith('\\?\')) {
+                if ($root.StartsWith('\\')) { $root = '\\?\UNC\' + $root.Substring(2) } else { $root = '\\?\' + $root }
+            }
+            $files = @(Get-ChildItem -LiteralPath $root -File -Force -Recurse -ErrorAction SilentlyContinue)
+            foreach ($file in $files) {
+                try { Unblock-File -LiteralPath $file.FullName -ErrorAction Stop } catch { }
+            }
             exit 0
         }
     }
