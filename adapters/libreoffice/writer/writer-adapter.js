@@ -4708,7 +4708,7 @@ export class WriterAdapter {
   _paragraphPropsFingerprint(element) {
     if (!element) return "";
     const ignored = new Set([
-      "id", "data-vno-src-hash", "data-vno-src-props", "data-vno-untouched", "data-vno-edited", "data-vno-keep-next",
+      "id", "data-vno-src-hash", "data-vno-src-props", "data-vno-untouched", "data-vno-edited", "data-vno-ppr-same", "data-vno-keep-next",
       "data-vno-src-rows", "data-vno-src-idx", "data-vno-src-cells", "data-vno-src-w",
     ]);
     const parts = [];
@@ -4850,6 +4850,9 @@ export class WriterAdapter {
       } else {
         element.removeAttribute?.("data-vno-untouched");
         element.setAttribute?.("data-vno-edited", "1");
+        // P14: đoạn nhập từ DOCX chỉ bị sửa CHỮ (thuộc tính cấp đoạn không đổi) → bước lưu lấy lại pPr nguồn
+        // (kiểu đoạn, cách đoạn, thụt lề, giãn dòng) thay cho pPr LibreOffice dựng lại từ HTML.
+        if (sourceHash && sourceProps && propsUnchanged) element.setAttribute?.("data-vno-ppr-same", "1");
         if (!element.getAttribute("id")) {
           element.setAttribute("id", `vno-edited-${index}`);
         } else {

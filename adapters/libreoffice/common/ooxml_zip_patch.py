@@ -21646,6 +21646,9 @@ def _paragraph_plain_text(paragraph_xml: str) -> str:
     parts = re.findall(r"<w:t\b[^>]*>([\s\S]*?)</w:t\s*>|(<w:tab\b[^>]*/>)", paragraph_xml, re.IGNORECASE)
     text = "".join(part[0] if part[0] else " " for part in parts)
     text = re.sub(r"<[^>]+>", "", text)
+    # P14 (d02/d04/d09…: đoạn chưa sửa có dấu " không được ghép với nguồn nên mất cách đoạn/kiểu gốc): Word ghi
+    # dấu " thô trong <w:t>, LibreOffice ghi &quot; — so chữ đã giải thực thể để hai bên cùng một khoá.
+    text = _unescape_xml(text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -21976,6 +21979,12 @@ def _restore_writer_matched_formatting(
         for name in (_writer_anchor_name(anchor) for anchor in _writer_paragraph_drawings(paragraph))
         if name
     }
+    source_carrier_counts: dict[str, int] = {}
+    for paragraph in original:
+        for anchor in _writer_paragraph_drawings(paragraph):
+            name = _writer_anchor_name(anchor)
+            if name:
+                source_carrier_counts[name] = source_carrier_counts.get(name, 0) + 1
     # Empty paragraphs are too ambiguous to overlay safely.
     rows, cols = len(original), len(converted)
     dp = [[0] * (cols + 1) for _ in range(rows + 1)]
@@ -22049,6 +22058,18 @@ def _restore_writer_matched_formatting(
             # The passthrough relocation pass has already rebuilt this empty
             # paragraph from its source pPr. A second, text-only LCS can pair
             # another equally empty carrier here and put its spacing back.
+            # P14 (d04: ảnh nổi trong ô bảng): relocation chỉ dựng lại đoạn neo
+            # ngoài bảng; đoạn neo trong ô còn pPr LibreOffice (Table Contents,
+            # cách sau 14,1pt). Khi cặp đoạn được chứng minh bằng đúng bộ tên
+            # hình (mỗi tên chỉ có một lần trong nguồn), lấy lại pPr nguồn.
+            if (source_carriers and None not in source_carriers
+                    and source_carriers == target_carriers
+                    and all(source_carrier_counts.get(name) == 1 for name in source_carriers)
+                    and "<w:sectPr" not in source_p and "<w:sectPr" not in target_p
+                    and _writer_direct_property(target_p, "pPr") != _writer_direct_property(source_p, "pPr")
+                    and re.search(r"<w:pStyle\b[^>]*w:val=[\"'](?:TableContents|BodyText|TextBody)[\"']",
+                                  _writer_direct_property(target_p, "pPr"), re.IGNORECASE)):
+                replacements[converted_index] = _writer_restore_selected_ppr(target_p, source_p)
             continue
         has_marker = bool(re.search(
             r'<w:bookmarkStart\b[^>]*\bw:name=["\']vno-untouched-\d+["\'][^>]*/?>',
@@ -22468,6 +22489,91 @@ def _writer_patch_edited_paragraphs(converted_xml: str, original_xml: str) -> st
         cursor = end
     pieces.append(converted_xml[cursor:])
     return "".join(pieces)
+
+
+def _writer_ppr_same_edited_indexes(source_html: str | None) -> set[str]:
+    """Chỉ số N của các đoạn `vno-edited-N` mà Writer đánh dấu `data-vno-ppr-same` (chỉ sửa chữ, không đổi đoạn)."""
+    indexes: set[str] = set()
+    if not source_html or "data-vno-ppr-same" not in source_html:
+        return indexes
+    for match in re.finditer(r"<(?:p|h[1-6])\b([^>]*)>(\s*<a\b[^>]*>)?", source_html, re.IGNORECASE):
+        attrs = match.group(1)
+        if not re.search(r"\bdata-vno-ppr-same\s*=\s*([\"'])1\1", attrs, re.IGNORECASE):
+            continue
+        found = re.search(r"\bid\s*=\s*[\"']vno-edited-(\d+)[\"']", attrs, re.IGNORECASE)
+        if not found and match.group(2):
+            found = re.search(r"\bname\s*=\s*[\"']vno-edited-(\d+)[\"']", match.group(2), re.IGNORECASE)
+        if found:
+            indexes.add(found.group(1))
+    return indexes
+
+
+def _writer_restore_edited_paragraph_ppr(converted_xml: str, original_xml: str, source_html: str | None) -> str:
+    """P14 (đo 21/11, kịch bản gõ vào mọi đoạn: đoạn đã sửa chữ mang pPr do LibreOffice dựng từ HTML — kiểu
+    "Body Text"/"Table Contents", cách sau 14,1pt, thụt lề làm tròn theo cm): với đoạn Writer báo chỉ sửa chữ
+    (data-vno-ppr-same), ghép với đoạn nguồn cùng vị trí trong khối thay thế dài bằng nhau (chữ giống ≥ 50%) rồi
+    lấy lại pPr nguồn như đoạn chưa sửa. Run (định dạng ký tự người dùng có thể đã đổi) giữ nguyên bản chuyển đổi."""
+    import difflib
+
+    wanted = _writer_ppr_same_edited_indexes(source_html)
+    if not wanted:
+        return converted_xml
+    converted_ranges = _document_paragraph_ranges(converted_xml)
+    original_ranges = _document_paragraph_ranges(original_xml)
+    converted = [converted_xml[start:end] for start, end in converted_ranges]
+    original = [original_xml[start:end] for start, end in original_ranges]
+    marker_re = re.compile(
+        r'<w:bookmarkStart\b[^>]*\bw:name=["\']vno-edited-(\d+)["\'][^>]*/?>', re.IGNORECASE,
+    )
+    original_keys = [_paragraph_plain_text(p) for p in original]
+    converted_keys = [_paragraph_plain_text(p) for p in converted]
+
+    def table_style_at(xml: str, tables: list[tuple[int, int]], position: int) -> str | None:
+        """tblStyle của bảng chứa vị trí (bảng trong cùng); None = không nằm trong bảng."""
+        enclosing = [(s, e) for s, e in tables if s < position < e]
+        if not enclosing:
+            return None
+        start, end = max(enclosing, key=lambda item: item[0])
+        tbl_pr = re.search(r"<w:tblPr\b[\s\S]*?</w:tblPr\s*>", xml[start:end], re.IGNORECASE)
+        style = re.search(r'<w:tblStyle\b[^>]*w:val=["\']([^"\']*)["\']', tbl_pr.group(0) if tbl_pr else "", re.IGNORECASE)
+        return style.group(1) if style else ""
+
+    converted_tables = _xml_element_ranges(converted_xml, "w:tbl")
+    original_tables = _xml_element_ranges(original_xml, "w:tbl")
+    replacements: dict[int, str] = {}
+    matcher = difflib.SequenceMatcher(None, original_keys, converted_keys, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "replace" or (i2 - i1) != (j2 - j1):
+            continue
+        for source_index, target_index in zip(range(i1, i2), range(j1, j2)):
+            target_p = converted[target_index]
+            markers = set(marker_re.findall(target_p))
+            if not markers or not markers & wanted:
+                continue
+            # Đoạn trong ô bảng kế thừa pPr của kiểu bảng (TableGrid: giãn dòng đơn…). Khi bảng của bản lưu chưa
+            # được lấy lại kiểu bảng nguồn (d13: sửa mọi ô → khoá chữ bảng đổi), pPr LibreOffice ghi rõ giãn dòng
+            # đang thay cho kiểu bảng ấy → giữ nguyên, không lấy pPr nguồn.
+            if table_style_at(converted_xml, converted_tables, converted_ranges[target_index][0]) != table_style_at(
+                    original_xml, original_tables, original_ranges[source_index][0]):
+                continue
+            source_p = original[source_index]
+            source_key, target_key = original_keys[source_index], converted_keys[target_index]
+            if not source_key or not target_key:
+                continue
+            if "<w:sectPr" in source_p or "<w:sectPr" in target_p:
+                continue
+            if difflib.SequenceMatcher(None, source_key, target_key, autojunk=False).ratio() < 0.5:
+                continue
+            restored = _writer_restore_selected_ppr(target_p, source_p)
+            if restored != target_p:
+                replacements[target_index] = restored
+    if not replacements:
+        return converted_xml
+    result = converted_xml
+    for index in sorted(replacements, reverse=True):
+        start, end = converted_ranges[index]
+        result = result[:start] + replacements[index] + result[end:]
+    return result
 
 
 def _remove_writer_untouched_bookmarks(xml: str) -> str:
@@ -24673,11 +24779,54 @@ def _writer_view_mode_from_html(source_html: str | None) -> str | None:
     return view_map.get(mode_val)
 
 
+# CT_Settings elements that follow w:compat, in schema order (ECMA-376 Part 1 wml.xsd).
+_SETTINGS_AFTER_COMPAT_ORDER = (
+    "docVars", "rsids", "mathPr", "attachedSchema", "themeFontLang", "clrSchemeMapping",
+    "doNotIncludeSubdocsInStats", "doNotAutoCompressPictures", "forceUpgrade", "captions",
+    "readModeInkLockDown", "smartTagType", "schemaLibrary", "shapeDefaults", "doNotEmbedSmartTags",
+    "decimalSymbol", "listSeparator",
+)
+
+
+def _writer_copy_source_late_settings(settings_xml: str, source_settings_xml: str) -> str:
+    """P14 (d07: 379 đoạn đổi phông Times New Roman → Calibri Light khi mở bằng Word): phông chủ đề
+    (asciiTheme="majorHAnsi"…) được Word chọn theo <w:themeFontLang> — với vi-VN, theme1.xml cho chữ Việt dùng
+    Times New Roman. LibreOffice bỏ phần tử này (và clrSchemeMapping, decimalSymbol, listSeparator) khi ghi
+    settings.xml. Lấy lại từ nguồn khi bản lưu không có, chèn đúng vị trí theo schema."""
+    result = settings_xml
+    for tag in ("themeFontLang", "clrSchemeMapping", "decimalSymbol", "listSeparator"):
+        source_element = re.search(rf"<w:{tag}\b[^>]*/>", source_settings_xml or "")
+        if not source_element or re.search(rf"<w:{tag}\b", result):
+            continue
+        followers = _SETTINGS_AFTER_COMPAT_ORDER[_SETTINGS_AFTER_COMPAT_ORDER.index(tag) + 1:]
+        positions = [
+            match.start()
+            for name in followers
+            for match in [re.search(rf"<w:{name}\b", result)]
+            if match
+        ]
+        extension = re.search(r"<w1[45]:\w+\b", result)
+        if extension:
+            positions.append(extension.start())
+        if positions:
+            at = min(positions)
+        else:
+            closing = result.rfind("</w:settings>")
+            if closing < 0:
+                continue
+            at = closing
+        result = result[:at] + source_element.group(0) + result[at:]
+    return result
+
+
 def _writer_apply_view_mode_to_settings(settings_xml: str, source_html: str | None) -> str:
     """WORD-W2: Sync view mode (Outline / Draft / Web / Print) into word/settings.xml."""
     target_view = _writer_view_mode_from_html(source_html)
     if not target_view:
-        return settings_xml
+        # P14 (đo 21/11: 19/19 tệp LAN sửa-rồi-lưu đều mở trong Word ở chế độ Bố cục Web): bộ nhập HTML của
+        # LibreOffice gắn <w:view w:val="web"/>. Không có dấu chế độ xem nghĩa là người dùng đang ở Bố cục in
+        # (mặc định của Word khi không có w:view) → bỏ dấu web do LibreOffice thêm.
+        return re.sub(r'<w:view\b[^>]*\bw:val=["\']web["\'][^>]*/>', "", settings_xml, flags=re.IGNORECASE)
     if re.search(r"<w:view\b[^>]*/>", settings_xml, re.IGNORECASE):
         return re.sub(r"<w:view\b[^>]*/>", f'<w:view w:val="{target_view}"/>', settings_xml, count=1, flags=re.IGNORECASE)
     elif "</w:settings>" in settings_xml:
@@ -24971,6 +25120,7 @@ def postprocess_writer_docx(
         original_xml, new_xml, source_html or "",
     )
     new_xml = _writer_patch_edited_paragraphs(new_xml, original_xml)
+    new_xml = _writer_restore_edited_paragraph_ppr(new_xml, original_xml, source_html)
     new_xml = _restore_untouched_writer_equations(new_xml, original_xml)
     new_xml = _remove_writer_untouched_bookmarks(new_xml)
     new_xml = _writer_unique_docpr_ids(new_xml)
@@ -24998,7 +25148,7 @@ def postprocess_writer_docx(
         )
     )
     if source_html and ("data-vno-outline" in source_html or "<h" in source_html.lower() or "data-vno-collapsed" in source_html):
-        new_xml = _writer_restore_created_paragraph_css(new_xml, source_html)
+        new_xml = _writer_restore_created_paragraph_css(new_xml, source_html, original_xml)
     # CSS restoration can reintroduce pageBreakBefore on an empty paragraph
     # immediately before a source manual break, so collapse only after that pass.
     new_xml = _writer_collapse_consecutive_page_breaks(new_xml, original_xml)
@@ -25063,6 +25213,7 @@ def postprocess_writer_docx(
                         new_settings = new_settings.replace("<w:compat>", src_tag.group(0) + "<w:compat>", 1)
             elif tag in ("autoHyphenation", "evenAndOddHeaders", "mirrorMargins"):
                 new_settings = dst_re.sub("", new_settings)
+        new_settings = _writer_copy_source_late_settings(new_settings, source_settings_xml)
         if new_settings != settings_xml:
             replacements["word/settings.xml"] = new_settings.encode("utf-8")
 
@@ -26019,7 +26170,7 @@ def _writer_tabs_xml(value: str) -> str:
     return "<w:tabs>" + "".join(xml for _, xml in items) + "</w:tabs>" if items else ""
 
 
-def _writer_restore_created_paragraph_css(document_xml: str, source_html: str) -> str:
+def _writer_restore_created_paragraph_css(document_xml: str, source_html: str, original_xml: str | None = None) -> str:
     """Restore basic paragraph properties that LibreOffice's HTML filter drops."""
     by_text: dict[str, dict[str, str]] = {}
 
@@ -26042,6 +26193,10 @@ def _writer_restore_created_paragraph_css(document_xml: str, source_html: str) -
         h_match = re.match(r"^h([1-6])$", tag_name)
         if not style_match and not tabs_match and not outline_match and not collapsed_match and not h_match:
             continue
+        # P14 (d09: 33 đoạn chưa sửa mất cách đoạn sau 10pt, thụt 990 → 992): đoạn nhập từ DOCX mà người dùng chưa
+        # sửa (hoặc chỉ sửa chữ) thường đã được lấy lại pPr NGUỒN ở bước trước; CSS của nó chỉ là bản LibreOffice
+        # dựng lại (lề làm tròn theo cm, margin 0 thay cho kế thừa kiểu) nên không được ghi đè lên đoạn đã khôi phục.
+        protected = bool(re.search(r"\bdata-vno-(?:untouched|ppr-same)\s*=\s*([\"'])1\1", attrs, re.IGNORECASE))
         text = re.sub(r"\s+", " ", _writer_html_plain(inner)).strip()
         if not text:
             continue
@@ -26096,7 +26251,23 @@ def _writer_restore_created_paragraph_css(document_xml: str, source_html: str) -
             if twips is not None:
                 properties["right_indent_twips"] = twips
         if properties:
+            if protected:
+                properties["_protected"] = "1"
             by_text[text] = properties
+
+    css_children = ("pStyle", "jc", "tabs", "outlineLvl", "ind", "spacing")
+
+    def css_signature(paragraph: str) -> tuple[str, ...]:
+        ppr = _writer_direct_property(paragraph, "pPr")
+        return tuple(_writer_direct_property(ppr, child) for child in css_children)
+
+    source_ppr_by_text: dict[str, set[tuple[str, ...]]] = {}
+    if original_xml:
+        for start, end in _document_paragraph_ranges(original_xml):
+            source_p = original_xml[start:end]
+            key = re.sub(r"\s+", " ", _paragraph_plain_text(source_p)).strip()
+            if key:
+                source_ppr_by_text.setdefault(key, set()).add(css_signature(source_p))
 
     def patch_paragraph(match: re.Match) -> str:
         paragraph = match.group(0)
@@ -26104,6 +26275,8 @@ def _writer_restore_created_paragraph_css(document_xml: str, source_html: str) -
         props = by_text.get(text)
         if not props:
             return paragraph
+        if props.get("_protected") and css_signature(paragraph) in source_ppr_by_text.get(text, ()):
+            return paragraph  # pPr đã là pPr nguồn của đúng đoạn chữ này
         if props.get("alignment"):
             paragraph = _writer_upsert_ppr_empty(paragraph, "jc", f'<w:jc w:val="{props["alignment"]}"/>')
         if props.get("tabs_xml"):
