@@ -50,6 +50,7 @@ import { runCloudProviderTests } from "./unit/cloud-providers.test.js";
 import { runSheetFileIoTests } from "./unit/sheet-file-io.test.js";
 import { runSheetOpenPayloadTests } from "./unit/sheet-open-payload.test.js";
 import { runSlidesFileIoTests } from "./unit/slides-file-io.test.js";
+import { runMobileDocumentHostTests } from "./unit/mobile-document-host.test.js";
 import { runMultiSheetTests } from "./unit/sheet-multi-sheet.test.js";
 import { runWriterCommentsTests } from "./unit/writer-comments.test.js";
 import { runSlidesAnimationsNotesTests } from "./unit/slides-animations-notes.test.js";
@@ -689,7 +690,8 @@ async function runAll() {
     { title: "279. Unit Tests — Q84 Sửa 4 lỗi giao diện từ đợt rà Q81", runner: runQ84UiPolishTests },
     { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests },
     { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests },
-    { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests }
+    { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests },
+    { title: "283. Unit Tests — IOS-1 Host tài liệu di động (OOXMLKit → Doc/Sheet/Slide, cổng lưu chỉ xem)", runner: runMobileDocumentHostTests }
   ];
 
   for (const suite of suites) {

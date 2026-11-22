@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "decision": "docs/sync/INBOX-MAC.md #16 (chủ duyệt 04/11/2026): Mac/iOS chỉ được bật lưu tệp đã sửa khi đạt CẢ Q77B lẫn M2b.",
+  "checkedOn": "2026-11-22",
+  "checkedAt": "origin/vn-main 0057a83d",
+  "gates": {
+    "Q77B": { "status": "NOT_PASS", "evidence": "Không có báo cáo/test/commit nào ghi Q77B PASS; Q77 chỉ chứng minh pass-through." },
+    "M2b": { "status": "NOT_PASS", "evidence": "docs/ios/M2B-PLAN-0611.md: A1+A2 xong, giai đoạn B chưa làm; chưa có tuyên bố đạt tiêu chí #15." }
+  },
+  "clearedEditKinds": []
+}

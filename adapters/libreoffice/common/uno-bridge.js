@@ -43,6 +43,21 @@ export class UnoBridge {
    * không có engine thật — UI phải biết sự thật để báo người dùng đúng.
    */
   async init() {
+    // Host gốc (vd. vỏ di động nhúng engine OOXML trong tiến trình) có thể cung cấp cùng hợp đồng phương thức
+    // như cầu nối Python qua `globalThis.__VNO_DOCUMENT_HOST__`. Chọn theo capability: có host thì dùng, không
+    // chờ pywebview; desktop không đặt biến này nên hành vi giữ nguyên.
+    const documentHost = globalThis.__VNO_DOCUMENT_HOST__;
+    if (!this.isConnected && documentHost && typeof documentHost.engine_status === "function") {
+      this.desktopApi = documentHost;
+      this.isConnected = true;
+      try {
+        const status = await documentHost.engine_status();
+        this.hasRealEngine = !!(status && status.available);
+      } catch (e) {
+        console.warn("[UnoBridge] Host tài liệu không trả được trạng thái engine:", e);
+      }
+      return;
+    }
     if (!this.isConnected && typeof window !== "undefined") {
       // pywebview chèn `window.pywebview.api` KHÔNG đồng bộ, thường VÀI TRĂM MILISECONDS
       // sau khi trang bắt đầu chạy script (đặc biệt trên backend WebView2 của Windows).

@@ -1,0 +1,51 @@
+[
+  {
+    "id": "common.mobile.openFiles",
+    "app": "common",
+    "commandIds": ["common.file.open"],
+    "title": "Mở tài liệu trên iPhone và iPad",
+    "summary": "3T Office trên iPhone/iPad mở tệp Word (.docx), Excel (.xlsx) và PowerPoint (.pptx) ngay trên máy, không cần mạng. Tài liệu nằm trong thư mục riêng của ứng dụng; bạn cũng có thể chọn tệp từ ứng dụng Tệp (Files).",
+    "ribbon": { "tab": "Màn hình Tài liệu", "group": "Danh sách tài liệu / Mở từ Tệp" },
+    "keywords": ["mở tệp", "mo tep", "iphone", "ipad", "di động", "files", "ứng dụng tệp", "docx", "xlsx", "pptx", "trên iphone của tôi", "ngoại tuyến", "offline"],
+    "steps": [
+      "Mở ứng dụng 3T Office. Màn hình đầu tiên là «Tài liệu», liệt kê các tệp .docx, .xlsx, .pptx đang có trong thư mục của ứng dụng, mỗi tệp kèm biểu tượng Doc, Sheet hoặc Slide.",
+      "Chạm vào tên tệp để mở. Tệp .docx mở bằng Doc, .xlsx bằng Sheet, .pptx bằng Slide. Màn hình «Đang mở tài liệu…» hiện trong lúc đọc tệp.",
+      "Mở tệp ở nơi khác: chạm «Mở từ Tệp» (biểu tượng thư mục ở góc trên). Hộp chọn tệp của iPhone/iPad hiện ra; chọn tệp trong iCloud Drive, «Trên iPhone của tôi» hoặc thư mục khác. 3T Office chép tệp vào thư mục của ứng dụng rồi mở bản đó — tệp gốc không bị đổi.",
+      "Đưa tệp vào ứng dụng từ máy tính hoặc ứng dụng khác: mở ứng dụng Tệp › «Trên iPhone của tôi» (iPad: «Trên iPad của tôi») › thư mục «VNOfficeMobile», rồi chép tệp vào đó. Kéo xuống trên màn hình «Tài liệu» để làm mới danh sách.",
+      "Đóng tài liệu: chạm nút quay lại «Tài liệu» ở góc trên bên trái. Mở lại bất cứ lúc nào bằng cách chạm lại tên tệp.",
+      "Mọi việc đọc tệp diễn ra trong máy; 3T Office không gửi nội dung tài liệu lên mạng."
+    ]
+  },
+  {
+    "id": "common.mobile.viewOnly",
+    "app": "common",
+    "commandIds": ["common.file.save", "common.file.saveAs"],
+    "title": "Chế độ chỉ xem trên di động",
+    "summary": "Ở phiên bản này, tài liệu trên iPhone/iPad mở ở chế độ CHỈ XEM: bạn xem được nội dung và có thể thử sửa trong phiên, nhưng thay đổi CHƯA được ghi vào tệp. Tệp gốc luôn được giữ nguyên.",
+    "ribbon": { "tab": "Thanh thông báo phía trên tài liệu", "group": "Chỉ xem" },
+    "keywords": ["chỉ xem", "chi xem", "không lưu được", "lưu", "save", "read only", "view only", "di động", "iphone", "ipad", "tệp gốc"],
+    "steps": [
+      "Khi mở tài liệu, thanh màu vàng «Chế độ chỉ xem» hiện ngay phía trên vùng soạn thảo và nhãn «Chỉ xem» hiện cạnh tên tệp trên thanh tiêu đề.",
+      "Bạn vẫn gõ chữ tiếng Việt, sửa ô bảng tính hoặc sửa chữ trên trang chiếu được để thử, nhưng các thay đổi chỉ tồn tại tới khi đóng tài liệu.",
+      "Khi bạn chạm Lưu (biểu tượng đĩa) hoặc Tệp › Lưu / Lưu thành, hộp thoại «Không thể lưu tài liệu» giải thích rằng tài liệu đang ở chế độ chỉ xem. Không có gì được ghi vào tệp; tệp gốc giữ nguyên từng byte.",
+      "Đóng rồi mở lại tài liệu sẽ thấy đúng nội dung gốc của tệp.",
+      "Vì sao: việc lưu tệp đã sửa trên iPhone/iPad chỉ được bật sau khi qua hai bước kiểm tra — tệp lưu ra phải mở lại đúng trong Word, Excel, PowerPoint và LibreOffice mà không bị báo lỗi, và tệp bảng tính rất lớn phải lưu được trong giới hạn bộ nhớ của thiết bị. Khi các bước này đạt, bản cập nhật sau sẽ bật Lưu cho từng loại thao tác đã kiểm.",
+      "Cần sửa và lưu ngay: hãy mở tệp bằng 3T Office bản cài trên máy tính (Windows hoặc macOS)."
+    ]
+  },
+  {
+    "id": "common.mobile.viewLimits",
+    "app": "common",
+    "commandIds": [],
+    "title": "Nội dung hiển thị được trên di động",
+    "summary": "Bản di động hiện đọc phần chính của tài liệu: chữ và định dạng cơ bản trong Doc, giá trị và công thức ô trong Sheet, tiêu đề, chữ và ghi chú trong Slide. Một số định dạng nâng cao chưa hiển thị.",
+    "ribbon": { "tab": "Doc / Sheet / Slide", "group": "Xem tài liệu" },
+    "keywords": ["hiển thị", "định dạng", "hình ảnh", "thiếu", "giới hạn", "di động", "iphone", "ipad", "2000 hàng"],
+    "steps": [
+      "Doc: hiện các đoạn văn với chữ đậm, nghiêng, màu, cỡ chữ, căn lề và tiêu đề; bảng hiện ở cuối tài liệu dưới dạng bảng chữ. Hình ảnh, đầu trang/chân trang, chú thích cuối trang chưa hiển thị.",
+      "Sheet: hiện mọi trang tính với giá trị ô và công thức của 2.000 hàng đầu mỗi trang tính. Màu nền, viền, độ rộng cột theo tệp, biểu đồ và hình chưa hiển thị.",
+      "Slide: mỗi trang chiếu hiện tiêu đề, chữ của các khung và ghi chú người thuyết trình. Vị trí khung, hình ảnh, nền và hiệu ứng chưa hiển thị như tệp gốc.",
+      "Vuốt ngang trên dải lệnh (ribbon) để thấy thêm nhóm lệnh; vuốt trong vùng tài liệu để cuộn."
+    ]
+  }
+]
