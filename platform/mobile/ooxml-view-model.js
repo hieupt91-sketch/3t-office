@@ -69,6 +69,14 @@ export function parseCellRef(ref) {
   return { col, row: Number(m[2]) };
 }
 
+/** Số sê-ri ngày kiểu Excel (hệ 1900) → "YYYY-MM-DD" hoặc "YYYY-MM-DDTHH:MM:SS" khi có phần giờ. */
+export function excelSerialToIsoDate(serial) {
+  if (!Number.isFinite(serial) || serial < 0 || serial > 2958465) return null;
+  const ms = Math.round((serial - 25569) * 86400000); // 25569 = 1970-01-01; Excel coi 1900 là năm nhuận (giữ như Excel)
+  const iso = new Date(ms).toISOString();
+  return serial % 1 === 0 ? iso.slice(0, 10) : iso.slice(0, 19);
+}
+
 function cellToFods(cell) {
   const value = cell?.value || { t: "empty" };
   const formula = cell?.formula ? ` table:formula="of:=${escapeXml(cell.formula)}"` : "";
@@ -76,6 +84,10 @@ function cellToFods(cell) {
     case "n": {
       const v = Number(value.v);
       if (!Number.isFinite(v)) return `<table:table-cell${formula}/>`;
+      if (cell.isDate) {
+        const iso = excelSerialToIsoDate(v);
+        if (iso) return `<table:table-cell office:value-type="date" office:date-value="${iso}"${formula}><text:p>${iso.slice(0, 10)}</text:p></table:table-cell>`;
+      }
       return `<table:table-cell office:value-type="float" office:value="${v}"${formula}><text:p>${escapeXml(String(v))}</text:p></table:table-cell>`;
     }
     case "b":

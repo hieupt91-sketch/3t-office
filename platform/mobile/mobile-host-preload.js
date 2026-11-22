@@ -22,7 +22,8 @@
   var ready = null;
   function load() {
     if (!ready) {
-      ready = import("./platform/mobile/mobile-document-host.js").then(function (m) {
+      // User script không có URL gốc của trang: dựng URL tuyệt đối từ địa chỉ trang (vno://app/…).
+      ready = import(new URL("platform/mobile/mobile-document-host.js", location.href).href).then(function (m) {
         return m.installMobileDocumentHost();
       });
     }

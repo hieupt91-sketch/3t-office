@@ -7,47 +7,82 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		E8E6E8A0308C7DF3001419CC /* OOXMLKit in Frameworks */ = {isa = PBXBuildFile; productRef = E8E6E8A1308C7DF3001419CC /* OOXMLKit */; };
-		E8E6E8A2308C7DF3001419CC /* OOXMLBridge in Frameworks */ = {isa = PBXBuildFile; productRef = E8E6E8A3308C7DF3001419CC /* OOXMLBridge */; };
+		E8E6F026308C7DF3001419CC /* OOXMLKit in Frameworks */ = {isa = PBXBuildFile; productRef = E8E6F024308C7DF3001419CC /* OOXMLKit */; };
+		E8E6F027308C7DF3001419CC /* OOXMLBridge in Frameworks */ = {isa = PBXBuildFile; productRef = E8E6F025308C7DF3001419CC /* OOXMLBridge */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		E8E6F029308C7DF3001419CC /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E8E6F001308C7DF3001419CC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E8E6F00A308C7DF3001419CC;
+			remoteInfo = VNOfficeMobile;
+		};
+		E8E6F02B308C7DF3001419CC /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E8E6F001308C7DF3001419CC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E8E6F00A308C7DF3001419CC;
+			remoteInfo = VNOfficeMobile;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
-		E8E6E88A308C7DF3001419CC /* VNOfficeMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VNOfficeMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E8E6F004308C7DF3001419CC /* VNOfficeMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VNOfficeMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E8E6F005308C7DF3001419CC /* VNOfficeMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VNOfficeMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		E8E6F006308C7DF3001419CC /* VNOfficeMobileUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VNOfficeMobileUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		E8E6E88C308C7DF3001419CC /* VNOfficeMobile */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = VNOfficeMobile;
-			sourceTree = "<group>";
-		};
+		E8E6F007308C7DF3001419CC /* VNOfficeMobile */ = {isa = PBXFileSystemSynchronizedRootGroup; path = VNOfficeMobile; sourceTree = "<group>"; };
+		E8E6F008308C7DF3001419CC /* VNOfficeMobileTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = VNOfficeMobileTests; sourceTree = "<group>"; };
+		E8E6F009308C7DF3001419CC /* VNOfficeMobileUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = VNOfficeMobileUITests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		E8E6E887308C7DF3001419CC /* Frameworks */ = {
+		E8E6F00E308C7DF3001419CC /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				E8E6E8A0308C7DF3001419CC /* OOXMLKit in Frameworks */,
-				E8E6E8A2308C7DF3001419CC /* OOXMLBridge in Frameworks */,
+				E8E6F026308C7DF3001419CC /* OOXMLKit in Frameworks */,
+				E8E6F027308C7DF3001419CC /* OOXMLBridge in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8E6F012308C7DF3001419CC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8E6F015308C7DF3001419CC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		E8E6E881308C7DF3001419CC = {
+		E8E6F002308C7DF3001419CC = {
 			isa = PBXGroup;
 			children = (
-				E8E6E88C308C7DF3001419CC /* VNOfficeMobile */,
-				E8E6E88B308C7DF3001419CC /* Products */,
+				E8E6F007308C7DF3001419CC /* VNOfficeMobile */,
+				E8E6F008308C7DF3001419CC /* VNOfficeMobileTests */,
+				E8E6F009308C7DF3001419CC /* VNOfficeMobileUITests */,
+				E8E6F003308C7DF3001419CC /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		E8E6E88B308C7DF3001419CC /* Products */ = {
+		E8E6F003308C7DF3001419CC /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				E8E6E88A308C7DF3001419CC /* VNOfficeMobile.app */,
+				E8E6F004308C7DF3001419CC /* VNOfficeMobile.app */,
+				E8E6F005308C7DF3001419CC /* VNOfficeMobileTests.xctest */,
+				E8E6F006308C7DF3001419CC /* VNOfficeMobileUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -55,70 +90,129 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		E8E6E889308C7DF3001419CC /* VNOfficeMobile */ = {
+		E8E6F00A308C7DF3001419CC /* VNOfficeMobile */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = E8E6E895308C7DF5001419CC /* Build configuration list for PBXNativeTarget "VNOfficeMobile" */;
+			buildConfigurationList = E8E6F01A308C7DF3001419CC;
 			buildPhases = (
-				E8E6E886308C7DF3001419CC /* Sources */,
-				E8E6E887308C7DF3001419CC /* Frameworks */,
-				E8E6E888308C7DF3001419CC /* Resources */,
-				E8E6E8B0308C7DF3001419CC /* Embed shared VN Office web app */,
+				E8E6F00D308C7DF3001419CC,
+				E8E6F00E308C7DF3001419CC,
+				E8E6F00F308C7DF3001419CC,
+				E8E6F010308C7DF3001419CC,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				E8E6E88C308C7DF3001419CC /* VNOfficeMobile */,
+				E8E6F007308C7DF3001419CC /* VNOfficeMobile */,
 			);
 			name = VNOfficeMobile;
 			packageProductDependencies = (
-				E8E6E8A1308C7DF3001419CC /* OOXMLKit */,
-				E8E6E8A3308C7DF3001419CC /* OOXMLBridge */,
+				E8E6F024308C7DF3001419CC /* OOXMLKit */,
+				E8E6F025308C7DF3001419CC /* OOXMLBridge */,
 			);
 			productName = VNOfficeMobile;
-			productReference = E8E6E88A308C7DF3001419CC /* VNOfficeMobile.app */;
+			productReference = E8E6F004308C7DF3001419CC;
 			productType = "com.apple.product-type.application";
+		};
+		E8E6F00B308C7DF3001419CC /* VNOfficeMobileTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E8E6F01D308C7DF3001419CC;
+			buildPhases = (
+				E8E6F011308C7DF3001419CC,
+				E8E6F012308C7DF3001419CC,
+				E8E6F013308C7DF3001419CC,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E8E6F028308C7DF3001419CC /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				E8E6F008308C7DF3001419CC /* VNOfficeMobileTests */,
+			);
+			name = VNOfficeMobileTests;
+			productName = VNOfficeMobileTests;
+			productReference = E8E6F005308C7DF3001419CC;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		E8E6F00C308C7DF3001419CC /* VNOfficeMobileUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E8E6F020308C7DF3001419CC;
+			buildPhases = (
+				E8E6F014308C7DF3001419CC,
+				E8E6F015308C7DF3001419CC,
+				E8E6F016308C7DF3001419CC,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E8E6F02A308C7DF3001419CC /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				E8E6F009308C7DF3001419CC /* VNOfficeMobileUITests */,
+			);
+			name = VNOfficeMobileUITests;
+			productName = VNOfficeMobileUITests;
+			productReference = E8E6F006308C7DF3001419CC;
+			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		E8E6E882308C7DF3001419CC /* Project object */ = {
+		E8E6F001308C7DF3001419CC /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2630;
 				LastUpgradeCheck = 2630;
 				TargetAttributes = {
-					E8E6E889308C7DF3001419CC = {
-						CreatedOnToolsVersion = 26.3;
-					};
+					E8E6F00A308C7DF3001419CC = { CreatedOnToolsVersion = 26.3; };
+					E8E6F00B308C7DF3001419CC = { CreatedOnToolsVersion = 26.3; TestTargetID = E8E6F00A308C7DF3001419CC; };
+					E8E6F00C308C7DF3001419CC = { CreatedOnToolsVersion = 26.3; TestTargetID = E8E6F00A308C7DF3001419CC; };
 				};
 			};
-			buildConfigurationList = E8E6E885308C7DF3001419CC /* Build configuration list for PBXProject "VNOfficeMobile" */;
-			developmentRegion = en;
+			buildConfigurationList = E8E6F017308C7DF3001419CC;
+			developmentRegion = vi;
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				vi,
 				en,
 				Base,
 			);
-			mainGroup = E8E6E881308C7DF3001419CC;
+			mainGroup = E8E6F002308C7DF3001419CC;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				E8E6E898308C7E79001419CC /* XCLocalSwiftPackageReference "../OOXMLKit" */,
+				E8E6F023308C7DF3001419CC /* XCLocalSwiftPackageReference "../OOXMLKit" */,
 			);
 			preferredProjectObjectVersion = 77;
-			productRefGroup = E8E6E88B308C7DF3001419CC /* Products */;
+			productRefGroup = E8E6F003308C7DF3001419CC /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				E8E6E889308C7DF3001419CC /* VNOfficeMobile */,
+				E8E6F00A308C7DF3001419CC /* VNOfficeMobile */,
+				E8E6F00B308C7DF3001419CC /* VNOfficeMobileTests */,
+				E8E6F00C308C7DF3001419CC /* VNOfficeMobileUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		E8E6E888308C7DF3001419CC /* Resources */ = {
+		E8E6F00F308C7DF3001419CC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8E6F013308C7DF3001419CC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8E6F016308C7DF3001419CC /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -128,18 +222,16 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		E8E6E8B0308C7DF3001419CC /* Embed shared VN Office web app */ = {
+		E8E6F010308C7DF3001419CC /* Embed shared VN Office web app */ = {
 			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputPaths = (
-				"$SRCROOT/embed-web-app.sh",
-				"$SRCROOT/MobileWebApp.css",
 			);
 			name = "Embed shared VN Office web app";
 			outputPaths = (
-				"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/WebApp/index.html",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -148,7 +240,21 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		E8E6E886308C7DF3001419CC /* Sources */ = {
+		E8E6F00D308C7DF3001419CC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8E6F011308C7DF3001419CC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8E6F014308C7DF3001419CC /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -157,140 +263,79 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		E8E6F028308C7DF3001419CC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E8E6F00A308C7DF3001419CC /* VNOfficeMobile */;
+			targetProxy = E8E6F029308C7DF3001419CC /* PBXContainerItemProxy */;
+		};
+		E8E6F02A308C7DF3001419CC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E8E6F00A308C7DF3001419CC /* VNOfficeMobile */;
+			targetProxy = E8E6F02B308C7DF3001419CC /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
-		E8E6E893308C7DF5001419CC /* Debug */ = {
+		E8E6F018308C7DF3001419CC /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
-				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				CLANG_ENABLE_OBJC_WEAK = YES;
-				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
-				CLANG_WARN_BOOL_CONVERSION = YES;
-				CLANG_WARN_COMMA = YES;
-				CLANG_WARN_CONSTANT_CONVERSION = YES;
-				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
-				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
-				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
-				CLANG_WARN_EMPTY_BODY = YES;
-				CLANG_WARN_ENUM_CONVERSION = YES;
-				CLANG_WARN_INFINITE_RECURSION = YES;
-				CLANG_WARN_INT_CONVERSION = YES;
-				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
-				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
-				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
-				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
-				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
-				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
-				CLANG_WARN_STRICT_PROTOTYPES = YES;
-				CLANG_WARN_SUSPICIOUS_MOVE = YES;
-				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
-				CLANG_WARN_UNREACHABLE_CODE = YES;
-				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				COPY_PHASE_STRIP = NO;
-				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 8L78RWCQ55;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
-				GCC_DYNAMIC_NO_PIC = NO;
-				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				SDKROOT = iphoneos;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
 				GCC_PREPROCESSOR_DEFINITIONS = (
 					"DEBUG=1",
 					"$(inherited)",
 				);
-				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
-				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
-				GCC_WARN_UNDECLARED_SELECTOR = YES;
-				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
-				GCC_WARN_UNUSED_FUNCTION = YES;
-				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
-				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
-				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;
 		};
-		E8E6E894308C7DF5001419CC /* Release */ = {
+		E8E6F019308C7DF3001419CC /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
-				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				CLANG_ENABLE_OBJC_WEAK = YES;
-				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
-				CLANG_WARN_BOOL_CONVERSION = YES;
-				CLANG_WARN_COMMA = YES;
-				CLANG_WARN_CONSTANT_CONVERSION = YES;
-				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
-				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
-				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
-				CLANG_WARN_EMPTY_BODY = YES;
-				CLANG_WARN_ENUM_CONVERSION = YES;
-				CLANG_WARN_INFINITE_RECURSION = YES;
-				CLANG_WARN_INT_CONVERSION = YES;
-				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
-				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
-				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
-				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
-				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
-				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
-				CLANG_WARN_STRICT_PROTOTYPES = YES;
-				CLANG_WARN_SUSPICIOUS_MOVE = YES;
-				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
-				CLANG_WARN_UNREACHABLE_CODE = YES;
-				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				COPY_PHASE_STRIP = NO;
-				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 8L78RWCQ55;
-				ENABLE_NS_ASSERTIONS = NO;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
-				GCC_NO_COMMON_BLOCKS = YES;
-				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
-				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
-				GCC_WARN_UNDECLARED_SELECTOR = YES;
-				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
-				GCC_WARN_UNUSED_FUNCTION = YES;
-				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MTL_ENABLE_DEBUG_INFO = NO;
-				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
 		};
-		E8E6E896308C7DF5001419CC /* Debug */ = {
+		E8E6F01B308C7DF3001419CC /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 8L78RWCQ55;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "3T Office";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -298,31 +343,31 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = vn.office.VNOfficeMobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
-		E8E6E897308C7DF5001419CC /* Release */ = {
+		E8E6F01C308C7DF3001419CC /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 8L78RWCQ55;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "3T Office";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -330,36 +375,113 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = vn.office.VNOfficeMobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E8E6F01E308C7DF3001419CC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = vn.office.VNOfficeMobileTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/VNOfficeMobile.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/VNOfficeMobile";
+			};
+			name = Debug;
+		};
+		E8E6F01F308C7DF3001419CC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = vn.office.VNOfficeMobileTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/VNOfficeMobile.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/VNOfficeMobile";
+			};
+			name = Release;
+		};
+		E8E6F021308C7DF3001419CC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = vn.office.VNOfficeMobileUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = VNOfficeMobile;
+			};
+			name = Debug;
+		};
+		E8E6F022308C7DF3001419CC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = vn.office.VNOfficeMobileUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = VNOfficeMobile;
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		E8E6E885308C7DF3001419CC /* Build configuration list for PBXProject "VNOfficeMobile" */ = {
+		E8E6F017308C7DF3001419CC /* Build configuration list for PBXProject "VNOfficeMobile" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				E8E6E893308C7DF5001419CC /* Debug */,
-				E8E6E894308C7DF5001419CC /* Release */,
+				E8E6F018308C7DF3001419CC /* Debug */,
+				E8E6F019308C7DF3001419CC /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		E8E6E895308C7DF5001419CC /* Build configuration list for PBXNativeTarget "VNOfficeMobile" */ = {
+		E8E6F01A308C7DF3001419CC /* Build configuration list for PBXNativeTarget "VNOfficeMobile" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				E8E6E896308C7DF5001419CC /* Debug */,
-				E8E6E897308C7DF5001419CC /* Release */,
+				E8E6F01B308C7DF3001419CC /* Debug */,
+				E8E6F01C308C7DF3001419CC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E8E6F01D308C7DF3001419CC /* Build configuration list for PBXNativeTarget "VNOfficeMobileTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E8E6F01E308C7DF3001419CC /* Debug */,
+				E8E6F01F308C7DF3001419CC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E8E6F020308C7DF3001419CC /* Build configuration list for PBXNativeTarget "VNOfficeMobileUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E8E6F021308C7DF3001419CC /* Debug */,
+				E8E6F022308C7DF3001419CC /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -367,24 +489,24 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		E8E6E898308C7E79001419CC /* XCLocalSwiftPackageReference "../OOXMLKit" */ = {
+		E8E6F023308C7DF3001419CC /* XCLocalSwiftPackageReference "../OOXMLKit" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../OOXMLKit;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		E8E6E8A1308C7DF3001419CC /* OOXMLKit */ = {
+		E8E6F024308C7DF3001419CC /* OOXMLKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = E8E6E898308C7E79001419CC /* XCLocalSwiftPackageReference "../OOXMLKit" */;
+			package = E8E6F023308C7DF3001419CC /* XCLocalSwiftPackageReference "../OOXMLKit" */;
 			productName = OOXMLKit;
 		};
-		E8E6E8A3308C7DF3001419CC /* OOXMLBridge */ = {
+		E8E6F025308C7DF3001419CC /* OOXMLBridge */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = E8E6E898308C7E79001419CC /* XCLocalSwiftPackageReference "../OOXMLKit" */;
+			package = E8E6F023308C7DF3001419CC /* XCLocalSwiftPackageReference "../OOXMLKit" */;
 			productName = OOXMLBridge;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
-	rootObject = E8E6E882308C7DF3001419CC /* Project object */;
+	rootObject = E8E6F001308C7DF3001419CC /* Project object */;
 }

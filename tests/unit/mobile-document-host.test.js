@@ -80,6 +80,8 @@ export async function runMobileDocumentHostTests() {
     if (first.has("B1") && first.get("B1").val !== "") throw new Error("ô trống bị lệch");
     if (grid.sheetsData["Tổng hợp"].get("B2")?.val !== "Nguyễn Văn An") throw new Error("sheet 2 sai");
     if (parseCellRef("AB12").col !== 28) throw new Error("parseCellRef sai");
+    const dated = sheetsToFods([{ name: "N", cells: [{ ref: "A1", isDate: true, value: { t: "n", v: 46318 } }] }]);
+    if (!dated.includes('office:date-value="2026-10-23"')) throw new Error("ô ngày không thành date");
   });
 
   await test("Mobile: slidesToFodp nạp được bằng SlidesAdapter.parseFodp (tiêu đề, thân, ghi chú)", () => {

@@ -61,3 +61,17 @@ body { -webkit-text-size-adjust: 100%; }
   .vno-statusbar { height: 34px !important; }
   .vno-writer-navigation-pane { width: 220px !important; flex-basis: 220px !important; }
 }
+
+/* Thanh "Chế độ chỉ xem" (platform/mobile/mobile-document-host.js): luôn thấy, không che vùng soạn thảo chính. */
+.vno-mobile-view-only {
+  position: fixed; left: 8px; right: 8px; bottom: calc(40px + env(safe-area-inset-bottom)); z-index: 20000;
+  padding: 8px 12px; border-radius: 8px; background: #fff4c2; color: #4a3b00; border: 1px solid #e0c35a;
+  font: 13px/1.35 "Be Vietnam Pro", -apple-system, sans-serif; box-shadow: 0 2px 10px #0002; pointer-events: none;
+}
+.vno-mobile-view-only[data-save-attempted="true"] { background: #ffe2c2; border-color: #e09a5a; }
+@media (prefers-color-scheme: dark) {
+  .vno-mobile-view-only { background: #4a3b00; color: #fff4c2; border-color: #8a7020; }
+}
+
+/* Hộp thoại chung không tràn màn hình điện thoại (mặc định rộng 420px). */
+.vno-dialog-box { max-width: calc(100vw - 24px) !important; }
