@@ -4,7 +4,7 @@
     "app": "common",
     "commandIds": ["common.file.open"],
     "title": "Mở tài liệu trên iPhone và iPad",
-    "summary": "3T Office trên iPhone/iPad mở tệp Word (.docx), Excel (.xlsx) và PowerPoint (.pptx) ngay trên máy, không cần mạng. Tài liệu nằm trong thư mục riêng của ứng dụng; bạn cũng có thể chọn tệp từ ứng dụng Tệp (Files).",
+    "summary": "3T Office trên iPhone/iPad mở tệp văn bản (.docx), bảng tính (.xlsx) và trình chiếu (.pptx) ngay trên máy, không cần mạng. Tài liệu nằm trong thư mục riêng của ứng dụng; bạn cũng có thể chọn tệp từ ứng dụng Tệp (Files).",
     "ribbon": { "tab": "Màn hình Tài liệu", "group": "Danh sách tài liệu / Mở từ Tệp" },
     "keywords": ["mở tệp", "mo tep", "iphone", "ipad", "di động", "files", "ứng dụng tệp", "docx", "xlsx", "pptx", "trên iphone của tôi", "ngoại tuyến", "offline"],
     "steps": [
@@ -29,7 +29,7 @@
       "Bạn vẫn gõ chữ tiếng Việt, sửa ô bảng tính hoặc sửa chữ trên trang chiếu được để thử, nhưng các thay đổi chỉ tồn tại tới khi đóng tài liệu.",
       "Khi bạn chạm Lưu (biểu tượng đĩa) hoặc Tệp › Lưu / Lưu thành, hộp thoại «Không thể lưu tài liệu» giải thích rằng tài liệu đang ở chế độ chỉ xem. Không có gì được ghi vào tệp; tệp gốc giữ nguyên từng byte.",
       "Đóng rồi mở lại tài liệu sẽ thấy đúng nội dung gốc của tệp.",
-      "Vì sao: việc lưu tệp đã sửa trên iPhone/iPad chỉ được bật sau khi qua hai bước kiểm tra — tệp lưu ra phải mở lại đúng trong Word, Excel, PowerPoint và LibreOffice mà không bị báo lỗi, và tệp bảng tính rất lớn phải lưu được trong giới hạn bộ nhớ của thiết bị. Khi các bước này đạt, bản cập nhật sau sẽ bật Lưu cho từng loại thao tác đã kiểm.",
+      "Vì sao: việc lưu tệp đã sửa trên iPhone/iPad chỉ được bật sau khi qua hai bước kiểm tra — tệp lưu ra phải mở lại đúng trong các bộ ứng dụng văn phòng khác mà không bị báo lỗi, và tệp bảng tính rất lớn phải lưu được trong giới hạn bộ nhớ của thiết bị. Khi các bước này đạt, bản cập nhật sau sẽ bật Lưu cho từng loại thao tác đã kiểm.",
       "Cần sửa và lưu ngay: hãy mở tệp bằng 3T Office bản cài trên máy tính (Windows hoặc macOS)."
     ]
   },

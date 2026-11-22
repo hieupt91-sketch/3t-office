@@ -15,8 +15,9 @@ export const VIEW_ONLY_TITLE = "Chế độ chỉ xem";
 export function viewOnlyMessage(fileName = "") {
   const name = fileName ? `«${fileName}» ` : "Tài liệu ";
   return `${name}đang mở ở chế độ chỉ xem trên thiết bị di động. Bạn có thể xem và thử sửa trong phiên này, ` +
-    "nhưng thay đổi CHƯA được ghi vào tệp: tính năng lưu trên iPhone/iPad chỉ được bật sau khi qua kiểm tra " +
-    "tương thích với Word/Excel/PowerPoint. Tệp gốc được giữ nguyên. Xem Trợ giúp › «Chế độ chỉ xem trên di động».";
+    "nhưng thay đổi CHƯA được ghi vào tệp: tính năng lưu trên iPhone/iPad chỉ được bật sau khi tệp lưu ra " +
+    "được kiểm tra mở lại đúng trong các bộ ứng dụng văn phòng khác. Tệp gốc được giữ nguyên. " +
+    "Xem Trợ giúp › «Chế độ chỉ xem trên di động».";
 }
 
 /**
