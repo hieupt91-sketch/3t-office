@@ -101,6 +101,7 @@ export function createMobileDocumentHost(options = {}) {
     handles.set(path, opened.handle);
     const content = await readForApp(kind, opened.handle, opened);
     onViewOnly({ fileName, appKind: kind, message: viewOnlyMessage(fileName) });
+    releaseScriptFocusAfterOpen();
     native("mobileFiles", { op: "opened", path, viewOnly: true }).catch(() => {});
     return { status: "ok", sourcePath: path, fileName, format: extOf(path), content, viewOnly: true };
   }
@@ -171,6 +172,21 @@ export function createMobileDocumentHost(options = {}) {
     async delete_autorecover_document() { return false; },
     async get_performance_log_settings() { return { enabled: false }; }
   };
+}
+
+/**
+ * Trên iPhone/iPad, tiêu điểm do script đặt (app tự focus vùng soạn thảo khi nạp) KHÔNG mở phiên bàn phím;
+ * chạm vào vùng đã có tiêu điểm cũng không mở lại. Bỏ tiêu điểm đó sau khi mở tài liệu để lần chạm đầu tiên
+ * của người dùng focus bằng cử chỉ thật và bàn phím hiện ra.
+ */
+export function releaseScriptFocusAfterOpen(win = globalThis.window) {
+  if (!win?.setTimeout) return;
+  const release = () => {
+    const active = win.document?.activeElement;
+    if (active && active !== win.document.body && active.isContentEditable) active.blur();
+  };
+  win.setTimeout(release, 0);
+  win.setTimeout(release, 600); // app có thể focus lại sau khi dựng xong tài liệu
 }
 
 /** Thanh "Chế độ chỉ xem" cố định phía trên vùng soạn thảo (role=status, đọc được bằng VoiceOver). */

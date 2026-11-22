@@ -67,6 +67,7 @@ struct DocumentWebView: UIViewRepresentable {
         #endif
         webView.navigationDelegate = context.coordinator
         webView.accessibilityIdentifier = "documentWebView"
+        webView.scrollView.bounces = false
         let kind = document.kind?.rawValue ?? "writer"
         webView.load(URLRequest(url: URL(string: "vno://app/index.html?app=\(kind)&singleApp=1&openFile=1")!))
         return webView
@@ -95,6 +96,9 @@ struct DocumentWebView: UIViewRepresentable {
       var link = document.createElement('link');
       link.id = 'vno-mobile-css'; link.rel = 'stylesheet'; link.href = 'MobileWebApp.css';
       document.head.appendChild(link);
+      // Ứng dụng tự quản lý thu phóng (Doc/Sheet/Slide): chặn iOS tự phóng to khi chạm ô nhập chữ nhỏ.
+      var vp = document.querySelector('meta[name="viewport"]');
+      if (vp) vp.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover');
     })();
     """
 
@@ -131,10 +135,21 @@ final class ConsoleRelay: NSObject, WKScriptMessageHandler {
       });
       window.addEventListener('error', function (e) { post('uncaught', [e.message + ' @' + e.filename + ':' + e.lineno]); });
       window.addEventListener('unhandledrejection', function (e) { post('rejection', [e.reason]); });
+      var traced = 0;
+      ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionend', 'focusin'].forEach(function (type) {
+        document.addEventListener(type, function (e) {
+          if (traced++ > 80) return;
+          var t = e.target || {};
+          setTimeout(function () {
+            post('TRACE', [type, 'key=' + e.key, 'inputType=' + e.inputType, 'data=' + e.data, 'prevented=' + e.defaultPrevented,
+              'target=' + (t.tagName || '') + '.' + String(t.className || '').slice(0, 40), 'ce=' + t.isContentEditable]);
+          }, 0);
+        }, true);
+      });
     })();
     """
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        print("[VNOfficeMobile JS] \(message.body)")
+        NSLog("[VNOfficeMobile JS] %@", String(describing: message.body))
     }
 }
 #endif

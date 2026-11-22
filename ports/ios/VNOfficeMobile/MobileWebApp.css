@@ -75,3 +75,9 @@ body { -webkit-text-size-adjust: 100%; }
 
 /* Hộp thoại chung không tràn màn hình điện thoại (mặc định rộng 420px). */
 .vno-dialog-box { max-width: calc(100vw - 24px) !important; }
+
+/* iOS WebKit không mở bàn phím cho vùng soạn thảo thừa hưởng user-select:none (shell.css đặt cho body):
+   bật lại chọn chữ cho mọi vùng nhập để chạm vào Doc/Slide hiện bàn phím. */
+[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], input, textarea {
+  -webkit-user-select: text !important; user-select: text !important; -webkit-touch-callout: default;
+}

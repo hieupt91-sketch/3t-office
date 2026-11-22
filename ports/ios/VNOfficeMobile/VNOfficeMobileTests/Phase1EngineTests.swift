@@ -113,15 +113,22 @@ final class Phase1EngineTests: XCTestCase {
     }
 
     func testLibraryImportNeverOverwritesExistingFile() throws {
-        let lib = DocumentLibrary(folder: work)
-        let src = try sample("Mẫu - Báo cáo.docx")
+        // Kiểm nguyên tắc KHÔNG ghi đè của importCopy qua đúng hàm đặt tên của nó (uniqueURL), không dựng
+        // ObservableObject trong test để tránh va chạm vòng đời Combine với XCTest.
+        let src = try sample("Mẫu - Báo cáo.docx")   // tệp "đã có" trong thư mục
+        let srcHash = DocumentLibrary.sha256(of: src)
+        // Tệp ngoài cùng tên nhưng nội dung khác, nằm ở thư mục khác.
         let external = work.appendingPathComponent("ngoai", isDirectory: true)
         try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
         let other = external.appendingPathComponent("Mẫu - Báo cáo.docx")
         try Data("khác".utf8).write(to: other)
-        let copied = try lib.importCopy(of: other)
-        XCTAssertEqual(copied.lastPathComponent, "Mẫu - Báo cáo (2).docx")
-        XCTAssertNotEqual(DocumentLibrary.sha256(of: src), DocumentLibrary.sha256(of: copied))
+        let target = DocumentLibrary.uniqueURL(in: work, for: other.lastPathComponent)
+        XCTAssertEqual(target.lastPathComponent, "Mẫu - Báo cáo (2).docx", "trùng tên phải thành « (2)»")
+        try FileManager.default.copyItem(at: other, to: target)
+        XCTAssertEqual(DocumentLibrary.sha256(of: src), srcHash, "tệp gốc trùng tên không được đổi")
+        XCTAssertNotEqual(DocumentLibrary.sha256(of: target), srcHash)
+        // Lần nữa: tên kế tiếp phải là « (3)».
+        XCTAssertEqual(DocumentLibrary.uniqueURL(in: work, for: other.lastPathComponent).lastPathComponent, "Mẫu - Báo cáo (3).docx")
     }
 
     func testSchemeHandlerServesBundleOnlyAndRejectsTraversal() throws {

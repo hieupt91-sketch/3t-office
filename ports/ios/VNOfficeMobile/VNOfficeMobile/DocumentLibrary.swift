@@ -75,7 +75,10 @@ final class DocumentLibrary: ObservableObject {
         refresh()
     }
 
-    private func uniqueURL(for name: String) -> URL {
+    func uniqueURL(for name: String) -> URL { DocumentLibrary.uniqueURL(in: folder, for: name) }
+
+    /// Đường dẫn chưa dùng trong thư mục (thêm " (2)", " (3)"… nếu trùng) — bảo đảm importCopy không ghi đè.
+    static func uniqueURL(in folder: URL, for name: String) -> URL {
         var candidate = folder.appendingPathComponent(name)
         let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
         var n = 2
