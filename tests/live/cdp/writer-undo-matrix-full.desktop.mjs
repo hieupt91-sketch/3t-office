@@ -279,6 +279,92 @@ const GET_DOC_STATE_EXPR = `(() => {
   });
 })()`;
 
+/**
+ * Những trường nào khác nhau giữa hai ảnh chụp trạng thái.
+ * Dùng để báo cáo chỉ đúng chỗ hỏng thay vì chỉ nói "không khôi phục đúng".
+ */
+function truongLech(a, b) {
+  const khoa = ["html", "pageColor", "watermark", "pageBorder", "columns", "lineNumbers",
+    "comments", "theme", "pageSetup", "sectionHeadersFooters", "headerHtml", "footerHtml", "shapes"];
+  if (!a || !b) return ["(thiếu ảnh chụp)"];
+  return khoa.filter(k => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+}
+
+/**
+ * ĐIỀU KIỆN ĐẦU VÀO của phép thử — đọc kỹ trước khi đụng vào.
+ *
+ * Bộ kiểm dựng tài liệu mẫu cho mỗi lệnh bằng cách GÁN THẲNG `body.innerHTML` rồi gọi vài hàm
+ * nội bộ (`_applyColumns`, đặt tay `sectionPageSetups`). Không lệnh nào chạy, nên không có
+ * `recordSnapshot()` và cũng không có sự kiện `input` — tức `_recomputeLivePagination()`
+ * KHÔNG BAO GIỜ chạy cho tài liệu vừa dựng. Số trang (và trường `NUMPAGES` "Trang X / N" suy
+ * ra từ nó trên đầu/chân trang) vì thế giữ nguyên giá trị của tài liệu thuộc LỆNH TRƯỚC ĐÓ.
+ *
+ * Ứng dụng thật không bao giờ ở trạng thái đó: khi nạp tài liệu, adapter gọi
+ * `_recomputeLivePagination()` ngay trong luồng khởi tạo. Dòng dưới đây làm đúng việc ứng
+ * dụng làm khi mở tài liệu, để mỗi lệnh nhận một trạng thái ban đầu HỢP LỆ.
+ *
+ * Căn cứ (đo 20/11 qua `claude-section-delete-user-flow.desktop.mjs`, luồng người dùng thật:
+ * gõ chữ → tab Chèn ▸ nút "Chân trang" → tab Bố cục ▸ "Ngắt" ▸ "Ngắt mục — Trang kế tiếp" →
+ * tab Bố cục ▸ "Tùy chọn mục" ▸ "Xóa ngắt mục" → Ctrl+Z thật, tất cả bằng click chuột CDP):
+ *
+ *     trước khi xoá : 2 trang, chân trang "Trang 1 / 2"   (ảnh: "Trang 2 / 2" ở thanh trạng thái)
+ *     sau khi xoá   : 1 trang, chân trang "Trang 1 / 1"
+ *     sau Ctrl+Z    : 2 trang, chân trang "Trang 1 / 2"   → KHỚP TOÀN BỘ 13/13 trường
+ *
+ * Người dùng thật KHÔNG thấy lỗi; Undo khôi phục đúng cả nội dung lẫn số trang. Cái sai là
+ * trạng thái tham chiếu "trước lệnh" của bộ kiểm. Vì vậy ở đây chỉ sửa ĐIỀU KIỆN ĐẦU VÀO —
+ * `isStateEqual()` và `truongLech()` giữ nguyên, vẫn so đủ 13 trường như trước.
+ */
+const DAN_TRANG_CHO_TAI_LIEU_MOI =
+  "window.__vnoAppInstance?.adapter?._recomputeLivePagination?.();";
+
+/**
+ * Chờ lần dàn trang sống (`_recomputeLivePagination`) chạy xong rồi mới chụp trạng thái.
+ *
+ * Lý do: trường `NUMPAGES` ("Trang X / N") trong đầu/chân trang là giá trị SUY RA từ lần dàn
+ * trang, và lần đó bị gom cụm theo debounce `max(250, chi_phí_lần_trước × 8)` ms — một quyết
+ * định hiệu năng có chủ ý (tính lại dàn trang là đồng bộ, ~270 ms ở tài liệu dài). Chụp cứng
+ * ở mốc 250/300 ms nghĩa là hai lần chụp "sau khi áp dụng" và "sau Redo" rơi vào HAI ĐIỂM
+ * KHÁC NHAU trên cùng một đường ổn định, nên ma trận báo lệch `footerHtml` dù Undo/Redo khôi
+ * phục đúng. Đây là lỗi của phép đo, không phải của tài liệu: phép so sánh bên dưới vẫn so
+ * ĐẦY ĐỦ mọi trường như trước, chỉ dịch điểm lấy mẫu sang lúc giá trị suy ra đã chốt.
+ */
+async function choDanTrangOnDinh(cdp, hanMs = 3000) {
+  const moc = Date.now();
+  while (Date.now() - moc < hanMs) {
+    const dangCho = await cdp.evaluate(`(() => {
+      const a = window.__vnoAppInstance?.adapter;
+      return Boolean(a && (a._paginationDebounceTimer || a._paginating));
+    })()`);
+    if (!dangCho) return true;
+    await sleep(60);
+  }
+  return false;
+}
+
+/** Chụp trạng thái tài liệu sau khi dàn trang đã ổn định. */
+async function chupTrangThai(cdp) {
+  await choDanTrangOnDinh(cdp);
+  return JSON.parse(await cdp.evaluate(GET_DOC_STATE_EXPR));
+}
+
+/**
+ * In NGUYÊN VĂN giá trị của từng trường lệch ở cả bốn mốc (cắt 400 ký tự).
+ * Trước đây báo cáo chỉ nói "Undo/Redo không khôi phục đúng" nên ai nhận việc cũng phải tự
+ * dựng lại bài thử để đoán nguyên nhân — và bài thử cô lập thường ĐẠT (ngữ cảnh ma trận còn
+ * khác ở các lệnh chạy trước), nên đoán mãi không ra. Vé P2 (19/11) mất hai lượt sửa sai vì
+ * thiếu đúng mấy dòng này.
+ */
+function inLechRaManHinh(lech, { beforeState, afterState, undoState, redoState }) {
+  const cat = v => (v == null ? "(null)" : String(v).slice(0, 400));
+  for (const k of lech) {
+    console.log(`        ↳ ${k} | trước lệnh     : ${JSON.stringify(cat(beforeState[k]))}`);
+    console.log(`        ↳ ${k} | sau khi áp dụng: ${JSON.stringify(cat(afterState[k]))}`);
+    console.log(`        ↳ ${k} | sau Undo       : ${JSON.stringify(cat(undoState[k]))}`);
+    console.log(`        ↳ ${k} | sau Redo       : ${JSON.stringify(cat(redoState[k]))}`);
+  }
+}
+
 function isStateEqual(a, b) {
   if (!a || !b) return false;
   return a.html === b.html &&
@@ -304,7 +390,14 @@ export async function runFullUndoMatrix() {
   const session = await launchApp("writer", {
     localAppData: process.env.VNO_CDP_LOCALAPPDATA
   });
-  const reportPath = path.join(repoRoot, "docs", "AUDIT-DOC-UNDO-FULL-1610.md");
+  // Báo cáo ghi theo NGÀY CHẠY, không đè lên bản 16/10. Trước đây mọi lần chạy đều ghi đè
+  // `AUDIT-DOC-UNDO-FULL-1610.md`, tức xóa mất một bản ghi lịch sử và làm người đọc tưởng
+  // số của bản cũ đã đổi (đã vấp đúng chuyện này hai lần, 17 và 18/11).
+  const ngayChay = new Date();
+  const tenTheoNgay = String(ngayChay.getDate()).padStart(2, "0")
+    + String(ngayChay.getMonth() + 1).padStart(2, "0");
+  const reportPath = process.env.UNDO_MATRIX_REPORT
+    || path.join(repoRoot, "docs", `AUDIT-DOC-UNDO-FULL-${tenTheoNgay}.md`);
 
   try {
     const { cdp } = session;
@@ -416,6 +509,7 @@ export async function runFullUndoMatrix() {
           const sel = window.getSelection();
           sel.removeAllRanges();
           sel.addRange(range);
+          ${DAN_TRANG_CHO_TAI_LIEU_MOI}
           window.__vnoAppInstance?.adapter?.clearUndoRedo?.();
         })()`);
         await sleep(150);
@@ -445,13 +539,13 @@ export async function runFullUndoMatrix() {
           const sel = window.getSelection();
           sel.removeAllRanges();
           sel.addRange(range);
+          ${DAN_TRANG_CHO_TAI_LIEU_MOI}
           window.__vnoAppInstance?.adapter?.clearUndoRedo?.();
         })()`);
         await sleep(150);
       }
 
-      const beforeStateStr = await cdp.evaluate(GET_DOC_STATE_EXPR);
-      const beforeState = JSON.parse(beforeStateStr);
+      const beforeState = await chupTrangThai(cdp);
 
       // Thực thi lệnh qua CommandBus
       let busRes;
@@ -464,8 +558,7 @@ export async function runFullUndoMatrix() {
       }
       await sleep(250);
 
-      const afterStateStr = await cdp.evaluate(GET_DOC_STATE_EXPR);
-      const afterState = JSON.parse(afterStateStr);
+      const afterState = await chupTrangThai(cdp);
       const changed = !isStateEqual(beforeState, afterState);
 
       // Hoàn tác (Ctrl+Z)
@@ -473,8 +566,7 @@ export async function runFullUndoMatrix() {
       await press(cdp, "z", { ctrl: true });
       await sleep(300);
 
-      const undoStateStr = await cdp.evaluate(GET_DOC_STATE_EXPR);
-      const undoState = JSON.parse(undoStateStr);
+      const undoState = await chupTrangThai(cdp);
       const undoOk = isStateEqual(undoState, beforeState);
       const caretOk = undoState.inBody;
 
@@ -483,8 +575,7 @@ export async function runFullUndoMatrix() {
       await press(cdp, "y", { ctrl: true });
       await sleep(300);
 
-      const redoStateStr = await cdp.evaluate(GET_DOC_STATE_EXPR);
-      const redoState = JSON.parse(redoStateStr);
+      const redoState = await chupTrangThai(cdp);
       const redoOk = isStateEqual(redoState, afterState);
 
       let status = "FAIL";
@@ -498,13 +589,27 @@ export async function runFullUndoMatrix() {
         reason = "Thực thi thành công, Undo và Redo khôi phục chính xác HTML/model, con trỏ được bảo toàn trong tài liệu";
       } else if (!undoOk && !redoOk) {
         status = "FAIL";
-        reason = "Cả Undo (Ctrl+Z) và Redo (Ctrl+Y) đều không khôi phục đúng";
+        reason = "Cả Undo (Ctrl+Z) và Redo (Ctrl+Y) đều không khôi phục đúng — Undo lệch ở: "
+          + (truongLech(undoState, beforeState).join(", ") || "(không xác định)")
+          + " | Redo lệch ở: " + (truongLech(redoState, afterState).join(", ") || "(không xác định)");
+        inLechRaManHinh([...new Set([...truongLech(undoState, beforeState), ...truongLech(redoState, afterState)])],
+          { beforeState, afterState, undoState, redoState });
       } else if (!undoOk) {
         status = "FAIL";
-        reason = "Undo (Ctrl+Z) không khôi phục trạng thái ban đầu";
+        // Nhánh Undo cũng phải nói RÕ trường nào lệch, y như nhánh Redo. Trước đây chỉ ghi
+        // "Undo không khôi phục trạng thái ban đầu" nên ai nhận việc cũng phải tự dựng lại
+        // bài thử để đoán — và bài thử cô lập thì ĐẠT, nên đoán mãi không ra (vé P2, P3).
+        reason = "Undo (Ctrl+Z) không khôi phục trạng thái ban đầu — lệch ở: "
+          + (truongLech(undoState, beforeState).join(", ") || "(không xác định)");
+        inLechRaManHinh(truongLech(undoState, beforeState), { beforeState, afterState, undoState, redoState });
       } else if (!redoOk) {
         status = "FAIL";
-        reason = "Redo (Ctrl+Y) không tái lập lại trạng thái sau khi áp dụng";
+        // Nói RÕ trường nào lệch. Trước đây báo cáo chỉ ghi "Redo không tái lập lại trạng
+        // thái", nên ai đọc cũng phải tự dựng lại bài thử để đoán — mất hàng giờ mà vẫn
+        // không tái hiện được (18–19/11). Một dòng này tiết kiệm cả buổi.
+        reason = "Redo (Ctrl+Y) không tái lập lại trạng thái sau khi áp dụng — lệch ở: "
+          + (truongLech(redoState, afterState).join(", ") || "(không xác định)");
+        inLechRaManHinh(truongLech(redoState, afterState), { beforeState, afterState, undoState, redoState });
       } else if (!caretOk) {
         status = "FAIL";
         reason = "Sau Undo con trỏ bị rơi ra ngoài vùng soạn thảo";
@@ -539,7 +644,8 @@ export async function runFullUndoMatrix() {
     console.log(`================================================================================\n`);
 
     // Ghi báo cáo Markdown docs/AUDIT-DOC-UNDO-FULL-1610.md
-    let md = `# BÁO CÁO TOÀN DIỆN MA TRẬN HOÀN TÁC / LÀM LẠI (CTRL+Z / CTRL+Y) VN WRITER (16/10)\n\n`;
+    const nhanNgay = `${String(ngayChay.getDate()).padStart(2, "0")}/${String(ngayChay.getMonth() + 1).padStart(2, "0")}`;
+    let md = `# BÁO CÁO TOÀN DIỆN MA TRẬN HOÀN TÁC / LÀM LẠI (CTRL+Z / CTRL+Y) VN WRITER (${nhanNgay})\n\n`;
     md += `**Thời gian thực thi:** ${new Date().toISOString()}\n`;
     md += `**Môi trường:** Ứng dụng Desktop VN Writer (WebView2 / remote-debugging port CDP)\n`;
     md += `**Phương thức kiểm thử:** Chrome DevTools Protocol (\`tests/live/cdp/session.mjs\`, \`actions.mjs\`, phím thật \`Ctrl+Z\`, \`Ctrl+Y\` qua CDP Input)\n`;

@@ -82,6 +82,21 @@ def _office_open(path: Path, plain_path: Path, app: str, secret: _EphemeralSecre
     return result.stdout.decode("utf-8", errors="replace").strip()
 
 
+def _opened_content(api, result: dict) -> str:
+    """Nội dung tài liệu sau khi mở, bất kể đường nạp Sheet.
+
+    Writer/Slides và đường Sheet cũ (`SHEET_OPEN_PAYLOAD=0`) trả trong `content`. Đường nạp
+    nhanh của Sheet (mặc định từ 20/11/2026) để `content` rỗng; FODS đầy đủ nằm trong phiên
+    dự phòng, lấy bằng đúng hàm JS dùng: `get_sheet_open_fallback(openId)`.
+    """
+    if result.get("content"):
+        return result["content"]
+    open_id = result.get("openId")
+    if not open_id:
+        return ""
+    return (api.get_sheet_open_fallback(open_id) or {}).get("content") or ""
+
+
 def _structured_storage_open_result(path: Path) -> int:
     ole32 = ctypes.OleDLL("ole32")
     open_storage = ole32.StgOpenStorage
@@ -114,7 +129,7 @@ def test_vn_save_password_open_roundtrip(app: str, source_name: str, extension: 
         assert opened.get("status") == "ok", opened.get("message", "open failed")
         secret = _EphemeralSecret()
         assert api.set_document_password(secret.reveal()).get("status") == "ok"
-        saved = api.save_document_in_place(opened["content"], app, str(target), str(source))
+        saved = api.save_document_in_place(_opened_content(api, opened), app, str(target), str(source))
         assert saved.get("status") == "ok", saved.get("message", "save failed")
         encrypted = target.read_bytes()
         assert main._ooxml_encryption().is_encrypted_package(encrypted)
@@ -123,7 +138,7 @@ def test_vn_save_password_open_roundtrip(app: str, source_name: str, extension: 
 
         reopened = api.open_document_dialog(app, str(target), secret.reveal())
         assert reopened.get("status") == "ok", reopened.get("message", "protected open failed")
-        assert reopened.get("content"), "protected package opened without document content"
+        assert _opened_content(api, reopened), "protected package opened without document content"
         wrong = api.open_document_dialog(app, str(target), secret.reveal() + "wrong")
         assert wrong.get("status") == "wrong_password", "incorrect password was not rejected clearly"
 

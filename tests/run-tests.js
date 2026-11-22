@@ -4,6 +4,7 @@
  */
 
 import { runCommandBusTests } from "./unit/command-bus.test.js";
+import { runSaveExternalChangeTests } from "./unit/save-external-change.test.js";
 import { runWriterInteractiveRulerTests } from "./unit/writer-interactive-ruler.test.js";
 import { runWriterNavigationPaneTests } from "./unit/writer-nav-pane.test.js";
 import { runNumericDialogValidationTests } from "./unit/numeric-dialog-validation.test.js";
@@ -15,6 +16,8 @@ import { runSheetTableTests } from "./unit/sheet-table.test.js";
 import { runSheetTableStyleTests } from "./unit/sheet-tablestyle.test.js";
 import { runSheetSlicerTests } from "./unit/sheet-slicer.test.js";
 import { runSheetTemplateSaveTests } from "./unit/sheet-template-save.test.js";
+import { runSheetOpenRollbackTests } from "./unit/sheet-open-rollback.test.js";
+import { runSheetRecalcIncrementalTests } from "./unit/sheet-recalc-incremental.test.js";
 import { runSheetCfGoldenTests } from "./unit/sheet-cf-golden.test.js";
 import { runQuickAccessTests } from "./unit/quick-access.test.js";
 import { runSlideTableOpsTests } from "./unit/slide-table-ops.test.js";
@@ -38,6 +41,8 @@ import { runI18nTests } from "./unit/i18n.test.js";
 import { run3TDisplayNameTests } from "./unit/3t-display-name.test.js";
 import { runI18nHardcodedEnglishTests } from "./unit/i18n-hardcoded-english.test.js";
 import { runSyntaxCheckTests } from "./unit/syntax-check.test.js";
+import { runLicenseGateTests } from "./unit/license-gate.test.js";
+import { runQ84UiPolishTests } from "./unit/q84-ui-polish.test.js";
 import { runHtmlSmokeTests } from "./smoke/html-smoke.test.js";
 import { runAiServiceTests } from "./unit/ai-service.test.js";
 import { runApiKeyManagerTests } from "./unit/api-key-manager.test.js";
@@ -50,6 +55,7 @@ import { runWriterCommentsTests } from "./unit/writer-comments.test.js";
 import { runSlidesAnimationsNotesTests } from "./unit/slides-animations-notes.test.js";
 import { runSheetRulesValidationTests } from "./unit/sheet-rules-validation.test.js";
 import { runSheetCfDvExcel2016ParityTests } from "./unit/sheet-cf-dv-excel2016-parity.test.js";
+import { runSheetCfRenderPassTests } from "./unit/sheet-cf-render-pass.test.js";
 import { runWriterTrackChangesTests } from "./unit/writer-track-changes.test.js";
 import { runWriterDocumentReviewTests } from "./unit/writer-document-review.test.js";
 import { runWriterReviewExportTests } from "./unit/writer-review-export.test.js";
@@ -79,6 +85,7 @@ import { runSheetArrayFormulaTests } from "./unit/sheet-array-formulas.test.js";
 import { runSlidesDiagramTests } from "./unit/slides-diagrams.test.js";
 import { runShortcutScopeTests } from "./unit/shortcut-scope.test.js";
 import { runMacOSKeymapTests } from "./unit/macos-keymap.test.js";
+import { runMacOSFileDialogTests } from "./unit/macos-file-dialogs.test.js";
 import { runCaretBoundaryTests } from "./unit/caret-boundary.test.js";
 import { runWriterRefMailAuditTests } from "./unit/writer-refmail-audit.test.js";
 import { runSheetImageTests } from "./unit/sheet-images.test.js";
@@ -257,7 +264,9 @@ import { runSlidesImportFidelityTests } from "./unit/slides-import-fidelity.test
 import { runSlidesSaveFidelityTests } from "./unit/slides-save-fidelity.test.js";
 import { runWriterDocxAuditTests } from "./unit/writer-docx-audit.test.js";
 import { runWriterDocFontSpacingTests } from "./unit/writer-doc-font-spacing.test.js";
+import { runWriterNumberingOracleQ83Tests } from "./unit/writer-numbering-oracle-q83.test.js";
 import { runWriterZoomWheelTests } from "./unit/writer-zoom-wheel.test.js";
+import { runWriterP20UserTestTests } from "./unit/writer-p20-user-test.test.js";
 import { runWriterLegacyKeepNextTests } from "./unit/writer-legacy-keep-next.test.js";
 import { runSheetDateValuesTests } from "./unit/sheet-date-values.test.js";
 import { runNotificationBarTests } from "./unit/notification-bar.test.js";
@@ -327,6 +336,10 @@ import { runWriterTabsTablesAgyTests } from "./unit/writer-tabs-tables-agy.test.
 import { runSheetThemesTests } from "./unit/sheet-themes.test.js";
 import { run as runWriterWord2016Parity2Tests } from "./unit/writer-word2016-parity2.test.js";
 import { runSlidesFix2510Tests } from "./unit/slides-fix-2510.test.js";
+import { runSlidesP15SaveFidelityTests } from "./unit/slides-p15-save-fidelity.test.js";
+import { runDocumentFontStackTests } from "./unit/document-font-stack.test.js";
+import { runSlides23110Tests } from "./unit/slides-2-3110.test.js";
+import { runSlidesP19ViewTests } from "./unit/slides-p19-view.test.js";
 
 async function runAll() {
   console.log("==================================================");
@@ -385,6 +398,7 @@ async function runAll() {
     { title: "24. Unit Tests — VN Slides Object Animations & Speaker Notes", runner: runSlidesAnimationsNotesTests },
     { title: "25. Behavioral Tests — Sheet Conditional Formatting & Data Validation", runner: runSheetRulesValidationTests },
     { title: "25b. Unit Tests — Sheet CF/DV Excel 2016 Parity", runner: runSheetCfDvExcel2016ParityTests },
+    { title: "25c. Unit Tests — Sheet CF render pass (cuộn nhanh)", runner: runSheetCfRenderPassTests },
     { title: "26. Behavioral Tests — VN Writer Track Changes", runner: runWriterTrackChangesTests },
     { title: "26b. Behavioral Tests — VN Writer Compare & Protect", runner: runWriterDocumentReviewTests },
     { title: "27. Behavioral Tests — VN Writer Print Preview", runner: runWriterPrintPreviewTests },
@@ -410,6 +424,7 @@ async function runAll() {
     { title: "47. Behavioral Tests — VN Slides SmartArt-like Diagrams", runner: runSlidesDiagramTests },
     { title: "48. Runtime Tests — Active App Shortcut Scope", runner: runShortcutScopeTests },
     { title: "48b. Runtime Tests — macOS Cmd/Option Shortcut Map", runner: runMacOSKeymapTests },
+    { title: "48b2. Unit Tests — macOS Open/Save Dialog Names & Help (MAC-3-2610)", runner: runMacOSFileDialogTests },
     { title: "48c. Unit Tests — Document Boundary Caret (Cmd/Ctrl+Home/End, D9)", runner: runCaretBoundaryTests },
     { title: "49. Behavioral & Unit Tests — VN Writer References & Mailings Audit", runner: runWriterRefMailAuditTests },
     { title: "50. Behavioral Tests — VN Sheet Insert Pictures", runner: runSheetImageTests },
@@ -563,6 +578,7 @@ async function runAll() {
     { title: "184. Unit Tests — Slides Save Fidelity (PowerPoint 2016 parity: quotes, line-height, fo:clip, master chrome)", runner: runSlidesSaveFidelityTests },
     { title: "185. Unit Tests — Writer DOCX effective-format audit", runner: runWriterDocxAuditTests },
     { title: "186. Unit Tests — Writer doc font / line spacing (Word multiple x font ratio, anchor <br>, imported class)", runner: runWriterDocFontSpacingTests },
+    { title: "186b. Unit Tests — Writer WordprocessingML list numbering oracle parity (MS-OI29500 §17.9, start/lvlRestart override)", runner: runWriterNumberingOracleQ83Tests },
     { title: "187. Unit Tests — Sheet date/time cell values (office:date-value round trip)", runner: runSheetDateValuesTests },
     { title: "188. Unit Tests — UI Kit Notification Bar & WCAG AA Color Contrast", runner: runNotificationBarTests },
     { title: "189. Unit Tests — Signed Updater UI and Help", runner: runUpdaterUiTests },
@@ -592,6 +608,7 @@ async function runAll() {
     { title: "213. CH-9.4 — PID ledger, orphan sweep an toàn và Help", runner: runCh9ProcessCleanupTests },
     { title: "214. CH-9.5 — JSONL hiệu năng, Options bridge, rotation và Help", runner: runCh9PerformanceLogTests },
     { title: "215. Unit Tests — VN Writer Ctrl+wheel zoom", runner: runWriterZoomWheelTests },
+    { title: "215b. Unit Tests — VN Writer P20: lỗi kiểm thử như người dùng (danh sách, bảng, thu phóng, dán, đầu/chân trang)", runner: runWriterP20UserTestTests },
     { title: "216. Unit Tests — VN Writer table controls, move handle, drag resize and contextual ribbon tabs", runner: runWriterTableControlsTests },
     { title: "217. Unit Tests — VN Writer picture resize handles, aspect ratio & wrap text", runner: runWriterPictureResizeWrapTests },
     { title: "218. Unit Tests — VN Writer numbered list restart at 1 and continue numbering", runner: runWriterNumberedListRestartTests },
@@ -663,7 +680,16 @@ async function runAll() {
     { title: "272. Unit Tests — Writer Tabs Dialog, Ruler Tab Stops, Go To, Split Table, Text Direction, Table Properties (AGY-WRITER1)", runner: runWriterTabsTablesAgyTests },
     { title: "273. Unit Tests — Sheet Workbook Themes, Colors, Fonts Parity (AGY-THEMES)", runner: runSheetThemesTests },
     { title: "273. Unit Tests — Writer Selection Pane, Group/Ungroup, Split Window, Table Styles, Table Formula (Word 2016 Parity Round 2)", runner: runWriterWord2016Parity2Tests },
-    { title: "274. Unit Tests — FIX-SLIDES-2510 (D1 mở lại PPTX vẽ hai lần, D7 dấu đầu dòng, D8 chữ trong hình)", runner: runSlidesFix2510Tests }
+    { title: "274. Unit Tests — FIX-SLIDES-2510 (D1 mở lại PPTX vẽ hai lần, D7 dấu đầu dòng, D8 chữ trong hình)", runner: runSlidesFix2510Tests },
+    { title: "274. Unit Tests — Document Font Stacks & Calibri→Carlito Substitutes (FIX-D6-2510)", runner: runDocumentFontStackTests },
+    { title: "275. Unit Tests — SLIDES-2-3110 (a thanh nhấn sau mở lại, b vừa vùng nhìn, c hình dựng sẵn ở hình thu nhỏ/trình chiếu, d chữ hình căn giữa khi lưu)", runner: runSlides23110Tests },
+    { title: "275b. Unit Tests — P19 Slides (trang vừa cửa sổ khi mở, ảnh thu nhỏ thật, tab tên tệp dài)", runner: runSlidesP19ViewTests },
+    { title: "276. Unit Tests — Tệp bị thay đổi từ bên ngoài khi lưu (S1)", runner: runSaveExternalChangeTests },
+    { title: "278. Unit Tests — G1 Cổng giấy phép dependency (lớp riêng, INBOX-MAC #18)", runner: runLicenseGateTests },
+    { title: "279. Unit Tests — Q84 Sửa 4 lỗi giao diện từ đợt rà Q81", runner: runQ84UiPolishTests },
+    { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests },
+    { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests },
+    { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests }
   ];
 
   for (const suite of suites) {

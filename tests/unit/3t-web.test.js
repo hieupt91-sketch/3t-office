@@ -63,9 +63,9 @@ export async function run3tWebTests() {
     );
 
     assert(
-      "Dung lượng bộ cài 0.9.11 đúng 401718681 byte và mã băm SHA256 chính xác",
-      releasesData.download?.file_size_bytes === 401718681 &&
-      releasesData.download?.sha256?.toLowerCase() === "41cc7db664203d8a15a2e9f030f50a6f28e09f17b6de139c194b9114d7a274be"
+      "Dung lượng bộ cài 0.9.13 đúng 411472552 byte và mã băm SHA256 chính xác",
+      releasesData.download?.file_size_bytes === 411472552 &&
+      releasesData.download?.sha256?.toLowerCase() === "44e9d6ba107f1449813d97507cb31ae7949e73e2480a6f19596a6b878e6d1674"
     );
 
     // 1b. Kiểm tra release-macos.json cho bản macOS nội bộ

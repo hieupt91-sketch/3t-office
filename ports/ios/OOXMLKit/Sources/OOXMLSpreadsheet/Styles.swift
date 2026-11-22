@@ -60,7 +60,7 @@ public final class StyleSheet {
 
     private var root: XElement { document.root }
 
-    private func container(_ local: String, create: Bool) -> XElement? {
+    func container(_ local: String, create: Bool) -> XElement? {
         if let e = root.firstChild(NS.s, local) { return e }
         guard create else { return nil }
         let e = XElement(name: root.qualifiedName(local, in: NS.s).name, attributes: [XAttribute(name: "count", value: "0")])
@@ -70,6 +70,8 @@ public final class StyleSheet {
 
     var cellXfs: [XElement] { container("cellXfs", create: false)?.children(NS.s, "xf") ?? [] }
 
+    /// Số định dạng ô (`cellXfs`): chỉ số định dạng hợp lệ là `0..<cellFormatCount`. `info(styleIndex:)` trả giá trị
+    /// mặc định cho chỉ số vượt phạm vi nên không dùng được để kiểm sự tồn tại.
     public var cellFormatCount: Int { cellXfs.count }
 
     public func numberFormatCode(id: Int) -> String {
@@ -107,7 +109,7 @@ public final class StyleSheet {
         }
     }
 
-    private func element(_ containerName: String, _ local: String, index: Int) -> XElement? {
+    func element(_ containerName: String, _ local: String, index: Int) -> XElement? {
         let list = container(containerName, create: false)?.children(NS.s, local) ?? []
         return list.indices.contains(index) ? list[index] : nil
     }

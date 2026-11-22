@@ -42,6 +42,7 @@ import { InputNormalizer } from "../../platform/keyboard/input-normalizer.js";
 import { isSpellcheckEnabled, setSpellcheckEnabled } from "../../platform/text/spellcheck-dom-controller.js";
 import { showContextMenu, closeActiveContextMenu } from "../../platform/ui-kit/components.js";
 import { PageSetupDialog } from "./page-setup-dialog.js";
+import { documentFontStack } from "../../platform/fonts/font-stack.js";
 import { TableSlicerController, normalizeTableSlicer } from "./table-slicer.js";
 import {
   cellColor,
@@ -307,6 +308,7 @@ export class SheetGridController {
       () => this.sheets,
       this._createTableResolver()
     );
+    this.formulaEngine.numberLocale = options.numberLocale || { locale: "vi-VN", decimalSeparator: ",", thousandsSeparator: "." };
     // GETPIVOTDATA cần biết PivotTable nào phủ ô được tham chiếu (hoặc PivotTable đầu tiên của trang).
     this.formulaEngine.pivotResolver = (sheetName, coord) => {
       const list = this.pivotTablesBySheet?.[sheetName || this.activeSheet] || [];
@@ -504,7 +506,7 @@ export class SheetGridController {
         <button type="button" class="vno-formula-btn" title="Nhập (Enter)" aria-label="Nhập (Enter)" id="vno-fx-ok">✓</button>
         <button type="button" class="vno-formula-btn vno-formula-btn-fx" title="Chèn hàm tính toán (fx)" aria-label="Chèn hàm tính toán (fx)" id="vno-fx-insert">fx</button>
       </div>
-      <textarea class="vno-formula-input" id="vno-formula-val" rows="1" aria-label="Thanh công thức" placeholder="Nhập giá trị hoặc công thức (ví dụ: =SUM(F4:F7), =AVERAGE(E4:E7)...)"></textarea>
+      <textarea class="vno-formula-input" id="vno-formula-val" rows="1" aria-label="Thanh công thức" placeholder="${t("sheetFormulaEntry.formulaBarPlaceholder", "Nhập giá trị hoặc công thức (ví dụ: =SUM(F4:F7), =AVERAGE(E4:E7)...)")}"></textarea>
       <button type="button" class="vno-formula-btn vno-formula-expand-btn" id="vno-fx-expand" title="Mở rộng thanh công thức (Ctrl+Shift+U)" aria-label="Mở rộng thanh công thức (Ctrl+Shift+U)" aria-expanded="false">▾</button>
     `;
     this.nameBox = fBar.querySelector("#vno-cell-name");
@@ -1554,7 +1556,12 @@ export class SheetGridController {
 
   _ensureRowTopsCache(sheetName = this.activeSheet) {
     if (!this._rowTopsCache) this._rowTopsCache = {};
-    if (!this._rowTopsCache[sheetName] || !this._rowTopsCache[sheetName].valid) {
+    const cached = this._rowTopsCache[sheetName];
+    // Bộ đệm phải được dựng lại khi số hàng thay đổi: tổng chiều cao cộng phần đuôi
+    // (count - limit) * rowHeight theo rowCount LÚC DỰNG. Lỗi thật (lan14.xlsx): bộ đệm dựng khi
+    // rowCount còn 1.048.576, sau đó trình mở tệp hạ rowCount xuống ~33.700 -> tổng 26 triệu px
+    // trong khi các hàng thật chỉ cao ~2.500 px, khoảng đệm dưới khổng lồ và vị trí cuộn nhảy loạn.
+    if (!cached || !cached.valid || cached.count !== (this.rowCount || MAX_ROW_COUNT)) {
       this._buildRowTopsCache(sheetName);
     }
     return this._rowTopsCache[sheetName];
@@ -1586,7 +1593,7 @@ export class SheetGridController {
     }
     const totalHeight = tops[limit + 1] + (count - limit) * this.rowHeight;
     if (!this._rowTopsCache) this._rowTopsCache = {};
-    this._rowTopsCache[sheetName] = { tops, limit, totalHeight, valid: true };
+    this._rowTopsCache[sheetName] = { tops, limit, totalHeight, count, valid: true };
     return this._rowTopsCache[sheetName];
   }
 
@@ -2388,7 +2395,8 @@ export class SheetGridController {
     const category = data.style?.numberFormat?.category;
     if (typeof val !== "number" || !Number.isFinite(val)) return val ?? "";
     if (category === "date") {
-      const text = NumberFormatter.formatValue(val, { category: "date", dateFormat: "dd/mm/yyyy" }, this.options?.numberLocale).text;
+      const dateFormat = String(this.options?.numberLocale?.locale || "").toLowerCase().startsWith("en") ? "mm/dd/yyyy" : "dd/mm/yyyy";
+      const text = NumberFormatter.formatValue(val, { category: "date", dateFormat }, this.options?.numberLocale).text;
       if (text && !/[#]/.test(text)) return text;
     } else if (category === "time") {
       const day = ((val % 1) + 1) % 1;
@@ -2401,7 +2409,7 @@ export class SheetGridController {
     } else if (category === "percentage") {
       return `${Number((val * 100).toPrecision(12))}%`;
     }
-    return val;
+    return NumberFormatter.formatGeneralNumber(val, this.options?.numberLocale);
   }
 
   _validateDataValidationCommit(col, row, value, originalValue) {
@@ -6692,8 +6700,11 @@ export class SheetGridController {
     // Cập nhật khoảng cách cuộn ảo - loại trừ các hàng cố định (freeze) khỏi
     // vùng đệm phía trên, vì chúng luôn được dựng riêng bên dưới, không nằm
     // trong cửa sổ ảo hóa theo cuộn.
-    const topHeight = frozenRows > 0 && startRow > frozenRows
-      ? this._rowTop(startRow) - this._rowBottom(frozenRows)
+    // Các hàng 1..frozenRows luôn nằm TRƯỚC topSpacer, nên topSpacer chỉ phủ các hàng
+    // frozenRows+1..startRow-1. Dùng _rowTop (đã tính hàng ẩn = 0) thay cho _rowBottom
+    // (cộng cả chiều cao hàng cố định cuối dù hàng đó bị ẩn).
+    const topHeight = frozenRows > 0
+      ? Math.max(0, this._rowTop(Math.max(startRow, frozenRows + 1)) - this._rowTop(frozenRows + 1))
       : this._rowTop(startRow);
     const bottomHeight = Math.max(0, this._totalHeight() - this._rowTop(endRow + 1));
     const topTd = this.topSpacer.querySelector("td");
@@ -6719,22 +6730,24 @@ export class SheetGridController {
     // thật đã xác nhận: nếu không có bước này, hàng cố định biến mất khỏi DOM
     // (và khỏi màn hình) ngay khi cuộn đủ xa để rơi ra ngoài cửa sổ ảo hóa
     // (buffer ảo hóa mặc định chỉ 8 hàng - dễ xảy ra với sheet trên ~40 hàng).
+    // Dựng các hàng trong một lượt vẽ chỉ đọc quy tắc định dạng có điều kiện (xem
+    // `_withConditionalRenderPass()`): đây là đường nóng khi cuộn.
     const frozenFrag = document.createDocumentFragment();
-    for (let r = 1; r <= frozenRows; r++) {
-      if (this._isRowSkipped(r)) continue;
-      const tr = this._buildRowTr(r, startColNum, endColNum);
-      tr.classList.add("vno-frozen-row");
-      frozenFrag.appendChild(tr);
-    }
-    this.tbody.insertBefore(frozenFrag, this.topSpacer);
-
     const frag = document.createDocumentFragment();
-    for (let r = startRow; r <= endRow; r++) {
-      if (r <= frozenRows) continue; // đã dựng riêng ở trên, tránh trùng lặp DOM
-      if (this._isRowSkipped(r)) continue;
-      frag.appendChild(this._buildRowTr(r, startColNum, endColNum));
-    }
-
+    this._withConditionalRenderPass(() => {
+      for (let r = 1; r <= frozenRows; r++) {
+        if (this._isRowSkipped(r)) continue;
+        const tr = this._buildRowTr(r, startColNum, endColNum);
+        tr.classList.add("vno-frozen-row");
+        frozenFrag.appendChild(tr);
+      }
+      this.tbody.insertBefore(frozenFrag, this.topSpacer);
+      for (let r = startRow; r <= endRow; r++) {
+        if (r <= frozenRows) continue; // đã dựng riêng ở trên, tránh trùng lặp DOM
+        if (this._isRowSkipped(r)) continue;
+        frag.appendChild(this._buildRowTr(r, startColNum, endColNum));
+      }
+    }, { cacheValues: false });
     this.tbody.insertBefore(frag, this.bottomSpacer);
     this._applyFreezeVisuals();
     this._updateFrozenImages();
@@ -6790,13 +6803,26 @@ export class SheetGridController {
 
     if (frozenRows === 0 && frozenCols === 0) return;
 
-    // Offset dọc tích lũy cho từng hàng cố định, cộng thêm 24px chiều cao
-    // header cột (luôn sticky top:0 riêng, không nằm trong tbody ảo hóa).
+    // Offset dọc tích lũy cho từng hàng cố định, cộng thêm chiều cao header cột
+    // (luôn sticky top:0 riêng, không nằm trong tbody ảo hóa). Header cao hơn 24px khi
+    // đang lọc (nút lọc xuống dòng) nên đo thật khi có layout.
     const rowTops = new Map();
-    let rowTop = 24;
+    const measuredHeader = Number(this.theadRow?.offsetHeight);
+    let rowTop = measuredHeader > 0 ? measuredHeader : 24;
+    const frozenTrHeights = new Map();
+    if (frozenRows > 0) {
+      for (const tr of this.tbody.querySelectorAll("tr.vno-frozen-row")) {
+        const h = Number(tr.offsetHeight);
+        if (h > 0) frozenTrHeights.set(Number(tr.dataset.row), h);
+      }
+    }
     for (let r = 1; r <= frozenRows; r++) {
       rowTops.set(r, rowTop);
-      rowTop += this.getRowHeight(r);
+      // Hàng cố định bị ẩn (lọc/ẩn tay/gộp nhóm) không được dựng nên không chiếm chỗ.
+      // Lỗi thật (lan14.xlsx: 12 hàng cố định, hàng 1-7 ẩn): cộng cả chiều cao hàng ẩn làm
+      // khối tiêu đề dính ở top ~200px, vẽ đè GIỮA các hàng dữ liệu thay vì sát dưới tiêu đề cột.
+      // Hàng hiển thị dùng chiều cao THẬT đã vẽ (nội dung có thể làm hàng cao hơn giá trị lưu).
+      if (!this._isRowSkipped(r)) rowTop += frozenTrHeights.get(r) ?? this.getRowHeight(r);
     }
 
     // Offset ngang tích lũy cho từng cột cố định, cộng thêm 44px chiều rộng
@@ -7962,9 +7988,8 @@ export class SheetGridController {
     // Currency input is a type inference result, so apply both its real numeric
     // value and display format at the point where literal cell edits are stored.
     const hasExplicitCurrency = typeof value === "string" && /(?:₫|VN(?:D|Đ))/iu.test(value);
-    const supportsLocaleNumberInput = !category || ["general", "number", "accounting", "currency", "percentage"].includes(category);
-    if (typeof value === "string" && supportsLocaleNumberInput
-      && !NumberFormatter.isDateInput(value) && !NumberFormatter.isTimeInput(value)) {
+    const supportsLocaleNumberInput = !category || ["general", "number", "accounting", "currency", "percentage", "date"].includes(category);
+    if (typeof value === "string" && supportsLocaleNumberInput && !NumberFormatter.isTimeInput(value)) {
       const inferred = NumberFormatter.inferUserInput(value, nextStyle.numberFormat, this.options?.numberLocale || {
         decimalSeparator: ",",
         thousandsSeparator: "."
@@ -7974,9 +7999,12 @@ export class SheetGridController {
         return { value: inferred.value, style: nextStyle };
       }
       if (typeof inferred?.value === "number" && Number.isFinite(inferred.value)) {
-        if (inferred.numberFormat && (!category || category === "general")) nextStyle.numberFormat = inferred.numberFormat;
+        if (inferred.numberFormat && (!category || category === "general" || (category === "date" && inferred.numberFormat.category === "date"))) {
+          nextStyle.numberFormat = inferred.numberFormat;
+        }
         return { value: inferred.value, style: nextStyle };
       }
+      if (typeof inferred?.value === "string" && !NumberFormatter.isDateInput(value)) return { value: inferred.value, style: nextStyle };
     }
     if (typeof value === "string" && (!category || category === "general")
       && /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)\s*%$/.test(value.trim())) {
@@ -8018,9 +8046,12 @@ export class SheetGridController {
     const functions = findLegacyUnsupportedFunctions(formula).filter(name => !warned.has(name));
     if (!functions.length) return;
     for (const name of functions) warned.add(name);
+    const messageKey = functions.length === 1
+      ? "sheetFormulaEntry.legacyFunctionWarningOne"
+      : "sheetFormulaEntry.legacyFunctionWarning";
     shell.showNotification({
       type: "warning",
-      message: t("sheetFormulaEntry.legacyFunctionWarning", { functions: functions.join(", ") }),
+      message: t(messageKey, { function: functions[0], functions: functions.join(", ") }),
       actions: [{
         label: t("sheetFormulaEntry.disableLegacyFunctionWarning"),
         ariaLabel: t("sheetFormulaEntry.disableLegacyFunctionWarning"),
@@ -8236,15 +8267,84 @@ export class SheetGridController {
       this.circularReference = null;
     }
 
-    let formulaFilter = null;
+    // Danh sách ô công thức CẦN tính lại, theo đúng thứ tự phụ thuộc.
+    //
+    // Trước đây danh sách này chỉ dùng để HỎI "ô này có trong danh sách không", còn vòng
+    // lặp bên dưới vẫn quét MỌI Ô CỦA MỌI SHEET và `JSON.stringify([sheet, coord])` cho
+    // từng ô chỉ để tra. Đo trên tệp khách thật, mỗi lần gõ MỘT ô:
+    //   lan01    37.598 ô  ->  36 ms
+    //   lan14 1.490.828 ô  -> 593 ms (lần đầu 2.414 ms)
+    // Tức thời gian nở theo TỔNG SỐ Ô của sổ, không theo số ô phụ thuộc — người dùng gõ
+    // trong sổ lớn thì mỗi ký tự là hơn nửa giây đứng máy. Nay đường tăng dần đi THẲNG
+    // qua danh sách phụ thuộc.
+    let dirtyFormulas = null;
     if (incremental && !force && circularIds.size === 0 && this.formulaEngine?.getStaticFormulaReferences) {
-      if (graph) {
-        const dirty = this._getDirtyFormulaOrder(graph, incremental);
-        if (dirty) formulaFilter = new Map(dirty.map(formula => [JSON.stringify([formula.sheet, formula.coord]), formula]));
-      }
+      if (graph) dirtyFormulas = this._getDirtyFormulaOrder(graph, incremental) || null;
     }
-    if (!formulaFilter) this.formulaEngine?.clearCache?.();
+    if (!dirtyFormulas) this.formulaEngine?.clearCache?.();
     const changedFormulaCells = new Set();
+
+    // Phần việc cho MỘT ô công thức — dùng chung cho cả hai đường để không tách đôi hành vi.
+    const tinhLaiMotO = (sheetName, k, itm) => {
+      if ((sheetName !== activeSheet || k !== excludeKey) && itm.formula) {
+        // A link to another (closed) workbook keeps its cached value, as in
+        // Excel; evaluating it here would overwrite the value with an error.
+        if (this._isExternalLink(itm) || /^=TABLE\(/i.test(itm.formula)) return;
+        let res;
+        if (itm.isArrayFormula && itm.arrayRange) {
+          const results = this.formulaEngine.evaluateArray(itm.formula);
+          const coords = this.formulaEngine.expandRange(itm.arrayRange);
+          res = Array.isArray(results) ? results[coords.indexOf(k)] : results;
+        } else {
+          res = this.formulaEngine.evaluate(itm.formula, { sheet: sheetName, coord: k });
+        }
+        if (this.precisionAsDisplayed && typeof res === "number") {
+          res = NumberFormatter.roundToFormatPrecision(res, itm.format || itm.style?.numberFormat);
+        }
+        if (res !== itm.val) {
+          itm.val = res;
+          if (sheetName === activeSheet) changedFormulaCells.add(k);
+          this.formulaEngine?.bumpSheetVersion?.(sheetName, k);
+        } else {
+          itm.val = res;
+        }
+        if (sheetName === activeSheet && this.container) {
+          const [, rCoord] = this._splitCoord(k);
+          const rNum = Number(rCoord);
+          const startR = this.currentStartRow || 1;
+          const endR = this.currentEndRow || 40;
+          if (rNum >= startR && rNum <= endR) {
+            const dom = this.container.querySelector(`.vno-grid-cell[data-coord="${k}"]`);
+            if (dom) {
+              const [cCoord] = this._splitCoord(k);
+              this._renderCellVisual(dom, itm, cCoord, rCoord);
+              this._applyRuleVisuals(dom, cCoord, rCoord);
+            }
+          }
+        }
+      }
+    };
+
+    if (dirtyFormulas) {
+      // Đường TĂNG DẦN: chỉ chạm đúng những ô công thức phụ thuộc vào ô vừa sửa, theo
+      // thứ tự phụ thuộc mà `_getDirtyFormulaOrder()` đã xếp. Không có ô vòng tròn nào ở
+      // đường này (điều kiện ở trên đã đòi `circularIds.size === 0`), nên nhánh xử lý ô
+      // vòng tròn của đường quét-hết không cần lặp lại.
+      if (this.formulaEngine) this.formulaEngine.cellsData = () => this.cellsData;
+      let sheetDangDat = null;
+      for (const formula of dirtyFormulas) {
+        const map = this.sheetsData[formula.sheet];
+        if (!map) continue;
+        const itm = map.get(formula.coord);
+        if (!itm?.formula) continue;   // ô đã bị xóa hoặc không còn là công thức
+        if (sheetDangDat !== formula.sheet) {
+          this.activeSheet = formula.sheet;
+          if (this.formulaEngine) this.formulaEngine.cellsData = () => this.cellsData;
+          sheetDangDat = formula.sheet;
+        }
+        tinhLaiMotO(formula.sheet, formula.coord, itm);
+      }
+    } else {
     for (const sheetName of this.sheets) {
       const map = this.sheetsData[sheetName];
       if (!map) continue;
@@ -8276,45 +8376,9 @@ export class SheetGridController {
           continue;
         }
 
-        const included = !formulaFilter || formulaFilter.has(id);
-        if (included && (sheetName !== activeSheet || k !== excludeKey) && itm.formula) {
-          // A link to another (closed) workbook keeps its cached value, as in
-          // Excel; evaluating it here would overwrite the value with an error.
-          if (this._isExternalLink(itm) || /^=TABLE\(/i.test(itm.formula)) continue;
-          let res;
-          if (itm.isArrayFormula && itm.arrayRange) {
-            const results = this.formulaEngine.evaluateArray(itm.formula);
-            const coords = this.formulaEngine.expandRange(itm.arrayRange);
-            res = Array.isArray(results) ? results[coords.indexOf(k)] : results;
-          } else {
-            res = this.formulaEngine.evaluate(itm.formula, { sheet: sheetName, coord: k });
-          }
-          if (this.precisionAsDisplayed && typeof res === "number") {
-            res = NumberFormatter.roundToFormatPrecision(res, itm.format || itm.style?.numberFormat);
-          }
-          if (res !== itm.val) {
-            itm.val = res;
-            if (sheetName === activeSheet) changedFormulaCells.add(k);
-            this.formulaEngine?.bumpSheetVersion?.(sheetName, k);
-          } else {
-            itm.val = res;
-          }
-          if (sheetName === activeSheet && this.container) {
-            const [, rCoord] = this._splitCoord(k);
-            const rNum = Number(rCoord);
-            const startR = this.currentStartRow || 1;
-            const endR = this.currentEndRow || 40;
-            if (rNum >= startR && rNum <= endR) {
-              const dom = this.container.querySelector(`.vno-grid-cell[data-coord="${k}"]`);
-              if (dom) {
-                const [cCoord] = this._splitCoord(k);
-                this._renderCellVisual(dom, itm, cCoord, rCoord);
-                this._applyRuleVisuals(dom, cCoord, rCoord);
-              }
-            }
-          }
-        }
+        tinhLaiMotO(sheetName, k, itm);
       }
+    }
     }
     this.activeSheet = activeSheet;
     if (this.formulaEngine) {
@@ -9798,6 +9862,8 @@ export class SheetGridController {
       id: `chart-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       type,
       range: normalizedRange,
+      x: Math.max(0, this.cols.indexOf(normalizedRange.end.c) + 1) * 100 + 46,
+      y: Math.max(0, normalizedRange.start.r - 1) * this.rowHeight + 28,
       title: `Biểu đồ ${this._rangeLabel(normalizedRange)}`,
       labels: [],
       data: []
@@ -18840,11 +18906,76 @@ export class SheetGridController {
   }
 
   _rangeContains(range, col, row) {
+    // `this.cols` là danh sách NHÃN CỘT đầy đủ (mặc định tới XFD — 16.384 phần tử), nên ba
+    // lần `indexOf` ở đây là ba lượt quét tuyến tính cho MỖI lần gọi. Hàm này được gọi cho
+    // mỗi ô đang hiện × mỗi quy tắc định dạng có điều kiện, nên nó nằm thẳng trên đường gõ
+    // một ô: CPU profile trong app desktop thật (`lan14`, 1,49 triệu ô, gõ một ô rồi Enter)
+    // cho `_rangeContains` **128 ms = 21%** toàn bộ CPU của luồng giao diện.
+    //
+    // Chỗ đắt KHÔNG phải cột của ô (dữ liệu thật nằm ở A…AW nên `indexOf` tìm thấy ngay),
+    // mà là cột CUỐI của vùng: quy tắc áp cho cả cột có `end.c = "XFD"` → `indexOf` quét
+    // trọn 16.384 phần tử. Lần sửa đầu của tôi đổi sang `_columnNumber()` (số học) thì GÕ
+    // nhanh hơn nhưng CUỘN CHẬM ĐI (152 → 213 ms), vì `_columnNumber()` phải
+    // `String().toUpperCase().split("")` — cấp phát một mảng mỗi lời gọi, đắt hơn một
+    // `indexOf` chỉ đi vài bước cho cột đầu bảng. Nên dùng bảng tra dựng sẵn: O(1), không
+    // cấp phát, và giữ ĐÚNG ngữ nghĩa của `indexOf` (kể cả trả -1 cho cột ngoài danh sách).
+    const bounds = this._rangeBoundsCached(range);
+    const colIndex = this._columnIndexInCols(col);
+    return colIndex >= bounds.c0 && colIndex <= bounds.c1 && row >= bounds.r0 && row <= bounds.r1;
+  }
+
+  /**
+   * Khung số (cột đầu/cuối, hàng đầu/cuối) của một vùng, nhớ tạm trong MỘT lượt vẽ.
+   *
+   * Vì sao cần: `_refreshVisibleRuleVisuals()` kiểm MỌI ô đang hiện với MỌI quy tắc định
+   * dạng có điều kiện, và `conditionalRuleMatches()` mở đầu bằng `context.contains(...)`
+   * cho mọi loại quy tắc. Trên tệp khách `lan14` sheet đang mở có **547 quy tắc** và
+   * **821 ô đang hiện** → khoảng **449.000** lần kiểm vùng cho MỖI ký tự người dùng gõ,
+   * mỗi lần lại chuẩn hóa vùng và cấp phát đối tượng mới. Bài chẩn đoán tách bạch
+   * (`claude-sheet-edit-attribution.desktop.mjs`) đo được bước vẽ lại quy tắc chiếm
+   * **96 ms / 113 ms = 85%** thời gian một lần gõ ô.
+   *
+   * Vì sao nhớ tạm thế này an toàn: bộ nhớ tạm CHỈ sống trong một lượt vẽ đồng bộ
+   * (`_refreshVisibleRuleVisuals()` tạo rồi xoá ngay), mà lượt đó chỉ ĐỌC các vùng. Ngoài
+   * lượt vẽ thì `_cfBoundsCache` là null nên mọi lời gọi tính lại từ đầu — không có đường
+   * nào dùng được khung số đã lạc hậu.
+   */
+  _rangeBoundsCached(range) {
+    const cache = this._cfBoundsCache;
+    if (cache && range && typeof range === "object") {
+      const hit = cache.get(range);
+      if (hit) return hit;
+    }
     const normalized = this._normalizeRange(range);
-    const colIndex = this.cols.indexOf(col);
-    return colIndex >= this.cols.indexOf(normalized.start.c) &&
-      colIndex <= this.cols.indexOf(normalized.end.c) &&
-      row >= normalized.start.r && row <= normalized.end.r;
+    const bounds = {
+      c0: this._columnIndexInCols(normalized.start.c),
+      c1: this._columnIndexInCols(normalized.end.c),
+      r0: normalized.start.r,
+      r1: normalized.end.r
+    };
+    if (cache && range && typeof range === "object") cache.set(range, bounds);
+    return bounds;
+  }
+
+  /**
+   * Thay cho `this.cols.indexOf(label)`: cùng kết quả (−1 khi không có), nhưng O(1).
+   *
+   * Bảng tra được dựng lại khi `this.cols` đổi. `this.cols` hoặc được GÁN mảng mới
+   * (`sheet-grid.js` các chỗ gán `this.cols = …`) hoặc được `push` thêm một nhãn
+   * (thêm cột) — cả hai trường hợp đều đổi hoặc danh tính mảng hoặc độ dài, nên khóa theo
+   * cặp (danh tính, độ dài) là đủ và không thể dùng bảng cũ đã lạc hậu.
+   */
+  _columnIndexInCols(label) {
+    const cols = this.cols;
+    if (this._colIndexMemoFor !== cols || this._colIndexMemoLen !== cols.length) {
+      const map = new Map();
+      for (let index = 0; index < cols.length; index += 1) map.set(cols[index], index);
+      this._colIndexMemo = map;
+      this._colIndexMemoFor = cols;
+      this._colIndexMemoLen = cols.length;
+    }
+    const hit = this._colIndexMemo.get(label);
+    return hit === undefined ? -1 : hit;
   }
 
   _getSelectionRanges() {
@@ -19040,11 +19171,69 @@ export class SheetGridController {
       .find(rule => conditionalRuleMatches(rule, value, col, row, context)) || null;
   }
 
+  /**
+   * Chạy `fn` trong một "lượt vẽ" chỉ ĐỌC quy tắc định dạng có điều kiện: trong lượt này
+   * khung số của vùng (`_cfBoundsCache`), giá trị vùng (`_cfRenderCache`), ngữ cảnh và danh
+   * sách quy tắc theo từng cột (`_cfPass`) được nhớ tạm, rồi xoá hết khi xong (kể cả khi lỗi).
+   *
+   * Vì sao: CUỘN tệp khách `lan14` (sheet có 547 quy tắc, gần như mỗi quy tắc chỉ phủ một ô,
+   * 821 ô đang hiện) mỗi lần dựng lại cửa sổ hàng mất ~150-300 ms, 2/3 trong số đó là
+   * `_conditionalCellVisual()` kiểm MỌI quy tắc cho MỌI ô và chuẩn hoá lại vùng mỗi lần
+   * (CPU profile qua CDP, `tests/live/cdp/claude-sheet-scroll-probe.desktop.mjs`).
+   * Lượt lồng nhau dùng lại bộ nhớ tạm của lượt ngoài và không xoá nó.
+   * `cacheValues: false` (lượt dựng hàng khi cuộn) KHÔNG nhớ tạm giá trị vùng, giữ đúng hành
+   * vi cũ của đường dựng hàng; chỉ nhớ tạm những thứ thuần tuý suy ra từ vùng/quy tắc.
+   */
+  _withConditionalRenderPass(fn, { cacheValues = true } = {}) {
+    if (this._cfPass) return fn();
+    const ownBounds = !this._cfBoundsCache;
+    const ownValues = cacheValues && !this._cfRenderCache;
+    if (ownBounds) this._cfBoundsCache = new Map();
+    if (ownValues) this._cfRenderCache = new Map();
+    this._cfPass = { rules: null, byCol: new Map(), context: null };
+    try {
+      return fn();
+    } finally {
+      this._cfPass = null;
+      if (ownBounds) this._cfBoundsCache = null;
+      if (ownValues) this._cfRenderCache = null;
+    }
+  }
+
   _conditionalCellVisual(col, row) {
+    const rules = this.conditionalFormattingBySheet[this.activeSheet] || [];
+    // Sheet không có quy tắc nào thì không cần dựng ngữ cảnh (6 closure) lẫn đọc giá trị ô.
+    if (!rules.length) return {};
+    let candidates = rules;
+    let context = null;
+    const pass = this._cfPass;
+    if (pass) {
+      // Trong lượt vẽ: chỉ xét các quy tắc có vùng phủ CỘT của ô. Quy tắc bị bỏ qua là đúng
+      // những quy tắc mà `conditionalRuleMatches()` sẽ trả false ngay ở `context.contains()`
+      // (cùng phép so chỉ số cột với `_rangeContains()`), nên kết quả không đổi; thứ tự quy
+      // tắc được giữ nguyên.
+      if (pass.rules !== rules) {
+        pass.rules = rules;
+        pass.byCol = new Map();
+        pass.context = null;
+      }
+      const colIndex = this._columnIndexInCols(col);
+      candidates = pass.byCol.get(colIndex);
+      if (!candidates) {
+        candidates = rules.filter(rule => {
+          if (!rule) return false;
+          const bounds = this._rangeBoundsCached(rule.range);
+          return colIndex >= bounds.c0 && colIndex <= bounds.c1;
+        });
+        pass.byCol.set(colIndex, candidates);
+      }
+      if (!candidates.length) return {};
+      context = pass.context || (pass.context = this._conditionalContext());
+    }
     const value = this.cellsData.get(`${col}${row}`)?.val ?? "";
-    const context = this._conditionalContext();
+    if (!context) context = this._conditionalContext();
     const visual = {};
-    for (const rule of this.conditionalFormattingBySheet[this.activeSheet] || []) {
+    for (const rule of candidates) {
       if (!conditionalRuleMatches(rule, value, col, row, context)) continue;
       if (["dataBar", "colorScale2", "colorScale3", "iconSet"].includes(rule.type)) {
         Object.assign(visual, conditionalVisual(rule, value, context));
@@ -19159,11 +19348,14 @@ export class SheetGridController {
 
   _refreshVisibleRuleVisuals() {
     if (!this.container?.querySelectorAll) return;
-    this._cfRenderCache = new Map();
-    this.container.querySelectorAll(".vno-grid-cell[data-coord]").forEach(dom => {
-      this._applyRuleVisuals(dom, dom.dataset.col, Number(dom.dataset.row));
+    // Nhớ tạm khung số/giá trị vùng trong đúng lượt vẽ này — xem `_rangeBoundsCached()` và
+    // `_withConditionalRenderPass()`; bộ nhớ tạm bị xoá kể cả khi một ô lỗi, nên không sống
+    // sang lượt sau để trả về khung số của vùng đã thay đổi.
+    this._withConditionalRenderPass(() => {
+      this.container.querySelectorAll(".vno-grid-cell[data-coord]").forEach(dom => {
+        this._applyRuleVisuals(dom, dom.dataset.col, Number(dom.dataset.row));
+      });
     });
-    this._cfRenderCache = null;
   }
 
   _showValidationDropdown(cell, col, row) {
@@ -22543,6 +22735,9 @@ export class SheetGridController {
       // S29a: Excel giữ khoảng trắng liên tiếp trong ô; model ghi "nowrap"/"normal" (ý nghĩa: có bọc chữ hay không)
       // → DOM dùng pre / pre-wrap để không gộp dấu cách (lan02 A17 "Phí chuyển tiền:" + 15 dấu cách + "□ Người…").
       if (k === "whiteSpace") { dom.style.whiteSpace = v === "normal" ? "pre-wrap" : (v === "nowrap" ? "pre" : v); continue; }
+      // FIX-D6-2510: tên phông từ tệp ("Calibri") + phông thay thế cùng kích thước + họ chung, để máy thiếu phông
+      // không rơi về phông có chân mặc định. Model/tệp lưu vẫn giữ nguyên tên phông gốc.
+      if (k === "fontFamily") { dom.style.fontFamily = documentFontStack(v); continue; }
       dom.style[k] = v;
     }
     this._applyTextRotationToDom(dom, styles.textRotation);
@@ -22663,7 +22858,7 @@ export class SheetGridController {
         if (run.style?.fontWeight) styles.push(`font-weight:${run.style.fontWeight}`);
         if (run.style?.fontStyle) styles.push(`font-style:${run.style.fontStyle}`);
         if (run.style?.textDecoration) styles.push(`text-decoration:${run.style.textDecoration}`);
-        if (run.style?.fontFamily) styles.push(`font-family:${run.style.fontFamily}`);
+        if (run.style?.fontFamily) styles.push(`font-family:${documentFontStack(run.style.fontFamily)}`);
         if (run.style?.fontSize) styles.push(`font-size:${run.style.fontSize}`);
         const styleAttr = styles.length ? ` style="${escapeHtml(styles.join(";")).replace(/"/g, "&quot;")}"` : "";
         return `<span${styleAttr}>${escapeHtml(run.text)}</span>`;

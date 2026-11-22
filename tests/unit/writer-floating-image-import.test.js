@@ -185,6 +185,30 @@ export async function runWriterFloatingImageImportTests() {
     check(exported === html, `export must give back exactly the LibreOffice HTML: ${exported}`);
   });
 
+  test("U1: corrupt LibreOffice colgroup (7 cols with 4355px phantom cols) and bogus colspans are replaced with exact OOXML tblGrid and rowSpans", () => {
+    const corruptHtml = '<body><table width="602" cellpadding="7" cellspacing="0">'
+      + '<col width="105"/><col width="106"/><col width="106"/><col width="4355"/><col width="106"/><col width="4355"/><col width="105"/>'
+      + '<tr valign="top"><td width="105">Cot 1</td><td width="106">Cot 2</td><td colspan="2" width="106">Cot 3</td><td colspan="2" width="106">Cot 4</td><td width="105">Cot 5</td></tr>'
+      + '<tr valign="top"><td colspan="2" width="226">Merged 1-2</td><td width="106">Cot 3</td><td colspan="2" width="106">Cot 4</td><td colspan="2" width="105">Cot 5</td></tr>'
+      + '</table></body>';
+    const ooxml = '<w:document><w:body><w:tbl>'
+      + '<w:tblPr><w:tblW w:w="9026" w:type="dxa"/></w:tblPr>'
+      + '<w:tblGrid><w:gridCol w:w="1805"/><w:gridCol w:w="1805"/><w:gridCol w:w="1805"/><w:gridCol w:w="1805"/><w:gridCol w:w="1806"/></w:tblGrid>'
+      + '<w:tr><w:tc><w:p><w:r><w:t>Cot 1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Cot 2</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Cot 3</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Cot 4</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Cot 5</w:t></w:r></w:p></w:tc></w:tr>'
+      + '<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:tcW w:w="3610"/></w:tcPr><w:p><w:r><w:t>Merged 1-2</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Cot 3</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Cot 4</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Cot 5</w:t></w:r></w:p></w:tc></w:tr>'
+      + '</w:tbl></w:body></w:document>';
+    const body = new WriterAdapter(null)._applyOoxmlTableColumnGeometry(corruptHtml, ooxml);
+    check(!body.includes("4355"), `Corrupt 4355px phantom column leaked into body: ${body}`);
+    check(body.includes('<colgroup><col width="120"/><col width="120"/><col width="120"/><col width="120"/><col width="120"/></colgroup>'), `Colgroup must have 5 columns of 120px: ${body}`);
+    check(/<table width="600" [^>]*style="[^"]*width:\s*600px;[^"]*"/.test(body), `Table width must be 600px: ${body}`);
+    const row0 = body.match(/<tr\b[\s\S]*?<\/tr>/i)?.[0] || "";
+    check(!row0.includes('colspan="2"'), `Row 0 cells should not have colspan="2": ${row0}`);
+    const row1 = body.match(/<tr\b[\s\S]*?<\/tr>[\s\S]*?(<tr\b[\s\S]*?<\/tr>)/i)?.[1] || "";
+    check(row1.includes('<td colspan="2" width="240"'), `Row 1 cell 0 must have colspan="2" width="240": ${row1}`);
+    const row1OtherCells = row1.replace(/<td colspan="2"[\s\S]*?<\/td>/, "");
+    check(!row1OtherCells.includes('colspan="2"'), `Row 1 trailing cells must not have bogus colspan="2": ${row1OtherCells}`);
+  });
+
   test("Floating export emits absolute img and div while ordinary spans remain sanitized", () => {
     const adapter = new WriterAdapter(null);
     const imported = adapter._normalizeImportedHtml(HTML, OOXML).body;

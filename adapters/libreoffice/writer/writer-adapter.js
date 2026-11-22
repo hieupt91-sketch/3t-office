@@ -4,6 +4,7 @@
  */
 
 import { globalUnoBridge } from "../common/uno-bridge.js";
+import { saveInPlaceCheckingExternalChange } from "../common/save-conflict.js";
 import { showPromptDialog, showFindReplaceDialog, showAlertDialog, showHyperlinkDialog } from "../../../platform/ui-kit/dialogs.js";
 import { bindNumericDialogValidation } from "../../../platform/ui-kit/numeric-dialog-validation.js";
 import { createMatcher, nodeMatchesFormat } from "../../../platform/find/find-engine.js";
@@ -73,7 +74,7 @@ import {
   tableOfFiguresTitle,
   tofMarkerHtml
 } from "../../../apps/writer/captions.js";
-import { countBlockLines, countBlockParagraphs, countDocumentStats, countExplicitLineBreaks, countListMarkerStats, countOoxmlListMarkerStats, extractOoxmlDocumentText, extractWordCountText, showWordCountDialog } from "../../../apps/writer/word-count.js";
+import { countBlockLines, countBlockParagraphs, countDocumentStats, countExplicitLineBreaks, countListMarkerStats, countOoxmlListMarkerStats, extractOoxmlDocumentText, extractOoxmlEndnoteText, extractOoxmlFootnoteText, extractWordCountText, showWordCountDialog } from "../../../apps/writer/word-count.js";
 import { showFontDialog } from "../../../apps/writer/font-dialog.js";
 import { showChangeCaseDialog } from "../../../apps/writer/change-case-dialog.js";
 import { applyChangeCaseToSelection } from "../../../platform/text/change-case.js";
@@ -367,6 +368,40 @@ function applyDescendingReplacements(text, replacements) {
   return pieces.join("");
 }
 
+// Q82B/Q82C — hoàn tác theo delta đoạn khi gõ.
+const WRITER_TYPING_PARAGRAPH_SELECTOR = "p,li,h1,h2,h3,h4,h5,h6";
+// Những `inputType` có thể sửa RA NGOÀI khối delta (dán, cắt, kéo thả, đổi kiểu danh sách):
+// phải đi đường ảnh chụp cả tài liệu.
+// Backspace/Delete KHÔNG nằm đây vì đa số nằm trong lòng một khối —
+// `_beforeInputNeedsFullBaseline` xét thêm vị trí con trỏ cho hai loại đó.
+// `insertParagraph`/`insertLineBreak` cũng KHÔNG nằm đây: Enter tạo đoạn mới ngay trong khối
+// chứa đoạn hiện tại nên một delta khối diễn tả được. Đo trên d24: để Enter đi đường ảnh
+// chụp làm p95 của phím lên 116 ms, cho đi đường delta thì còn 34 ms.
+const WRITER_STRUCTURAL_INPUT_TYPES = new Set([
+  "insertFromPaste", "insertFromPasteAsQuotation",
+  "insertFromDrop", "insertFromYank", "insertTranspose",
+  "insertOrderedList", "insertUnorderedList", "insertHorizontalRule", "insertLink",
+  "deleteByCut", "deleteByDrag", "deleteEntireSoftLine",
+  "deleteHardLineBackward", "deleteHardLineForward",
+  "deleteSoftLineBackward", "deleteSoftLineForward",
+  "deleteWordBackward", "deleteWordForward",
+  "historyUndo", "historyRedo"
+]);
+// Những `inputType` tạo/xóa đoạn ANH EM của đoạn đang sửa: delta phải lấy khối BỌC NGOÀI
+// đoạn, vì bản thân đoạn không chứa đoạn mới.
+const WRITER_SIBLING_INPUT_TYPES = new Set(["insertParagraph", "insertLineBreak"]);
+// Ngưỡng kích thước khối: lớn hơn thì chuỗi hóa không còn rẻ hơn đáng kể so với chụp,
+// mà lại giữ một bản HTML lớn trong mỗi bước lịch sử.
+const WRITER_BLOCK_DELTA_MAX_CHARS = 400 * 1024;
+const WRITER_BLOCK_DELTA_MAX_TEXT = 60000;
+// Thu KHONG phai noi dung, do cac bo phan khac tu them/bot KHONG dong bo trong long khoi:
+// the kiem chinh ta va dai ngan trang do dan trang chen. Neu de chung vao delta thi (a) moi
+// delta ghi truoc mot luot kiem chinh ta se thanh vo hieu, (b) con sinh ra buoc hoan tac
+// rong nghia cho chinh viec trang tri chinh ta. Do tren ban co dinh 62 trang: 8/9 delta bi
+// tu choi vi dung le nay.
+const WRITER_DELTA_UNWRAP_SELECTOR = '[class*="vno-spelling-"]';
+const WRITER_DELTA_DROP_SELECTOR = ".vno-page-auto-gap";
+
 export class WriterAdapter {
   constructor(editorDom) {
     this.editorDom = editorDom;
@@ -454,6 +489,9 @@ export class WriterAdapter {
     this.maxUndoStack = 100;
     this._isUndoingRedoing = false;
     this._typingDebounceTimer = null;
+    this._typingHasUncommittedChanges = false;
+    this._typingBoundaryStates = new WeakMap();
+    this._typingFragmentCountSinceSnapshot = 0;
     this._typingDebounceMs = 600;
     this._inputHandler = null;
     this._beforeInputSelectionHandler = null;
@@ -984,6 +1022,30 @@ export class WriterAdapter {
   }
 
   /**
+   * Enter trên mục danh sách rỗng (thoát danh sách như Word) làm Chromium tạo <div> trần ngay dưới vùng soạn thảo
+   * vì dấu phân đoạn mặc định của trình duyệt là div: đoạn mới mất khoảng cách/giãn dòng của kiểu Bình thường và
+   * nút Dấu đầu dòng vẫn sáng. Đổi khối đó thành <p> (Bình thường) và giữ nguyên con trỏ.
+   */
+  _promoteBareDivAfterListExit() {
+    const root = this.bodyDom;
+    const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
+    if (!root || !selection?.rangeCount) return false;
+    const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
+    const block = anchor?.closest?.("div");
+    if (!block || block.parentElement !== root || block.attributes.length) return false;
+    const paragraph = document.createElement("p");
+    while (block.firstChild) paragraph.appendChild(block.firstChild);
+    if (!paragraph.firstChild) paragraph.appendChild(document.createElement("br"));
+    block.replaceWith(paragraph);
+    const range = document.createRange();
+    range.setStart(paragraph, 0);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  }
+
+  /**
    * Giữ hành vi nhập liên tục giống Writer/Word ở ranh giới một vùng vừa được định
    * dạng. Chromium đặt caret ở trong thẻ <b> khi người dùng chọn một đoạn, Ctrl+B,
    * nhấn mũi tên phải rồi gõ tiếp; nếu không can thiệp, chữ mới bị in đậm ngoài ý
@@ -996,6 +1058,7 @@ export class WriterAdapter {
         const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
         const anchor = selection?.anchorNode?.nodeType === 1 ? selection.anchorNode : selection?.anchorNode?.parentElement;
         this._normalizeParagraphAfterHeading = Boolean(anchor?.closest?.("h1,h2,h3") && this.bodyDom.contains(anchor));
+        this._insertParagraphFromListItem = Boolean(anchor?.closest?.("li") && this.bodyDom.contains(anchor));
       }
       if (!this._resetInlineFormattingOnNextInput) return;
       if (event.inputType !== "insertText" && event.inputType !== "insertCompositionText") return;
@@ -1011,6 +1074,10 @@ export class WriterAdapter {
     this.bodyDom.addEventListener("beforeinput", this._workflowBeforeInputHandler);
 
     this._workflowInputHandler = (event) => {
+      if (event.inputType === "insertParagraph" && this._insertParagraphFromListItem) {
+        this._insertParagraphFromListItem = false;
+        this._promoteBareDivAfterListExit();
+      }
       if (event.inputType !== "insertParagraph" || !this._normalizeParagraphAfterHeading) return;
       this._normalizeParagraphAfterHeading = false;
       try {
@@ -1023,6 +1090,13 @@ export class WriterAdapter {
 
     this._tabEditableRoots = [this.headerDom, this.bodyDom, this.footerDom].filter(root => root?.addEventListener);
     this._workflowKeydownHandler = (event) => {
+      if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.metaKey
+        && (event.currentTarget === this.headerDom || event.currentTarget === this.footerDom)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.exitHeaderFooterEditing();
+        return;
+      }
       if (event.key === "Backspace" || event.key === "Delete") {
         const selectedBreak = this.bodyDom.querySelector?.(".vno-section-break.is-selected");
         if (selectedBreak) {
@@ -4670,7 +4744,7 @@ export class WriterAdapter {
   _paragraphPropsFingerprint(element) {
     if (!element) return "";
     const ignored = new Set([
-      "id", "data-vno-src-hash", "data-vno-src-props", "data-vno-untouched", "data-vno-edited", "data-vno-keep-next",
+      "id", "data-vno-src-hash", "data-vno-src-props", "data-vno-untouched", "data-vno-edited", "data-vno-ppr-same", "data-vno-keep-next",
       "data-vno-src-rows", "data-vno-src-idx", "data-vno-src-cells", "data-vno-src-w",
     ]);
     const parts = [];
@@ -4812,6 +4886,9 @@ export class WriterAdapter {
       } else {
         element.removeAttribute?.("data-vno-untouched");
         element.setAttribute?.("data-vno-edited", "1");
+        // P14: đoạn nhập từ DOCX chỉ bị sửa CHỮ (thuộc tính cấp đoạn không đổi) → bước lưu lấy lại pPr nguồn
+        // (kiểu đoạn, cách đoạn, thụt lề, giãn dòng) thay cho pPr LibreOffice dựng lại từ HTML.
+        if (sourceHash && sourceProps && propsUnchanged) element.setAttribute?.("data-vno-ppr-same", "1");
         if (!element.getAttribute("id")) {
           element.setAttribute("id", `vno-edited-${index}`);
         } else {
@@ -6280,19 +6357,23 @@ export class WriterAdapter {
         lvlText: over.lvlText !== undefined ? over.lvlText : base?.lvlText,
         font: over.font || base?.font || null,
         ind: mergeInd(base?.ind || null, over.ind),
-        start: over.start !== undefined ? over.start : base?.start,
+        start: base?.start,
         startOverride: over.startOverride,
-        lvlRestart: over.lvlRestart !== undefined ? over.lvlRestart : base?.lvlRestart
+        lvlRestart: base?.lvlRestart
       };
     };
-    // W33: bộ đếm số thứ tự như Word — theo abstractNum + cấp; cấp cao hơn (chỉ số nhỏ) xuất hiện thì cấp sâu hơn
-    // đặt lại, trừ khi cấp sâu có `w:lvlRestart` (0 = không bao giờ; N = chỉ đặt lại khi gặp cấp < N — d20 lvl 1
-    // lvlRestart=0 nên "14. Têntàu" tiếp tục sau tiêu đề cấp 0); w:num có startOverride thì numId ấy đếm riêng.
+    // W33/Q83: bộ đếm số thứ tự theo chuẩn Word (xác nhận qua Word 2016 COM Oracle):
+    // - Các w:num cùng trỏ về một abstractNumId dùng chung chuỗi đếm `abs:${abstractNumId}`.
+    // - Cấp cao hơn (chỉ số nhỏ) xuất hiện thì cấp sâu hơn đặt lại, trừ khi cấp sâu có `w:lvlRestart` trong abstractNum
+    //   (0 = không bao giờ; N = chỉ đặt lại khi gặp cấp < N — ví dụ d20 lvl 1 lvlRestart=0).
+    // - Khi nhảy thẳng vào cấp sâu (ví dụ từ cấp 0 sang cấp 2), Word ngầm khởi tạo các cấp trung gian (cấp 1) về giá trị start.
+    // - `w:startOverride` trên w:num đặt lại giá trị bắt đầu cho cấp đó trong chuỗi đếm chung ngay lần đầu numId ấy xuất hiện.
     const counters = new Map(); // key -> Map(level -> count)
+    const appliedStartOverrides = new Set();
     const nextValue = (nid, ilvl, lvl) => {
       const numEntry = nums.get(String(nid));
       if (!numEntry) return null;
-      const key = lvl?.startOverride !== undefined ? `num:${nid}` : `abs:${numEntry.abstractNumId}`;
+      const key = `abs:${numEntry.abstractNumId !== undefined ? numEntry.abstractNumId : nid}`;
       if (!counters.has(key)) counters.set(key, new Map());
       const levels = counters.get(key);
       const level = Number(ilvl) || 0;
@@ -6302,9 +6383,31 @@ export class WriterAdapter {
         if (restart === 0) continue;
         if (restart !== undefined && level >= restart) continue;
         levels.delete(k);
+        for (const overrideKey of appliedStartOverrides) {
+          if (overrideKey.endsWith(`:${k}`)) appliedStartOverrides.delete(overrideKey);
+        }
       }
-      const startAt = lvl?.startOverride !== undefined ? lvl.startOverride : (lvl?.start !== undefined ? lvl.start : 1);
-      const value = levels.has(level) ? levels.get(level) + 1 : startAt;
+      for (let j = 0; j < level; j++) {
+        if (!levels.has(j)) {
+          const ancestorLvl = resolveLvl(nid, String(j));
+          const jStart = ancestorLvl?.startOverride !== undefined
+            ? ancestorLvl.startOverride
+            : (ancestorLvl?.start !== undefined ? ancestorLvl.start : 1);
+          levels.set(j, jStart);
+        }
+      }
+      const overrideKey = `${nid}:${level}`;
+      const hasAppliedOverride = appliedStartOverrides.has(overrideKey);
+      let value;
+      if (lvl?.startOverride !== undefined && !hasAppliedOverride) {
+        appliedStartOverrides.add(overrideKey);
+        value = lvl.startOverride;
+      } else if (levels.has(level)) {
+        value = levels.get(level) + 1;
+      } else {
+        value = lvl?.startOverride !== undefined ? lvl.startOverride : (lvl?.start !== undefined ? lvl.start : 1);
+        if (lvl?.startOverride !== undefined) appliedStartOverrides.add(overrideKey);
+      }
       levels.set(level, value);
       return value;
     };
@@ -6360,6 +6463,8 @@ export class WriterAdapter {
         font: lvl?.font || null,
         ind,
         text,
+        // Q85: khoá chữ của cả đoạn, chỉ tính cho đoạn có ngắt ở giữa (nơi LibreOffice có thể tách thành hai `<li>`).
+        fullText: /<w:br\b/.test(m[0]) ? this._normalizeOoxmlParagraphText(m[0], 4000) : "",
         value: nextValue(numId, ilvl, lvl)
       });
     }
@@ -6412,7 +6517,9 @@ export class WriterAdapter {
         const relLeft = Math.max(0, left - parentLeft);
         if (relLeft > 0) decls.push(`margin-left: ${twipsToCm(relLeft)}`);
         if (Number.isFinite(ind.right) && ind.right > 0) decls.push(`margin-right: ${twipsToCm(ind.right)}`);
-        if (Number.isFinite(ind.firstLine) && ind.firstLine > 0) decls.push(`text-indent: ${twipsToCm(ind.firstLine)}`);
+        // Q85: `<li>` là PHẦN SAU của cùng một đoạn (LibreOffice tách ở `w:br`) thì không thụt dòng đầu lần nữa —
+        // trong Word, thụt dòng đầu chỉ áp cho dòng đầu thật của đoạn, nằm ở `<li>` trước. Lề trái/phải vẫn giữ.
+        if (Number.isFinite(ind.firstLine) && ind.firstLine > 0 && !item?.continuation) decls.push(`text-indent: ${twipsToCm(ind.firstLine)}`);
       }
       if (!decls.length) return tag;
       // Giá trị style có thể chứa dấu nháy đơn (list-style-type: '- ' của W21b) nên bắt theo đúng loại nháy mở.
@@ -6452,7 +6559,7 @@ export class WriterAdapter {
   }
 
   /** Khoá chữ đầu (24 ký tự chữ/số, thường) để đối chiếu đoạn OOXML ↔ mục HTML (như W27a). */
-  _textKeyFromMarkup(markup) {
+  _textKeyFromMarkup(markup, limit = 24) {
     return String(markup || "")
       .replace(/<[^>]+>/g, "")
       .replace(/&#(\d+);/g, (all, code) => String.fromCodePoint(Number(code)))
@@ -6460,12 +6567,12 @@ export class WriterAdapter {
       .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, "")
-      .slice(0, 24);
+      .slice(0, limit);
   }
 
-  _normalizeOoxmlParagraphText(paragraphXml) {
+  _normalizeOoxmlParagraphText(paragraphXml, limit = 24) {
     const texts = [...String(paragraphXml || "").matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join("");
-    return this._textKeyFromMarkup(texts);
+    return this._textKeyFromMarkup(texts, limit);
   }
 
   /**
@@ -6479,11 +6586,21 @@ export class WriterAdapter {
       const candidate = docListItems[liIndexRef.value + look];
       if (!key || !candidate.text || candidate.text === key || candidate.text.startsWith(key) || key.startsWith(candidate.text)) {
         liIndexRef.value += look + 1;
+        liIndexRef.last = candidate;
         return candidate;
       }
     }
+    // Q85: LibreOffice tách MỘT đoạn Word có ngắt (w:br) ở giữa thành hai `<li>`; `<li>` thứ hai là phần sau của
+    // đoạn vừa khớp chứ không phải đoạn danh sách mới. Nếu coi nó là đoạn mới thì mọi mục phía sau lệch một vị trí,
+    // các mục cuối hết đoạn để khớp và hiện số mặc định của LibreOffice (d20: "2." … "6." trước các ô đánh dấu,
+    // Word không có số). Phần sau của cùng một đoạn không có ký hiệu riêng trong Word → list-style none.
+    const last = liIndexRef.last;
+    if (key && last && last.fullText && last.fullText.length > key.length && last.fullText.indexOf(key) > 0) {
+      return { ...last, numFmt: "none", lvlText: "", continuation: true };
+    }
     const item = docListItems[liIndexRef.value] || null;
     liIndexRef.value += 1;
+    liIndexRef.last = item;
     return item;
   }
 
@@ -6629,26 +6746,29 @@ export class WriterAdapter {
       const insideSz = Number(head.match(/<w:tblBorders>[\s\S]*?<w:insideH\b[^>]*\bw:sz="(\d+)"/)?.[1]
         || body.match(/<w:tcBorders>[\s\S]*?<w:bottom\b[^>]*\bw:sz="(\d+)"/)?.[1] || 0);
       const borderPx = Math.round(insideSz / 8 * 96 / 72 * 1000) / 1000;
-      // gridSpan của hàng đầu → số ô hàng đầu ↔ bề rộng ô = tổng gridCol trong span. Hàng đầu có thể chứa bảng lồng
-      // (w:tr/w:tc của bảng con) → chỉ đếm ô ở độ sâu 0 của hàng này.
-      const firstRowSpans = [];
+      // gridSpan của từng hàng → số ô từng hàng ↔ bề rộng ô = tổng gridCol trong span. Bảng có thể chứa bảng lồng
+      // (w:tr/w:tc của bảng con) → chỉ đếm ô ở độ sâu 0 của bảng này.
+      const rowSpans = [];
       if (firstRow >= 0) {
         const rre = /<w:tbl>|<w:tbl\s[^>]*>|<\/w:tbl>|<w:tr\b[^>]*>|<\/w:tr>|<w:tc>|<w:tc\s[^>]*>|<w:gridSpan\b[^>]*\bw:val="(\d+)"/g;
         rre.lastIndex = firstRow;
-        let depth = 0; let inRow = false; let r;
+        let depth = 0; let currentRow = null; let r;
         while ((r = rre.exec(body))) {
           const t = r[0];
           if (t.startsWith("<w:tbl")) depth++;
           else if (t.startsWith("</w:tbl")) depth--;
-          else if (t.startsWith("<w:tr")) { if (depth === 0) inRow = true; }
-          else if (t.startsWith("</w:tr")) { if (depth === 0 && inRow) break; }
-          else if (depth === 0 && inRow) {
-            if (t.startsWith("<w:tc")) firstRowSpans.push(1);
-            else if (firstRowSpans.length) firstRowSpans[firstRowSpans.length - 1] = Number(r[1]) || 1;
+          else if (t.startsWith("<w:tr")) {
+            if (depth === 0) { currentRow = []; rowSpans.push(currentRow); }
+          } else if (t.startsWith("</w:tr")) {
+            if (depth === 0) currentRow = null;
+          } else if (depth === 0 && currentRow) {
+            if (t.startsWith("<w:tc")) currentRow.push(1);
+            else if (currentRow.length) currentRow[currentRow.length - 1] = Number(r[1]) || 1;
           }
         }
       }
-      return { grid, widthTwips, gridSum, firstRowSpans, borderPx };
+      const firstRowSpans = rowSpans[0] || [];
+      return { grid, widthTwips, gridSum, firstRowSpans, rowSpans, borderPx };
     });
   }
 
@@ -7348,36 +7468,79 @@ export class WriterAdapter {
         const firstTrAt = inner.search(/<tr\b/i);
         const head = firstTrAt >= 0 ? inner.slice(0, firstTrAt) : inner;
         const cols = [...head.matchAll(/<col\b[^>]*>/gi)];
-        if (cols.length === colPx.length) {
+        const hasCorruptCols = cols.length !== colPx.length || cols.some(c => Number(c[0].match(/width="?(\d+)/)?.[1]) >= 4000);
+        if (cols.length === colPx.length && !hasCorruptCols) {
           let ci = 0;
           for (const col of cols) edits.push({ start: tagEnd + col.index, end: tagEnd + col.index + col[0].length, replacement: setWidth(col[0], String(colPx[ci++])) });
+        } else if (hasCorruptCols || !cols.length) {
+          const newColgroup = `<colgroup>${colPx.map(w => `<col width="${w}"/>`).join("")}</colgroup>`;
+          const cgm = head.match(/<colgroup\b[\s\S]*?<\/colgroup>/i);
+          if (cgm) {
+            edits.push({ start: tagEnd + cgm.index, end: tagEnd + cgm.index + cgm[0].length, replacement: newColgroup });
+          } else if (cols.length) {
+            const firstCol = cols[0];
+            const lastCol = cols[cols.length - 1];
+            edits.push({ start: tagEnd + firstCol.index, end: tagEnd + lastCol.index + lastCol[0].length, replacement: newColgroup });
+          } else {
+            edits.push({ start: tagEnd, end: tagEnd, replacement: newColgroup });
+          }
         }
         if (firstTrAt < 0) continue;
         const rest = inner.slice(firstTrAt);
         const rre = /<tr\b[^>]*>|<\/tr\s*>|<table\b[^>]*>|<\/table\s*>/gi;
-        let depth = 0; let r; let firstRowEnd = -1;
+        let depth = 0; let r;
+        let rowStart = -1;
+        let rowIdx = 0;
         while ((r = rre.exec(rest))) {
           const t = r[0].toLowerCase();
           if (t.startsWith("<table")) depth++;
           else if (t.startsWith("</table")) depth--;
-          else if (t.startsWith("</tr") && depth === 0) { firstRowEnd = r.index + r[0].length; break; }
-        }
-        if (firstRowEnd < 0) continue;
-        const row = rest.slice(0, firstRowEnd);
-        const cellTags = []; const cre = /<(?:td|th)\b[^>]*>|<table\b[^>]*>|<\/table\s*>/gi; depth = 0; let c;
-        while ((c = cre.exec(row))) {
-          const t = c[0].toLowerCase();
-          if (t.startsWith("<table")) depth++;
-          else if (t.startsWith("</table")) depth--;
-          else if (depth === 0) cellTags.push({ index: c.index, tag: c[0] });
-        }
-        const spans = g.firstRowSpans.length === cellTags.length ? g.firstRowSpans : null;
-        if (!spans) continue;
-        let col = 0;
-        for (let k = 0; k < cellTags.length; k++) {
-          const span = spans[k]; const width = colPx.slice(col, col + span).reduce((sum, value) => sum + value, 0); col += span;
-          const cell = cellTags[k];
-          edits.push({ start: tagEnd + firstTrAt + cell.index, end: tagEnd + firstTrAt + cell.index + cell.tag.length, replacement: setWidth(cell.tag, String(width)) });
+          else if (depth === 0) {
+            if (t.startsWith("<tr")) {
+              rowStart = r.index;
+            } else if (t.startsWith("</tr") && rowStart >= 0) {
+              const rowEnd = r.index + r[0].length;
+              const rowHtml = rest.slice(rowStart, rowEnd);
+              const spans = (g.rowSpans && g.rowSpans[rowIdx]) || (rowIdx === 0 ? g.firstRowSpans : null);
+              rowIdx++;
+              if (spans) {
+                const cellTags = [];
+                const cre = /<(?:td|th)\b[^>]*>|<table\b[^>]*>|<\/table\s*>/gi;
+                let cDepth = 0; let c;
+                while ((c = cre.exec(rowHtml))) {
+                  const ct = c[0].toLowerCase();
+                  if (ct.startsWith("<table")) cDepth++;
+                  else if (ct.startsWith("</table")) cDepth--;
+                  else if (cDepth === 0) cellTags.push({ index: c.index, tag: c[0] });
+                }
+                if (spans.length === cellTags.length) {
+                  let col = 0;
+                  for (let k = 0; k < cellTags.length; k++) {
+                    const span = spans[k];
+                    const width = colPx.slice(col, col + span).reduce((sum, value) => sum + value, 0);
+                    col += span;
+                    const cell = cellTags[k];
+                    let updatedTag = cell.tag;
+                    if (span === 1) {
+                      updatedTag = updatedTag.replace(/\s*\bcolspan=(["']?)[^"'\s>]*\1/i, "");
+                    } else if (span > 1) {
+                      if (/\bcolspan=/i.test(updatedTag)) {
+                        updatedTag = updatedTag.replace(/\bcolspan=(["']?)[^"'\s>]*\1/i, `colspan="${span}"`);
+                      } else {
+                        updatedTag = updatedTag.replace(/>$/, ` colspan="${span}">`);
+                      }
+                    }
+                    edits.push({
+                      start: tagEnd + firstTrAt + rowStart + cell.index,
+                      end: tagEnd + firstTrAt + rowStart + cell.index + cell.tag.length,
+                      replacement: setWidth(updatedTag, String(width))
+                    });
+                  }
+                }
+              }
+              rowStart = -1;
+            }
+          }
         }
       }
       edits.sort((a, b) => a.start - b.start);
@@ -7422,31 +7585,93 @@ export class WriterAdapter {
       const head = firstTrAt >= 0 ? inner.slice(0, firstTrAt) : inner;
       const rest = firstTrAt >= 0 ? inner.slice(firstTrAt) : "";
       const cols = [...head.matchAll(/<col\b[^>]*>/gi)];
+      const hasCorruptCols = cols.length !== colPx.length || cols.some(c => Number(c[0].match(/width="?(\d+)/)?.[1]) >= 4000);
       let newHead = head;
-      if (cols.length === colPx.length) {
+      if (cols.length === colPx.length && !hasCorruptCols) {
         let ci = 0;
         newHead = head.replace(/<col\b[^>]*>/gi, (tag) => setWidth(tag, String(colPx[ci++])));
+      } else if (hasCorruptCols || !cols.length) {
+        const newColgroup = `<colgroup>${colPx.map(w => `<col width="${w}"/>`).join("")}</colgroup>`;
+        const cgm = head.match(/<colgroup\b[\s\S]*?<\/colgroup>/i);
+        if (cgm) {
+          newHead = head.slice(0, cgm.index) + newColgroup + head.slice(cgm.index + cgm[0].length);
+        } else if (cols.length) {
+          const firstCol = cols[0];
+          const lastCol = cols[cols.length - 1];
+          newHead = head.slice(0, firstCol.index) + newColgroup + head.slice(lastCol.index + lastCol[0].length);
+        } else {
+          newHead = newColgroup + head;
+        }
       }
-      // Ô của hàng đầu (độ sâu 1 trong bảng này): bề rộng = tổng gridCol theo gridSpan
+      // Ô của các hàng: bề rộng = tổng gridCol theo gridSpan, loại bỏ colspan rác
       let newRest = rest;
       if (rest) {
-        const firstRowEnd = (() => { const rre = /<tr\b[^>]*>|<\/tr\s*>|<table\b[^>]*>|<\/table\s*>/gi; let depth = 0; let r; rre.lastIndex = 0;
-          while ((r = rre.exec(rest))) { const t = r[0].toLowerCase(); if (t.startsWith("<table")) depth++; else if (t.startsWith("</table")) depth--; else if (t.startsWith("</tr") && depth === 0) return r.index + r[0].length; }
-          return -1; })();
-        if (firstRowEnd > 0) {
-          const row = rest.slice(0, firstRowEnd);
-          const cellTags = []; const cre = /<(?:td|th)\b[^>]*>|<table\b[^>]*>|<\/table\s*>/gi; let depth = 0; let c;
-          while ((c = cre.exec(row))) { const t = c[0].toLowerCase(); if (t.startsWith("<table")) depth++; else if (t.startsWith("</table")) depth--; else if (depth === 0) cellTags.push({ index: c.index, tag: c[0] }); }
-          const spans = g.firstRowSpans.length === cellTags.length ? g.firstRowSpans : null;
-          if (spans) {
-            let col = 0; let newRow = ""; let pos = 0;
-            for (let k = 0; k < cellTags.length; k++) {
-              const span = spans[k]; const w = colPx.slice(col, col + span).reduce((s, v) => s + v, 0); col += span;
-              newRow += row.slice(pos, cellTags[k].index) + setWidth(cellTags[k].tag, String(w)); pos = cellTags[k].index + cellTags[k].tag.length;
+        const rre = /<tr\b[^>]*>|<\/tr\s*>|<table\b[^>]*>|<\/table\s*>/gi;
+        let depth = 0; let r;
+        let rowStart = -1;
+        let rowIdx = 0;
+        let rowEdits = [];
+        while ((r = rre.exec(rest))) {
+          const t = r[0].toLowerCase();
+          if (t.startsWith("<table")) depth++;
+          else if (t.startsWith("</table")) depth--;
+          else if (depth === 0) {
+            if (t.startsWith("<tr")) {
+              rowStart = r.index;
+            } else if (t.startsWith("</tr") && rowStart >= 0) {
+              const rowEnd = r.index + r[0].length;
+              const rowHtml = rest.slice(rowStart, rowEnd);
+              const spans = (g.rowSpans && g.rowSpans[rowIdx]) || (rowIdx === 0 ? g.firstRowSpans : null);
+              rowIdx++;
+              if (spans) {
+                const cellTags = [];
+                const cre = /<(?:td|th)\b[^>]*>|<table\b[^>]*>|<\/table\s*>/gi;
+                let cDepth = 0; let c;
+                while ((c = cre.exec(rowHtml))) {
+                  const ct = c[0].toLowerCase();
+                  if (ct.startsWith("<table")) cDepth++;
+                  else if (ct.startsWith("</table")) cDepth--;
+                  else if (cDepth === 0) cellTags.push({ index: c.index, tag: c[0] });
+                }
+                if (spans.length === cellTags.length) {
+                  let col = 0;
+                  for (let k = 0; k < cellTags.length; k++) {
+                    const span = spans[k];
+                    const width = colPx.slice(col, col + span).reduce((sum, value) => sum + value, 0);
+                    col += span;
+                    const cell = cellTags[k];
+                    let updatedTag = cell.tag;
+                    if (span === 1) {
+                      updatedTag = updatedTag.replace(/\s*\bcolspan=(["']?)[^"'\s>]*\1/i, "");
+                    } else if (span > 1) {
+                      if (/\bcolspan=/i.test(updatedTag)) {
+                        updatedTag = updatedTag.replace(/\bcolspan=(["']?)[^"'\s>]*\1/i, `colspan="${span}"`);
+                      } else {
+                        updatedTag = updatedTag.replace(/>$/, ` colspan="${span}">`);
+                      }
+                    }
+                    rowEdits.push({
+                      start: rowStart + cell.index,
+                      end: rowStart + cell.index + cell.tag.length,
+                      replacement: setWidth(updatedTag, String(width))
+                    });
+                  }
+                }
+              }
+              rowStart = -1;
             }
-            newRow += row.slice(pos);
-            newRest = newRow + rest.slice(firstRowEnd);
           }
+        }
+        if (rowEdits.length) {
+          rowEdits.sort((a, b) => a.start - b.start);
+          let cursor = 0;
+          let assembled = "";
+          for (const edit of rowEdits) {
+            assembled += rest.slice(cursor, edit.start) + edit.replacement;
+            cursor = edit.end;
+          }
+          assembled += rest.slice(cursor);
+          newRest = assembled;
         }
       }
       tableHtml = openTag + newHead + newRest;
@@ -9386,7 +9611,7 @@ export class WriterAdapter {
         const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
         if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
           const range = selection.getRangeAt(0);
-          const serialized = serializeWriterSelectionToClipboard(range, this.bodyDom);
+          const serialized = this._serializeSelectionForClipboard(range);
           const text = serialized.text || selection.toString();
           const html = serialized.html;
           this._clipboardMemory = { text, html };
@@ -9682,7 +9907,7 @@ export class WriterAdapter {
           : "Chưa chọn văn bản";
         const noSelMsg = (typeof t === "function" && t("writerDialogs.comments.noSelectionMsg") !== "writerDialogs.comments.noSelectionMsg")
           ? t("writerDialogs.comments.noSelectionMsg")
-          : "Hãy bôi đen đoạn văn bản trong nội dung tài liệu trước khi thêm ghi chú.";
+          : "Hãy bôi đen đoạn văn bản trong nội dung tài liệu trước khi thêm nhận xét.";
         await showAlertDialog({
           title: noSelTitle,
           message: noSelMsg,
@@ -9694,16 +9919,16 @@ export class WriterAdapter {
 
     const addTitle = (typeof t === "function" && t("writerDialogs.comments.addCommentTitle") !== "writerDialogs.comments.addCommentTitle")
       ? t("writerDialogs.comments.addCommentTitle")
-      : "Thêm ghi chú";
+      : "Thêm nhận xét";
     const addPlaceholder = (typeof t === "function" && t("writerDialogs.comments.addCommentPlaceholder") !== "writerDialogs.comments.addCommentPlaceholder")
       ? t("writerDialogs.comments.addCommentPlaceholder")
-      : "Nhập nội dung ghi chú...";
+      : "Nhập nội dung nhận xét...";
     const addConfirm = (typeof t === "function" && t("writerDialogs.comments.addCommentBtn") !== "writerDialogs.comments.addCommentBtn")
       ? t("writerDialogs.comments.addCommentBtn")
-      : "Thêm ghi chú";
+      : "Thêm nhận xét";
     const notePrefix = (typeof t === "function" && t("writerRibbon.group.comments") !== "writerRibbon.group.comments")
       ? t("writerRibbon.group.comments")
-      : "Ghi chú";
+      : "Nhận xét";
 
     const content = args && Object.prototype.hasOwnProperty.call(args, "content")
       ? args.content
@@ -9724,7 +9949,7 @@ export class WriterAdapter {
     mark.setAttribute("role", "button");
     const openCommentPattern = (typeof t === "function" && t("writerDialogs.comments.openCommentAria") !== "writerDialogs.comments.openCommentAria")
       ? t("writerDialogs.comments.openCommentAria")
-      : "Mở ghi chú cho: {text}";
+      : "Mở nhận xét cho: {text}";
     mark.setAttribute("aria-label", openCommentPattern.replace("{text}", anchorText.slice(0, 80)));
 
     try {
@@ -9852,12 +10077,13 @@ export class WriterAdapter {
       return;
     }
     this.commentsPanel.hidden = false;
+    this.commentsPanel.setAttribute?.("aria-label", t("writerDialogs.comments.panelLabel", "Nhận xét tài liệu"));
 
     const title = document.createElement("h2");
     title.className = "vno-comments-title";
     const titleParts = [];
-    if (hasComments) titleParts.push(`Ghi chú (${this.comments.length})`);
-    if (hasRevisions) titleParts.push(`Bản sửa (${trackChanges.length})`);
+    if (hasComments) titleParts.push(`${t("writerDialogs.comments.panelLabel", "Nhận xét tài liệu")} (${this.comments.length})`);
+    if (hasRevisions) titleParts.push(`${t("writerDialogs.comments.revisionsLabel", "Bản sửa")} (${trackChanges.length})`);
     title.textContent = titleParts.join(" • ") || "Đánh dấu";
     this.commentsPanel.appendChild(title);
 
@@ -9892,8 +10118,9 @@ export class WriterAdapter {
       remove.type = "button";
       remove.className = "vno-comment-delete";
       remove.dataset.commentDelete = comment.id;
-      remove.setAttribute("aria-label", `Xóa ghi chú cho ${comment.anchorText}`);
-      remove.textContent = "Xóa";
+      const deletePattern = t("writerDialogs.comments.deleteCommentAria", "Xóa nhận xét cho: {text}");
+      remove.setAttribute("aria-label", deletePattern.replace("{text}", comment.anchorText));
+      remove.textContent = t("writerDialogs.comments.deleteCommentButton", "Xóa");
       meta.append(info, remove);
       card.append(preview, content, meta);
       for (const reply of comment.replies || []) {
@@ -10006,6 +10233,19 @@ export class WriterAdapter {
       targetDom.innerHTML = (targetDom.innerHTML || "") + html;
     }
     const table = targetDom?.querySelectorAll?.("table")?.[tablesBefore] || targetDom?.querySelector?.("table:last-of-type");
+    if (table) {
+      // contenteditable's insertHTML drops presentation CSS on some WebView2 builds.
+      // Persist the same geometry and grid styling as attributes so LibreOffice's
+      // HTML importer writes a full-width bordered table into DOCX.
+      table.setAttribute?.("width", "100%");
+      if (table.style) table.style.width = "100%";
+      for (const cell of Array.from(table.querySelectorAll?.("td,th") || [])) {
+        const borders = "border: 1px solid #94a3b8";
+        cell.style?.setProperty?.("border", "1px solid #94a3b8");
+        cell.style?.setProperty?.("padding", "6pt 10pt");
+        cell.setAttribute?.("data-vno-borders", borders);
+      }
+    }
     const firstCell = table?.rows?.[0]?.cells?.[0];
     if (firstCell) {
       firstCell.focus?.();
@@ -11450,10 +11690,42 @@ export class WriterAdapter {
     return true;
   }
 
+  /** Nhớ vị trí con trỏ trong thân văn bản trước khi vào đầu/chân trang để Esc quay lại đúng chỗ (như Word). */
+  _rememberBodyRangeBeforeZone() {
+    if (typeof window === "undefined") return;
+    const selection = window.getSelection?.();
+    if (!selection?.rangeCount || !this.bodyDom) return;
+    const range = selection.getRangeAt(0);
+    if (this.bodyDom.contains(range.startContainer)) this._bodyRangeBeforeZone = range.cloneRange();
+  }
+
+  /** Esc trong đầu/chân trang: đóng vùng đầu/chân trang, đưa con trỏ về thân văn bản ở vị trí cũ. */
+  exitHeaderFooterEditing() {
+    if (!this.bodyDom || typeof window === "undefined" || typeof document === "undefined") return false;
+    const saved = this._bodyRangeBeforeZone;
+    this._bodyRangeBeforeZone = null;
+    this.bodyDom.focus?.({ preventScroll: true });
+    const selection = window.getSelection?.();
+    if (!selection) return true;
+    let range = null;
+    if (saved && this.bodyDom.contains(saved.startContainer)) {
+      range = saved;
+    } else {
+      range = document.createRange();
+      const first = this.bodyDom.querySelector?.("p,h1,h2,h3,h4,h5,h6,li,td") || this.bodyDom;
+      range.setStart(first, 0);
+      range.collapse(true);
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  }
+
   activateHeader() {
     this.flushTyping();
     this._initZones();
     if (!this.headerDom) return false;
+    this._rememberBodyRangeBeforeZone();
     let modified = false;
     if (!this.headerDom.innerText?.trim()) {
       this.headerDom.innerHTML = "<p style='text-align: center; font-size: 10pt; margin: 0;'>Tiêu đề đầu trang</p>";
@@ -11480,6 +11752,7 @@ export class WriterAdapter {
     this.flushTyping();
     this._initZones();
     if (!this.footerDom) return false;
+    this._rememberBodyRangeBeforeZone();
     let modified = false;
     if (!this.footerDom.innerText?.trim()) {
       this.footerDom.innerHTML = "<p style='text-align: center; font-size: 10pt; margin: 0;'>Trang <span data-vno-field=\"PAGE\">1</span> / <span data-vno-field=\"NUMPAGES\">1</span></p>";
@@ -11977,8 +12250,20 @@ export class WriterAdapter {
     const family = String(computed.fontFamily || "").split(",")[0].replace(/["']/g, "").trim();
     const familySelect = document.querySelector?.('select[data-command-id="writer.font.family"]');
     if (familySelect && family && document.activeElement !== familySelect) {
-      const match = Array.from(familySelect.options || []).find(option => option.value.toLowerCase() === family.toLowerCase());
-      if (match && familySelect.value !== match.value) familySelect.value = match.value;
+      let match = Array.from(familySelect.options || []).find(option => option.value.toLowerCase() === family.toLowerCase());
+      // Phông không có trong danh sách (vd. Calibri Light của Tiêu đề 1–3, phông của tệp DOCX mở vào): Word vẫn
+      // hiện đúng tên phông; trước đây ô giữ tên phông cũ (Times New Roman) nên người dùng thấy sai phông.
+      if (!match) {
+        match = document.createElement("option");
+        match.value = family;
+        match.textContent = family;
+        match.dataset.vnoDynamic = "1";
+        familySelect.insertBefore(match, familySelect.firstChild);
+      }
+      if (familySelect.value !== match.value) familySelect.value = match.value;
+      for (const stale of Array.from(familySelect.querySelectorAll?.("option[data-vno-dynamic]") || [])) {
+        if (stale !== match) stale.remove();
+      }
     }
     const sizeSelect = document.querySelector?.('select[data-command-id="writer.font.size"]');
     const px = parseFloat(computed.fontSize);
@@ -12627,10 +12912,43 @@ export class WriterAdapter {
       const runRegex = /<(?:w:r\b|w:fldSimple\b)([^>]*)>([\s\S]*?)<\/(?:w:r|w:fldSimple)>/gi;
       let rMatch;
       let foundRun = false;
+      let fieldInstruction = "";
+      let inComplexField = false;
+      let readingFieldResult = false;
       while ((rMatch = runRegex.exec(pContent)) !== null) {
         foundRun = true;
         const rAttrs = rMatch[1];
         const rInner = rMatch[2];
+        if (/^<w:fldSimple\b/i.test(rMatch[0])) {
+          const instruction = rAttrs.match(/\bw:instr=["']([^"']*)["']/i)?.[1] || "";
+          const type = /\bNUMPAGES\b/i.test(instruction) ? "NUMPAGES" : /\bPAGE\b/i.test(instruction) ? "PAGE" : "";
+          if (type) pText += `<span data-vno-field="${type}">1</span>`;
+          else pText += rInner.replace(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/gi, "$1");
+          continue;
+        }
+        if (/<w:fldChar\b[^>]*w:fldCharType=["']begin["']/i.test(rInner)) {
+          inComplexField = true;
+          readingFieldResult = false;
+          fieldInstruction = "";
+          continue;
+        }
+        if (inComplexField && /<w:instrText\b/i.test(rInner)) {
+          fieldInstruction += [...rInner.matchAll(/<w:instrText\b[^>]*>([\s\S]*?)<\/w:instrText>/gi)].map(match => match[1]).join("");
+          continue;
+        }
+        if (inComplexField && /<w:fldChar\b[^>]*w:fldCharType=["']separate["']/i.test(rInner)) {
+          const type = /\bNUMPAGES\b/i.test(fieldInstruction) ? "NUMPAGES" : /\bPAGE\b/i.test(fieldInstruction) ? "PAGE" : "";
+          if (type) pText += `<span data-vno-field="${type}">1</span>`;
+          readingFieldResult = true;
+          continue;
+        }
+        if (inComplexField && /<w:fldChar\b[^>]*w:fldCharType=["']end["']/i.test(rInner)) {
+          inComplexField = false;
+          readingFieldResult = false;
+          fieldInstruction = "";
+          continue;
+        }
+        if (readingFieldResult) continue;
         if (rAttrs.includes("NUMPAGES")) {
           pText += `<span data-vno-field="NUMPAGES">1</span>`;
           continue;
@@ -15364,7 +15682,9 @@ export class WriterAdapter {
             if (segments.at(-1).length) segments.push([]);
             continue;
           }
-          if (child.getAttribute?.("data-vno-page-break") === "true" || child.classList?.contains("vno-section-break")) {
+          const isSectionBreak = child.classList?.contains("vno-section-break");
+          const isPageSectionBreak = isSectionBreak && child.getAttribute?.("data-vno-section-break") !== "continuous";
+          if (child.getAttribute?.("data-vno-page-break") === "true" || isPageSectionBreak) {
             if (segments.at(-1).length) segments.push([]);
             continue;
           }
@@ -18143,6 +18463,15 @@ export class WriterAdapter {
       if (this.isNewApplicationDocument && /^h[1-3]$/i.test(String(source.tagName || "")) && !source.hasAttribute?.("style")) {
         continue;
       }
+      if (this.isNewApplicationDocument) {
+        const fontFamily = String(visible.fontFamily || "").split(",")[0].trim().replace(/^['"]|['"]$/g, "");
+        const fontSize = toPt(visible.fontSize);
+        if (fontFamily) target.style.setProperty("font-family", fontFamily);
+        if (fontSize) target.style.setProperty("font-size", fontSize);
+        // New documents use 1.5 line spacing; writer.css adds font metrics for
+        // screen rendering, so serialize the Office-compatible ratio itself.
+        target.style.setProperty("line-height", "150%");
+      }
       if (["left", "right", "center", "justify"].includes(visible.textAlign)) {
         target.style.setProperty("text-align", visible.textAlign);
       }
@@ -18645,13 +18974,15 @@ export class WriterAdapter {
     }
 
     this.documentContent = this.editorDom ? this.editorDom.innerHTML : "";
-    const result = await globalUnoBridge.saveRealFileInPlace(
+    const result = await saveInPlaceCheckingExternalChange(
       "writer",
       this._contentForExport(),
       this._sourcePath,
-      this._sourcePath
+      this._sourcePath,
+      () => this.saveAs()
     );
 
+    if (result.status === "saved_copy") return true;
     if (result.status === "ok") {
       if (this.isDirty) { this._wordCountSourceText = null; this._wordCountSourceTextInvalidated = true; }
       this.isDirty = false;
@@ -18793,7 +19124,10 @@ export class WriterAdapter {
       } else {
         this.isFinal = false;
       }
-      this._wordCountSourceText = extractOoxmlDocumentText(result.ooxmlDocumentXml);
+      const mainText = extractOoxmlDocumentText(result.ooxmlDocumentXml);
+      const footnoteText = extractOoxmlFootnoteText(result.ooxmlFootnotesXml);
+      const endnoteText = extractOoxmlEndnoteText(result.ooxmlEndnotesXml);
+      this._wordCountSourceText = [mainText, footnoteText, endnoteText].filter(value => typeof value === "string" && value.trim()).join("\n");
       this._wordCountSourceListItems = this._ooxmlListParagraphs(result.ooxmlDocumentXml, result.ooxmlStylesXml, result.ooxmlNumberingXml);
       this.isNewApplicationDocument = false;
       this.bodyDom?.classList?.remove("vno-new-application-document");
@@ -19838,7 +20172,7 @@ export class WriterAdapter {
    * @returns {boolean}
    */
   canUndo() {
-    if (this._typingDebounceTimer) return true;
+    if (this._typingDebounceTimer || this._typingHasUncommittedChanges || this.undoStack.length > 0) return true;
     if (this._lastSnapshot) {
       const current = this._createSnapshot("Check Can Undo");
       if (!this._isSnapshotEqual(current, this._lastSnapshot)) {
@@ -19860,12 +20194,27 @@ export class WriterAdapter {
    * Cam kết các ký tự đang gõ dở dang vào snapshot trước khi thực hiện thao tác rời rạc hoặc Undo
    */
   flushTyping() {
+    if (!this._typingHasUncommittedChanges && !this._typingDebounceTimer) return;
     if (this._typingDebounceTimer) {
       clearTimeout(this._typingDebounceTimer);
       this._typingDebounceTimer = null;
     }
+    // Q82C: đóng phần sửa SAU ranh giới từ cuối cùng thành một delta TRƯỚC khi xét nhánh
+    // dưới. Nếu không, Q82B bỏ qua ảnh chụp (vì đã có delta) và phần sửa đó — ví dụ một
+    // Backspace giữa dòng — biến mất hẳn khỏi lịch sử hoàn tác.
+    this._commitAllOpenTypingFragments();
+    if (this._typingFragmentCountSinceSnapshot > 0) {
+      // Word-boundary patches already represent this typing session in the
+      // history stack. Keep the full snapshot only as a baseline for the next
+      // discrete document command.
+      this._lastSnapshot = this._createSnapshot("Typing boundary baseline");
+      this._typingFragmentCountSinceSnapshot = 0;
+      this._typingHasUncommittedChanges = false;
+      return;
+    }
     if (!this._lastSnapshot) {
       this._lastSnapshot = this._createSnapshot("Initial State");
+      this._typingHasUncommittedChanges = false;
       return;
     }
     const current = this._createSnapshot("Typing Commit");
@@ -19876,6 +20225,9 @@ export class WriterAdapter {
       || (current.footerHtml !== this._lastSnapshot.footerHtml && comparable(current.footerHtml) !== comparable(this._lastSnapshot.footerHtml));
     if (htmlChanged) {
       this.recordSnapshot("Typing Commit");
+    } else {
+      this._typingHasUncommittedChanges = false;
+      if (current.selection) this._lastSnapshot.selection = current.selection;
     }
   }
 
@@ -19887,6 +20239,11 @@ export class WriterAdapter {
   recordSnapshot(description = "") {
     if (this._isUndoingRedoing) return false;
 
+    // Word commits share the regular typing debounce. The input normalizer keeps
+    // its own per-word undo state; serializing every page and embedded image here
+    // would block the caret on each space in a long document.
+    if (description === "Gõ chữ" && this._typingHasUncommittedChanges) return false;
+
     if (this._typingDebounceTimer) {
       clearTimeout(this._typingDebounceTimer);
       this._typingDebounceTimer = null;
@@ -19896,14 +20253,23 @@ export class WriterAdapter {
 
     if (!this._lastSnapshot) {
       this._lastSnapshot = currentSnapshot;
+      this._typingHasUncommittedChanges = false;
       this._updateUndoRedoUI();
       return false;
     }
 
     if (this._isSnapshotEqual(currentSnapshot, this._lastSnapshot)) {
+      this._typingHasUncommittedChanges = false;
       return false;
     }
 
+    // Q82C: mot ảnh chụp vừa được đẩy nghĩa là có một lệnh rời rạc đã sửa tài liệu. Mốc
+    // delta đang mở (nếu có) giữ HTML từ TRƯỚC lệnh đó, nên lần hoàn tác sau sẽ đóng nó
+    // thành một delta chồng lên chính thay đổi của lệnh — Ctrl+Z khi đó chỉ lùi được nửa
+    // vời. Đo trên `writer-undo-matrix-full`: `writer.review.commentReply` và
+    // `writer.reference.tocInsert` báo "Đổi content: Có | Undo: Không".
+    this._typingBoundaryStates = new WeakMap();
+    this._typingFragmentCountSinceSnapshot = 0;
     this.undoStack.push(this._lastSnapshot);
     if (this.undoStack.length > this.maxUndoStack) {
       this.undoStack.shift();
@@ -19912,8 +20278,314 @@ export class WriterAdapter {
     // Một hành động mới làm xóa nhánh redo tương lai (chuẩn Office)
     this.redoStack = [];
     this._lastSnapshot = currentSnapshot;
+    this._typingHasUncommittedChanges = false;
     this.isDirty = true;
     this._updateUndoRedoUI();
+    // Dàn trang sống (và trường NUMPAGES "Trang X / N" trong đầu/chân trang mà nó suy ra)
+    // trước đây CHỈ được hẹn bởi sự kiện "input" trên bodyDom — tức chỉ khi người dùng GÕ.
+    // Lệnh sửa DOM bằng JS (ngắt mục, ngắt cột, phong bì, nhãn...) không phát "input", nên
+    // sau khi chèn một dấu ngắt mục tài liệu đã có 2 trang mà chân trang vẫn ghi "Trang 1 / 1"
+    // cho tới khi người dùng gõ chữ tiếp theo. Ngược lại `_restoreSnapshot()` CÓ phát "input",
+    // nên Ctrl+Y lại cập nhật đúng "1 / 2" — chính sự lệch pha đó làm 6 lệnh bị ma trận hoàn
+    // tác chấm FAIL ở đúng trường `footerHtml` (đo 19/11: sau áp dụng NUMPAGES=1, sau Redo
+    // NUMPAGES=2). Hẹn ở đây là chỗ duy nhất mọi lệnh rời rạc đều đi qua, vẫn gom cụm theo
+    // debounce nên không thêm lần tính nào cho luồng gõ chữ.
+    this._schedulePaginationRecompute?.();
+    return true;
+  }
+
+  /** Đoạn đang có con trỏ, kèm vùng soạn thảo chứa nó. */
+  _caretParagraphAndRoot(node = null) {
+    if (typeof window === "undefined") return { paragraph: null, root: null };
+    let anchor = node;
+    if (!anchor) {
+      const selection = window.getSelection?.();
+      anchor = selection?.anchorNode;
+    }
+    const anchorElement = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+    const paragraph = anchorElement?.closest?.(WRITER_TYPING_PARAGRAPH_SELECTOR) || null;
+    if (!paragraph) return { paragraph: null, root: null };
+    const root = [this.bodyDom, this.headerDom, this.footerDom]
+      .find(candidate => candidate?.contains?.(paragraph)) || null;
+    return { paragraph: root ? paragraph : null, root };
+  }
+
+  /**
+   * Q82C bước 2: chọn KHỐI làm đơn vị delta — tổ tiên cao nhất của đoạn mà vẫn nằm dưới
+   * vùng soạn thảo, đủ nhỏ, và không chứa ảnh/đối tượng nhúng (thay outerHTML sẽ nạp lại).
+   *
+   * Vì sao cần: delta MỘT ĐOẠN không diễn tả được Enter hay Backspace nối đoạn, nên các
+   * thao tác đó phải chụp cả tài liệu — đo trên d24 (thân 9,7 triệu ký tự, chụp 47 ms)
+   * thì p95 của phím lên 116–131 ms. Lấy khối chứa đoạn (`DIV.western`, 46 KB, 0,1 ms)
+   * thì Enter và Backspace nối đoạn vẫn nằm trong MỘT khối, không phải chụp gì.
+   */
+  _pickBlockContainer(paragraph, root) {
+    if (!paragraph || !root || paragraph === root) return null;
+    if (!this._isTypingFragmentLightweight(paragraph)) return null;
+    // Lấy tổ tiên CAO NHẤT còn đủ nhẹ. Đoạn thật nằm trong `P → SPAN → DIV.western` (đo
+    // trên d24), nên không lọc theo tên thẻ: đặt lại bằng `outerHTML` thì trình duyệt
+    // phân tích đúng ngữ cảnh của thẻ cha, thẻ gì cũng được.
+    let chosen = paragraph;
+    let node = paragraph.parentElement;
+    while (node && node !== root) {
+      if (!this._isTypingFragmentLightweight(node)) break;
+      chosen = node;
+      node = node.parentElement;
+    }
+    // Phải nằm thật trong vùng soạn thảo (không phải cây rời).
+    return root.contains(chosen) ? chosen : null;
+  }
+
+  /** Thay đổi này có tạo/xóa đoạn ANH EM không? Khi đó delta phải là khối BỌC NGOÀI đoạn. */
+  _editAffectsSiblings(event, paragraph, container) {
+    const type = event?.inputType || "";
+    if (WRITER_SIBLING_INPUT_TYPES.has(type)) return container === paragraph;
+    return false;
+  }
+
+  /** Khối delta đang chứa con trỏ, kèm vùng soạn thảo. */
+  _caretBlockAndRoot(node = null) {
+    const { paragraph, root } = this._caretParagraphAndRoot(node);
+    if (!paragraph || !root) return { container: null, root: null };
+    const container = this._pickBlockContainer(paragraph, root);
+    return container ? { container, root } : { container: null, root: null };
+  }
+
+  /** Đường chỉ số con (bỏ qua dải ngăn trang tự sinh) từ vùng soạn thảo tới `element`. */
+  _blockPathFromRoot(root, element) {
+    const path = [];
+    let node = element;
+    while (node && node !== root) {
+      const parent = node.parentElement;
+      if (!parent) return null;
+      const index = WriterAdapter._stableChildren(parent).indexOf(node);
+      if (index < 0) return null;
+      path.unshift(index);
+      node = parent;
+    }
+    return node === root ? path : null;
+  }
+
+  _blockFromPath(root, path) {
+    if (!Array.isArray(path) || !path.length) return null;
+    let node = root;
+    for (const index of path) {
+      node = WriterAdapter._stableChildren(node)[index];
+      if (!node) return null;
+    }
+    return node;
+  }
+
+  /** Con của `element` sau khi bỏ các dải ngăn trang do dàn trang tự chèn/xóa. */
+  static _stableChildren(element) {
+    const children = element?.children ? [...element.children] : [];
+    return children.filter(child => !child.classList?.contains?.("vno-page-auto-gap"));
+  }
+
+  /**
+   * Q82C: MỞ mốc nền của đoạn đang sửa NGAY TRƯỚC khi thay đổi xảy ra (gọi từ `beforeinput`).
+   * Q82B chỉ mở mốc ở ranh giới từ ĐẦU TIÊN, nên mốc là "sau từ thứ nhất" và cụm gõ đầu
+   * không nằm trong delta nào — hai lần Ctrl+Z vì thế không về đúng chỗ.
+   * Nếu con trỏ đã sang đoạn khác thì đóng delta của đoạn cũ trước khi mở mốc mới.
+   */
+  _openTypingBoundaryBaseline() {
+    if (this._isUndoingRedoing) return null;
+    const { container, root } = this._caretBlockAndRoot();
+    if (!container || !root) {
+      const { root: paragraphRoot } = this._caretParagraphAndRoot();
+      if (paragraphRoot) this._typingBoundaryStates.delete(paragraphRoot);
+      return null;
+    }
+    const state = this._typingBoundaryStates.get(root);
+    if (state && state.container === container && root.contains(container)) return state;
+    if (state) this._commitOpenTypingFragment(root);
+    const fresh = { container, html: this._blockHtmlForDelta(container), bookmark: this._captureSelectionBookmark(root) };
+    this._typingBoundaryStates.set(root, fresh);
+    return fresh;
+  }
+
+  /**
+   * Đóng mốc đoạn đang mở của `root` thành một delta trong lịch sử hoàn tác.
+   * Khác `recordTypingBoundary`: không cần con trỏ còn ở đoạn đó, nên phần sửa sau ranh
+   * giới từ cuối cùng (ví dụ một Backspace) không bị mất khỏi lịch sử.
+   */
+  _commitOpenTypingFragment(root) {
+    if (this._isUndoingRedoing) return false;
+    const state = root && this._typingBoundaryStates.get(root);
+    const container = state?.container;
+    if (!container) return false;
+    if (!root.contains?.(container) || !this._isTypingFragmentLightweight(container)) {
+      this._typingBoundaryStates.delete(root);
+      return false;
+    }
+    const currentHtml = this._blockHtmlForDelta(container);
+    if (currentHtml === state.html) return false;
+    const action = this._makeTypingFragmentAction(
+      root, container, state.html, currentHtml, state.bookmark, this._captureSelectionBookmark(root)
+    );
+    if (!action) {
+      this._typingBoundaryStates.delete(root);
+      return false;
+    }
+    this._pushTypingFragment(action);
+    this._typingBoundaryStates.set(root, { container, html: currentHtml, bookmark: action.afterBookmark });
+    return true;
+  }
+
+  /** Đóng mốc đang mở của cả ba vùng soạn thảo (thân, đầu trang, chân trang). */
+  _commitAllOpenTypingFragments() {
+    let committed = false;
+    for (const root of [this.bodyDom, this.headerDom, this.footerDom]) {
+      if (root && this._commitOpenTypingFragment(root)) committed = true;
+    }
+    return committed;
+  }
+
+  /** Record only the edited paragraph at a Vietnamese word boundary. */
+  recordTypingBoundary(root) {
+    if (!root || this._isUndoingRedoing || typeof window === "undefined") return false;
+    const committed = this._commitOpenTypingFragment(root);
+    this._openTypingBoundaryBaseline();
+    return committed;
+  }
+
+  _pushTypingFragment(action) {
+    this.undoStack.push(action);
+    if (this.undoStack.length > this.maxUndoStack) this.undoStack.shift();
+    this.redoStack = [];
+    this._typingFragmentCountSinceSnapshot++;
+    this.isDirty = true;
+    this._updateUndoRedoUI();
+  }
+
+  _makeTypingFragmentAction(root, container, beforeHtml, afterHtml, beforeBookmark, afterBookmark) {
+    const path = this._blockPathFromRoot(root, container);
+    if (!path) return null;
+    let prefixLength = 0;
+    const limit = Math.min(beforeHtml.length, afterHtml.length);
+    while (prefixLength < limit && beforeHtml[prefixLength] === afterHtml[prefixLength]) prefixLength++;
+    let suffixLength = 0;
+    while (suffixLength < limit - prefixLength
+      && beforeHtml[beforeHtml.length - suffixLength - 1] === afterHtml[afterHtml.length - suffixLength - 1]) {
+      suffixLength++;
+    }
+    return {
+      kind: "writer-typing-fragment",
+      root,
+      path,
+      containerTag: container.tagName,
+      prefixLength,
+      suffixLength,
+      beforeChanged: beforeHtml.slice(prefixLength, beforeHtml.length - suffixLength),
+      afterChanged: afterHtml.slice(prefixLength, afterHtml.length - suffixLength),
+      beforeBookmark,
+      afterBookmark
+    };
+  }
+
+  /**
+   * HTML của khối dùng cho delta, đã bỏ những thứ không phải nội dung (thẻ kiểm chính tả,
+   * dải ngăn trang). Nhờ vậy delta không chết khi bộ kiểm chính tả chạy giữa lúc ghi và
+   * lúc áp, và cũng không sinh bước hoàn tác cho riêng việc trang trí chính tả.
+   * Khối sạch thì trả thẳng `outerHTML`, không nhân bản — đường gõ chữ không phải trả giá.
+   */
+  _blockHtmlForDelta(element) {
+    if (!element) return "";
+    const hasUnwrap = element.querySelector?.(WRITER_DELTA_UNWRAP_SELECTOR);
+    const hasDrop = element.querySelector?.(WRITER_DELTA_DROP_SELECTOR);
+    if (!hasUnwrap && !hasDrop) return element.outerHTML;
+    const clone = element.cloneNode(true);
+    clone.querySelectorAll(WRITER_DELTA_DROP_SELECTOR).forEach(node => node.remove());
+    clone.querySelectorAll(WRITER_DELTA_UNWRAP_SELECTOR).forEach(node => {
+      if (node.parentNode) node.replaceWith(...node.childNodes);
+    });
+    return clone.outerHTML;
+  }
+
+  /** Khối đủ nhẹ để dựng delta: không quá lớn và không chứa đối tượng nhúng (thay HTML sẽ nạp lại). */
+  _isTypingFragmentLightweight(element) {
+    if (!element) return false;
+    if ((element.textContent?.length || 0) > WRITER_BLOCK_DELTA_MAX_TEXT) return false;
+    if (element.querySelector?.("img,svg,canvas,object,iframe,video,audio")) return false;
+    return (element.outerHTML?.length || 0) <= WRITER_BLOCK_DELTA_MAX_CHARS;
+  }
+
+  /**
+   * Q82C: thay đổi này có VƯỢT RA NGOÀI khối delta không? Dán, cắt, kéo thả, hay xóa ở sát
+   * mép khối có thể sửa cả khối bên cạnh — delta một khối không diễn tả được, phải đi đường
+   * ảnh chụp, và ảnh chụp đó phải được làm mới TRƯỚC khi thay đổi xảy ra.
+   */
+  _beforeInputNeedsFullBaseline(event) {
+    const type = event?.inputType || "";
+    if (!type) return true;
+    if (WRITER_STRUCTURAL_INPUT_TYPES.has(type)) return true;
+    if (typeof window === "undefined") return true;
+    const selection = window.getSelection?.();
+    if (!selection || !selection.rangeCount) return true;
+    const { paragraph, root } = this._caretParagraphAndRoot();
+    if (!paragraph || !root) return true;
+    const container = this._pickBlockContainer(paragraph, root);
+    if (!container) return true;
+    // Enter trong một đoạn mà không có khối bọc ngoài nào đủ nhẹ: đoạn mới nằm ngoài delta.
+    if (this._editAffectsSiblings(event, paragraph, container)) return true;
+    if (!selection.isCollapsed) {
+      // Vùng chọn vắt sang khối khác thì một delta khối không diễn tả được.
+      const focus = this._caretBlockAndRoot(selection.focusNode);
+      return focus.container !== container;
+    }
+    // Xóa ở sát mép VĂN BẢN của khối sẽ nối khối này với khối bên cạnh.
+    if (type === "deleteContentBackward" || type === "deleteContent") {
+      return this._isCaretAtParagraphEdge(container, "start");
+    }
+    if (type === "deleteContentForward") {
+      return this._isCaretAtParagraphEdge(container, "end");
+    }
+    return false;
+  }
+
+  /** Con trỏ đang ở sát đầu (hoặc cuối) phần VĂN BẢN của khối? Backspace/Delete khi đó nối hai khối. */
+  _isCaretAtParagraphEdge(block, side) {
+    try {
+      const selection = window.getSelection?.();
+      if (!selection?.rangeCount) return true;
+      const range = selection.getRangeAt(0);
+      const probe = block.ownerDocument.createRange();
+      probe.selectNodeContents(block);
+      if (side === "start") probe.setEnd(range.startContainer, range.startOffset);
+      else probe.setStart(range.endContainer, range.endOffset);
+      return probe.toString().length === 0;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  _applyTypingFragment(action, side) {
+    const container = this._blockFromPath(action.root, action.path);
+    if (!container || container.tagName !== action.containerTag || !container.parentNode) return false;
+    const currentHtml = this._blockHtmlForDelta(container);
+    const changed = side === "before" ? action.beforeChanged : action.afterChanged;
+    const expected = side === "before" ? action.afterChanged : action.beforeChanged;
+    // Kiểm tra toàn vẹn: khối phải đang ở ĐÚNG phía đối diện của delta. Nếu đường chỉ số
+    // trỏ sai chỗ, hoặc có gì khác đã sửa khối này, thì dừng chứ không vá lệch.
+    if (currentHtml.length !== action.prefixLength + expected.length + action.suffixLength) return false;
+    if (currentHtml.slice(action.prefixLength, action.prefixLength + expected.length) !== expected) return false;
+    const html = currentHtml.slice(0, action.prefixLength)
+      + changed
+      + (action.suffixLength ? currentHtml.slice(currentHtml.length - action.suffixLength) : "");
+    const parent = container.parentNode;
+    const childIndex = [...parent.children].indexOf(container);
+    // Đặt qua outerHTML để trình duyệt phân tích ĐÚNG NGỮ CẢNH (li trong ul, td trong tr...),
+    // điều mà <template> không làm được.
+    container.outerHTML = html;
+    const replacement = parent.children[childIndex] || this._blockFromPath(action.root, action.path);
+    const bookmark = side === "before" ? action.beforeBookmark : action.afterBookmark;
+    this._restoreSelectionBookmark(bookmark, action.root);
+    if (replacement) this._typingBoundaryStates.set(action.root, { container: replacement, html, bookmark });
+    else this._typingBoundaryStates.delete(action.root);
+    if (action.root.dispatchEvent && typeof Event === "function") {
+      action.root.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    this.isDirty = true;
     return true;
   }
 
@@ -19922,6 +20594,8 @@ export class WriterAdapter {
    * @returns {boolean}
    */
   undo() {
+    // Q82C: đóng mốc của CẢ BA vùng, không chỉ vùng con trỏ đang ở.
+    this._commitAllOpenTypingFragments();
     this.flushTyping();
 
     if (this.undoStack.length === 0) {
@@ -19929,7 +20603,38 @@ export class WriterAdapter {
       return false;
     }
 
-    const currentSnapshot = this._createSnapshot("Current for Redo");
+    // Q82C: delta có thể không còn khớp tài liệu (bộ kiểm chính tả thêm/bớt thẻ
+    // `vno-spelling-error` không đồng bộ, hoặc một lệnh khác đã sửa đúng khối đó). Khi ấy
+    // BỎ bước đó và thử bước trước, chứ không để Ctrl+Z thành vô hiệu như Q82B.
+    let skipped = 0;
+    while (this.undoStack.length
+      && this.undoStack[this.undoStack.length - 1]?.kind === "writer-typing-fragment") {
+      const action = this.undoStack.pop();
+      this._isUndoingRedoing = true;
+      let applied = false;
+      try {
+        applied = this._applyTypingFragment(action, "before");
+      } finally {
+        this._isUndoingRedoing = false;
+      }
+      if (!applied) { skipped++; continue; }
+      // Bỏ bước nào thì nhánh làm lại cũ không còn khớp nữa.
+      if (skipped) this.redoStack = [];
+      this.redoStack.push(action);
+      this._lastSnapshot = this._createSnapshot("Typing fragment undo baseline");
+      this._typingFragmentCountSinceSnapshot = 0;
+      this._updateUndoRedoUI();
+      return true;
+    }
+    if (skipped) this.redoStack = [];
+    if (this.undoStack.length === 0) {
+      this._updateUndoRedoUI();
+      return false;
+    }
+
+    // flushTyping has already committed the current DOM and caret bookmark. Reuse
+    // that snapshot instead of serializing the same large document a second time.
+    const currentSnapshot = this._lastSnapshot || this._createSnapshot("Current for Redo");
     this.redoStack.push(currentSnapshot);
     if (this.redoStack.length > this.maxUndoStack) {
       this.redoStack.shift();
@@ -19960,7 +20665,30 @@ export class WriterAdapter {
       return false;
     }
 
-    const currentSnapshot = this._createSnapshot("Current for Undo");
+    // Q82C: như ở `undo` — delta không còn khớp thì bỏ bước đó và thử bước sau.
+    while (this.redoStack.length
+      && this.redoStack[this.redoStack.length - 1]?.kind === "writer-typing-fragment") {
+      const action = this.redoStack.pop();
+      this._isUndoingRedoing = true;
+      let applied = false;
+      try {
+        applied = this._applyTypingFragment(action, "after");
+      } finally {
+        this._isUndoingRedoing = false;
+      }
+      if (!applied) continue;
+      this.undoStack.push(action);
+      this._lastSnapshot = this._createSnapshot("Typing fragment redo baseline");
+      this._typingFragmentCountSinceSnapshot = 0;
+      this._updateUndoRedoUI();
+      return true;
+    }
+    if (this.redoStack.length === 0) {
+      this._updateUndoRedoUI();
+      return false;
+    }
+
+    const currentSnapshot = this._lastSnapshot || this._createSnapshot("Current for Undo");
     this.undoStack.push(currentSnapshot);
     if (this.undoStack.length > this.maxUndoStack) {
       this.undoStack.shift();
@@ -19989,6 +20717,8 @@ export class WriterAdapter {
     }
     this.undoStack = [];
     this.redoStack = [];
+    this._typingBoundaryStates = new WeakMap();
+    this._typingFragmentCountSinceSnapshot = 0;
     this._lastSnapshot = this._createSnapshot("Reset State");
     this._updateUndoRedoUI();
   }
@@ -20084,6 +20814,10 @@ export class WriterAdapter {
    */
   _restoreSnapshot(snapshot) {
     if (!snapshot) return;
+    // Q82C: khôi phục bằng ảnh chụp thay toàn bộ innerHTML, nên mọi mốc đoạn đang giữ đều
+    // trỏ vào phần tử đã bị bỏ. Giữ lại sẽ làm lần commit delta sau so với HTML sai.
+    this._typingBoundaryStates = new WeakMap();
+    this._typingFragmentCountSinceSnapshot = 0;
     this._initZones();
 
     if (snapshot.headerHtml !== null && this.headerDom) {
@@ -20225,6 +20959,14 @@ export class WriterAdapter {
     // trong unit test (vd tests/unit/writer-undo-redo.test.js) không khai báo `children`,
     // nên phải kiểm tra trước khi Array.from(), nếu không sẽ crash toàn bộ suite Undo/Redo.
     if (!this.bodyDom.children || typeof this.bodyDom.querySelectorAll !== "function") return;
+    // Có mock DOM khai báo `children` và `querySelectorAll` nhưng phần tử con lại không có
+    // `classList` thật (DOMTokenList) — khi đó `el.classList.contains(...)` ở các bước dưới
+    // sẽ ném lỗi. Trước đây không ai vấp vì unit test không bao giờ phát sự kiện "input" nên
+    // hàm này không hề chạy; từ khi `recordSnapshot()` hẹn lần dàn trang (sửa chân trang
+    // NUMPAGES lệch pha giữa áp dụng và Ctrl+Y) thì timer đó nổ giữa một test khác và làm
+    // đứng cả bộ `npm test`. Dàn trang chỉ là bước HIỂN THỊ nên bỏ qua an toàn.
+    const mauCon = this.bodyDom.children[0];
+    if (mauCon && typeof mauCon.classList?.contains !== "function") return;
     this._paginating = true;
     const originalPageSetup = this.pageSetup;
     try {
@@ -20333,7 +21075,10 @@ export class WriterAdapter {
         const styleStr = (typeof el.getAttribute === "function" ? el.getAttribute("style") : "") || "";
         const textContent = el.textContent || "";
         const isSectionBreak = el.classList?.contains("vno-section-break");
-        const isManualBreak = isSectionBreak || styleStr.includes("page-break-before") || styleStr.includes("break-before") || textContent.includes("Phân tách trang");
+        const sectionBreakType = isSectionBreak ? el.getAttribute?.("data-vno-section-break") : null;
+        const isContinuousBreak = isSectionBreak && sectionBreakType === "continuous";
+        const isPageSectionBreak = isSectionBreak && !isContinuousBreak;
+        const isManualBreak = isPageSectionBreak || (!isSectionBreak && (styleStr.includes("page-break-before") || styleStr.includes("break-before"))) || textContent.includes("Phân tách trang");
 
         const h = heightOf(el);
         const top = topOf(el);
@@ -20346,7 +21091,7 @@ export class WriterAdapter {
           // Ngắt trang thủ công / page-break-before nhập từ DOCX cũng phải hiện
           // thành một tờ mới trong khung soạn thảo (Word tách trang thật), nếu
           // không mọi float neo theo trang của các trang sau sẽ đè lên trang 1.
-          const sectionAlreadyHasSoftBreak = isSectionBreak && gapBeforeEls.some((gap) => gap.el === el);
+          const sectionAlreadyHasSoftBreak = isPageSectionBreak && gapBeforeEls.some((gap) => gap.el === el);
           if (el !== children[0] && !sectionAlreadyHasSoftBreak) {
             gapBeforeEls.push({ el, soft: false, kind: "block" });
             pageCount++;
@@ -20354,10 +21099,10 @@ export class WriterAdapter {
           // Hidden section markers have a zero top in the canvas. Let the next
           // real block establish the new page origin instead of counting its
           // document offset as overflow from the marker.
-          pageStartTop = isSectionBreak
+          pageStartTop = isPageSectionBreak
             ? null
             : top - marginTopOf(el);
-          if (isSectionBreak) {
+          if (isPageSectionBreak) {
             const sectionSetup = this.sectionPageSetups?.[el.getAttribute?.("data-vno-section-id")];
             if (sectionSetup) {
               this.pageSetup = sectionSetup;
@@ -20366,6 +21111,16 @@ export class WriterAdapter {
             }
           }
           continue;
+        }
+
+        if (isContinuousBreak) {
+          const sectionSetup = this.sectionPageSetups?.[el.getAttribute?.("data-vno-section-id")];
+          if (sectionSetup) {
+            this.pageSetup = sectionSetup;
+          }
+          if (h === 0) {
+            continue;
+          }
         }
 
         if (pageStartTop === null) {
@@ -20450,6 +21205,7 @@ export class WriterAdapter {
 
       const canInsertGaps = typeof this.bodyDom.insertBefore === "function" && typeof document.createElement === "function";
       const innerGapEls = [];
+      const bodyGapEls = [];
       for (const { el, soft, kind, table } of canInsertGaps ? gapBeforeEls : []) {
         let gap;
         if (kind === "tr") {
@@ -20471,8 +21227,10 @@ export class WriterAdapter {
         gap.setAttribute("data-vno-soft-break", soft ? "true" : "false");
         if (el.parentNode && typeof el.parentNode.insertBefore === "function") el.parentNode.insertBefore(gap, el);
         if (kind === "tr" || kind === "li") innerGapEls.push(kind === "tr" ? gap.firstElementChild : gap);
+        else bodyGapEls.push(gap);
       }
       this._bleedInnerPageGaps(innerGapEls);
+      this._bleedBodyPageGaps(bodyGapEls);
 
       this._alignPageRelativeFloats();
 
@@ -20547,6 +21305,30 @@ export class WriterAdapter {
       } catch {}
     }
     return best;
+  }
+
+  /**
+   * P17 (21/11, ảnh chụp bản cài 0.9.13 trên d07): dải ngắt trang thân văn bản dùng lề âm cố định -113/-56px (lề 3/1,5 cm
+   * của mẫu NĐ30), nên với tài liệu nhập có lề khác dải thò ra bên trái và hụt bên phải trang. Đo lề thật của thân so với
+   * mép `.vno-writer-page` (đổi về px CSS khi đang thu phóng) rồi đặt --vno-gap-left/right cho CSS. Chỉ đổi chiều ngang,
+   * không đổi chiều cao dải nên phân trang không xê dịch.
+   */
+  _bleedBodyPageGaps(gaps) {
+    if (!gaps?.length || typeof this.bodyDom?.closest !== "function" || typeof this.bodyDom.getBoundingClientRect !== "function") return;
+    const page = this.bodyDom.closest(".vno-writer-page");
+    if (!page || typeof page.getBoundingClientRect !== "function") return;
+    const pageRect = page.getBoundingClientRect();
+    const bodyRect = this.bodyDom.getBoundingClientRect();
+    if (!(pageRect.width > 0) || !(bodyRect.width > 0)) return;
+    const scale = page.offsetWidth > 0 ? page.offsetWidth / pageRect.width : 1;
+    const left = Math.round((pageRect.left - bodyRect.left) * scale);
+    const right = Math.round((pageRect.right - bodyRect.right) * scale);
+    if (left > 0 || right < 0) return; // thân không nằm trong trang: giữ giá trị mặc định
+    for (const gap of gaps) {
+      if (!gap?.style?.setProperty) continue;
+      gap.style.setProperty("--vno-gap-left", `${left}px`);
+      gap.style.setProperty("--vno-gap-right", `${-right}px`);
+    }
   }
 
   _bleedInnerPageGaps(cells) {
@@ -20687,8 +21469,33 @@ export class WriterAdapter {
     const target = this.editorDom;
     if (!target || typeof target.addEventListener !== "function") return;
 
-    this._beforeInputSelectionHandler = () => {
-      if (this._isUndoingRedoing || !this._lastSnapshot) return;
+    this._beforeInputSelectionHandler = (event) => {
+      if (this._isUndoingRedoing) return;
+      if (this._beforeInputNeedsFullBaseline(event)) {
+        // Q82C: thay đổi vượt ra ngoài khối delta. Chốt mọi thứ đang treo thành một bước
+        // lịch sử để `_lastSnapshot` đúng bằng trạng thái TRƯỚC thay đổi này, nhờ đó đường
+        // ảnh chụp đẩy ra được một bước hoàn tác chính xác; mốc khối cũ không còn giá trị.
+        // `flushTyping` lo việc đó khi có gì treo. Khi không có gì treo thì lần ghi trước
+        // đã để `_lastSnapshot` đúng rồi và chưa có `input` nào kể từ đó, nên chỉ cần cập
+        // nhật vị trí con trỏ — KHÔNG chuỗi hóa lại cả thân (đo trên d24: 80 ms mỗi lần).
+        this.flushTyping();
+        this._typingBoundaryStates = new WeakMap();
+        if (!this._lastSnapshot) return;
+        const bookmark = this._captureSelectionBookmark();
+        if (bookmark) this._lastSnapshot.selection = bookmark;
+        return;
+      }
+      // Enter / ngắt dòng / thay một vùng chọn là một việc rời rạc: đóng delta đang mở để
+      // nó thành bước lịch sử riêng, rồi mở mốc mới. Chỉ chuỗi hóa MỘT khối, không chụp.
+      const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
+      if (event?.inputType === "insertParagraph" || event?.inputType === "insertLineBreak"
+        || (selection && selection.rangeCount && !selection.isCollapsed)) {
+        const { root: caretRoot } = this._caretBlockAndRoot();
+        if (caretRoot) this._commitOpenTypingFragment(caretRoot);
+      }
+      // Gõ chữ / xóa trong lòng một khối: mở mốc nền của khối TRƯỚC khi thay đổi xảy ra.
+      this._openTypingBoundaryBaseline();
+      if (this._typingHasUncommittedChanges || !this._lastSnapshot) return;
       const currentHtml = this._snapshotBodyHtml();
       if (currentHtml === this._lastSnapshot.bodyHtml) {
         const bookmark = this._captureSelectionBookmark();
@@ -20698,7 +21505,7 @@ export class WriterAdapter {
     target.addEventListener("beforeinput", this._beforeInputSelectionHandler);
 
     this._selectionChangeHandler = () => {
-      if (this._isUndoingRedoing || !this._lastSnapshot) return;
+      if (this._isUndoingRedoing || this._typingHasUncommittedChanges || !this._lastSnapshot) return;
       // Keep the prior document's bookmark current while the user moves the caret.
       // Once content changes, beforeinput has already preserved the pre-edit position.
       if (this._snapshotBodyHtml() === this._lastSnapshot.bodyHtml) {
@@ -20731,9 +21538,16 @@ export class WriterAdapter {
       this.isDirty = true;
       this._syncNotesFromDom();
       if (event?.inputType === "insertParagraph") {
-        this.flushTyping();
-        this.recordSnapshot("writer.text.newParagraph");
+        // The DOM already contains the paragraph break when `input` fires. Commit
+        // it with the current typing group after the user pauses, so a large
+        // document is not serialized synchronously for every Enter key.
+        this._typingHasUncommittedChanges = true;
+        this._scheduleTypingSnapshot();
       } else {
+        // The pre-edit selection has already been captured by beforeinput. Avoid
+        // serializing the whole document to refresh that same undo bookmark after
+        // every character; the typing snapshot will capture the new caret on commit.
+        this._typingHasUncommittedChanges = true;
         this._scheduleTypingSnapshot();
       }
     };
@@ -20829,8 +21643,7 @@ export class WriterAdapter {
     }
   }
 
-  _captureSelectionBookmark() {
-    const root = this.bodyDom || this.editorDom;
+  _captureSelectionBookmark(root = this.bodyDom || this.editorDom) {
     if (!root || typeof document === "undefined" || typeof document.createRange !== "function") return null;
     try {
       const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
@@ -20851,8 +21664,7 @@ export class WriterAdapter {
     }
   }
 
-  _restoreSelectionBookmark(bookmark) {
-    const root = this.bodyDom || this.editorDom;
+  _restoreSelectionBookmark(bookmark, root = this.bodyDom || this.editorDom) {
     if (!root || !bookmark || typeof document === "undefined" || typeof document.createRange !== "function") return false;
     try {
       const showText = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4;
@@ -20899,7 +21711,7 @@ export class WriterAdapter {
       const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
       if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
       const range = selection.getRangeAt(0);
-      let { html, text } = serializeWriterSelectionToClipboard(range, this.bodyDom);
+      let { html, text } = this._serializeSelectionForClipboard(range);
       if (!text && selection.toString) text = selection.toString();
       this._clipboardMemory = { text, html };
       if (event?.clipboardData) {
@@ -20928,7 +21740,7 @@ export class WriterAdapter {
       const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
       if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
       const range = selection.getRangeAt(0);
-      let { html, text } = serializeWriterSelectionToClipboard(range, this.bodyDom);
+      let { html, text } = this._serializeSelectionForClipboard(range);
       if (!text && selection.toString) text = selection.toString();
       this._clipboardMemory = { text, html };
       if (event?.clipboardData) {
@@ -20985,6 +21797,34 @@ export class WriterAdapter {
       root.addEventListener("copy", this._copyEventHandler);
       root.addEventListener("cut", this._cutEventHandler);
     }
+  }
+
+  /**
+   * Sao chép/cắt: bộ đóng gói dùng chung bọc HTML trong <div> cỡ 13pt cố định, nên dán lại ngay trong tài liệu
+   * (Normal 14pt theo NĐ 30) làm chữ nhỏ đi 1pt. Thay cỡ/phông của lớp bọc bằng kiểu Bình thường thật của tài liệu.
+   */
+  _serializeSelectionForClipboard(range) {
+    const serialized = serializeWriterSelectionToClipboard(range, this.bodyDom);
+    let base = null;
+    try {
+      const sample = this.bodyDom;
+      const computed = sample && typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+        ? window.getComputedStyle(sample) : null;
+      const px = Number.parseFloat(computed?.fontSize || "");
+      if (Number.isFinite(px) && px > 0) base = { fontSizePt: Math.round(px * 0.75 * 2) / 2, fontFamily: computed.fontFamily || "" };
+    } catch { /* giữ lớp bọc mặc định */ }
+    return { ...serialized, html: WriterAdapter.applyClipboardBaseStyle(serialized.html, base) };
+  }
+
+  /** Đặt cỡ chữ/phông của thẻ bọc ngoài cùng trong HTML sao chép theo `base`; bỏ dòng trống quanh nội dung. */
+  static applyClipboardBaseStyle(html, base) {
+    const source = String(html || "");
+    const match = source.match(/^<div style="([^"]*)">\n?([\s\S]*?)\n?<\/div>$/);
+    if (!match) return source;
+    let style = match[1];
+    if (base?.fontSizePt) style = style.replace(/font-size:[^;]*/i, `font-size:${base.fontSizePt}pt`);
+    if (base?.fontFamily) style = style.replace(/font-family:[^;]*/i, `font-family:${base.fontFamily.replace(/"/g, "'")}`);
+    return `<div style="${style}">${match[2]}</div>`;
   }
 
   _isContentEditableTarget(event) {
@@ -21249,7 +22089,10 @@ export class WriterAdapter {
     }
     this._typingDebounceTimer = setTimeout(() => {
       this._typingDebounceTimer = null;
-      this.recordSnapshot("Typing");
+      // Q82C: qua `flushTyping` chứ không gọi thẳng `recordSnapshot`. Khi cụm gõ đã có
+      // delta đoạn, `recordSnapshot` sẽ đẩy thêm ảnh chụp TRƯỚC cả cụm -> Ctrl+Z nhảy
+      // lùi hết cả câu (đúng lỗi làm Q82 bị gỡ khỏi main).
+      this.flushTyping();
     }, this._typingDebounceMs);
     // Đặt timer TRƯỚC: canUndo() thấy đang gõ dở thì trả true ngay, không phải serialize
     // cả tài liệu (ảnh nhúng ~10 MB HTML = ~80 ms mỗi lần ở phím đầu của mỗi cụm gõ).

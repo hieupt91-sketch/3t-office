@@ -100,6 +100,34 @@ public struct CFRule: Equatable, Sendable {
     }
 }
 
+/// Một điều kiện lọc tùy chỉnh (toán tử + giá trị so sánh dạng chuỗi).
+public struct FilterCondition: Equatable, Sendable {
+    public let op: String
+    public let value: String
+    public init(op: String, value: String) { self.op = op; self.value = value }
+}
+
+/// Tiêu chí lọc của một cột trong vùng AutoFilter (SpreadsheetML `filterColumn`).
+/// `unsupported` là dạng chỉ-đọc cho các cột dùng cơ chế thư viện chưa mô hình
+/// hoá (nhóm ngày `dateGroupItem`, `colorFilter`, `dynamicFilter`, `iconFilter`):
+/// đặt một tiêu chí khác lên cột đó sẽ thay toàn bộ `filterColumn` của cột.
+public enum AutoFilterCriterion: Equatable, Sendable {
+    case values([String])
+    case custom([FilterCondition], and: Bool)
+    case top10(top: Bool, percent: Bool, value: Double)
+    case unsupported
+}
+
+/// Một cột có tiêu chí lọc: `column` là colId 0-based tính từ cột đầu vùng lọc.
+public struct AutoFilterColumn: Equatable, Sendable {
+    public let column: Int
+    public let criterion: AutoFilterCriterion
+    public init(column: Int, criterion: AutoFilterCriterion) {
+        self.column = column
+        self.criterion = criterion
+    }
+}
+
 /// Quy tắc nhập liệu theo chuẩn SpreadsheetML.
 public struct DataValidationRule: Equatable, Sendable {
     public let type: String
@@ -226,6 +254,14 @@ public final class Worksheet {
     private var maxRowNumber = 0
     private var sharedMasters: [String: (ref: CellReference, formula: String)] = [:]
     private var arrayRanges: [(range: CellRange, master: CellReference)] = []
+
+    /// Các công thức mảng (CSE) đọc được từ tệp: vùng + ô chủ + văn bản công thức của ô chủ.
+    public var arrayFormulas: [(range: CellRange, master: CellReference, formula: String)] {
+        arrayRanges.compactMap { (range, master) in
+            guard let f = cell(master)?.formula else { return nil }
+            return (range, master, f)
+        }
+    }
 
     static let worksheetOrder = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr",
                                  "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate",
@@ -462,7 +498,6 @@ public final class Worksheet {
         element.setAttribute("gridLines", options.gridLines ? "1" : "0")
         element.setAttribute("gridLinesSet", "1")
         element.setAttribute("headings", options.headings ? "1" : "0")
-        element.setAttribute("headingsSet", "1")
         element.setAttribute("horizontalCentered", options.horizontalCentered ? "1" : "0")
         element.setAttribute("verticalCentered", options.verticalCentered ? "1" : "0")
         workbook.package.markModified(part)
@@ -488,6 +523,122 @@ public final class Worksheet {
         guard let filter = document.root.firstChild(NS.s, "autoFilter") else { return }
         filter.removeFromParent()
         workbook.package.markModified(part)
+    }
+
+    /// Vùng AutoFilter hiện tại của trang tính (nil nếu chưa đặt).
+    public var autoFilterRange: CellRange? {
+        guard let filter = document.root.firstChild(NS.s, "autoFilter"),
+              let ref = filter.attribute("ref") else { return nil }
+        return CellRange(ref)
+    }
+
+    /// Các tiêu chí lọc theo cột đang có trong vùng AutoFilter, xếp theo colId.
+    /// Cột dùng cơ chế chưa mô hình hoá trả về `.unsupported` (xem AutoFilterCriterion).
+    public var autoFilterColumns: [AutoFilterColumn] {
+        guard let filter = document.root.firstChild(NS.s, "autoFilter") else { return [] }
+        return filter.children(NS.s, "filterColumn").compactMap { fc -> AutoFilterColumn? in
+            guard let colId = fc.attribute("colId").flatMap(Int.init) else { return nil }
+            return AutoFilterColumn(column: colId, criterion: Self.readFilterCriterion(fc))
+        }.sorted { $0.column < $1.column }
+    }
+
+    private static func readFilterCriterion(_ fc: XElement) -> AutoFilterCriterion {
+        if let filters = fc.firstChild(NS.s, "filters") {
+            if filters.children(NS.s, "dateGroupItem").isEmpty {
+                return .values(filters.children(NS.s, "filter").compactMap { $0.attribute("val") })
+            }
+            return .unsupported
+        }
+        if let custom = fc.firstChild(NS.s, "customFilters") {
+            let conditions = custom.children(NS.s, "customFilter").map {
+                FilterCondition(op: $0.attribute("operator") ?? "equal", value: $0.attribute("val") ?? "")
+            }
+            return .custom(conditions, and: custom.attribute("and") == "1")
+        }
+        if let top = fc.firstChild(NS.s, "top10"), let val = top.attribute("val").flatMap(Double.init) {
+            return .top10(top: top.attribute("top") != "0", percent: top.attribute("percent") == "1", value: val)
+        }
+        return .unsupported
+    }
+
+    /// Đặt (hoặc gỡ, khi `criterion` là nil) tiêu chí lọc cho một cột của vùng
+    /// AutoFilter — phần còn thiếu của STT mapping 17. `column` là colId 0-based
+    /// tính từ cột đầu của vùng; trang tính phải đã có vùng lọc (đặt trước bằng
+    /// `setAutoFilter(range:)`). Ghi đè toàn bộ `filterColumn` của cột đó; các
+    /// cột khác giữ nguyên. Thư viện chỉ ghi tiêu chí vào tệp — Excel/LibreOffice
+    /// tự áp dụng (ẩn dòng) khi mở, giống hành vi ghi của mọi API cấu trúc khác.
+    public func setAutoFilterCriterion(column: Int, _ criterion: AutoFilterCriterion?) throws {
+        guard let filter = document.root.firstChild(NS.s, "autoFilter"),
+              let range = autoFilterRange else {
+            throw SpreadsheetError.invalidSetting("chưa có vùng AutoFilter để đặt tiêu chí lọc")
+        }
+        let width = range.end.column - range.start.column + 1
+        guard column >= 0, column < width else {
+            throw SpreadsheetError.invalidSetting("cột lọc \(column) ngoài vùng \(range)")
+        }
+        let existing = filter.children(NS.s, "filterColumn")
+        let target = existing.first { $0.attribute("colId") == String(column) }
+        if let criterion {
+            try Self.validateFilterCriterion(criterion)
+            let fc = XElement(name: q("filterColumn"), attributes: [XAttribute(name: "colId", value: String(column))])
+            Self.writeFilterCriterion(criterion, into: fc, qualify: { q($0) })
+            if let target {
+                filter.insert(fc, before: target)
+                target.removeFromParent()
+            } else if let after = existing.first(where: { ($0.attribute("colId").flatMap(Int.init) ?? -1) > column }) {
+                filter.insert(fc, before: after)
+            } else {
+                filter.append(fc)
+            }
+        } else {
+            target?.removeFromParent()
+        }
+        workbook.package.markModified(part)
+    }
+
+    private static func validateFilterCriterion(_ criterion: AutoFilterCriterion) throws {
+        let operators: Set<String> = ["equal", "notEqual", "greaterThan", "greaterThanOrEqual", "lessThan", "lessThanOrEqual"]
+        switch criterion {
+        case .values(let values):
+            guard !values.isEmpty, values.allSatisfy({ !$0.isEmpty }) else {
+                throw SpreadsheetError.invalidSetting("danh sách giá trị lọc phải khác rỗng")
+            }
+        case .custom(let conditions, _):
+            guard (1...2).contains(conditions.count),
+                  conditions.allSatisfy({ operators.contains($0.op) }) else {
+                throw SpreadsheetError.invalidSetting("điều kiện lọc tùy chỉnh không hợp lệ (1-2 điều kiện, toán tử equal/notEqual/greaterThan/greaterThanOrEqual/lessThan/lessThanOrEqual)")
+            }
+        case .top10(_, _, let value):
+            guard value > 0 else { throw SpreadsheetError.invalidSetting("giá trị top10 phải lớn hơn 0") }
+        case .unsupported:
+            throw SpreadsheetError.invalidSetting("không ghi được tiêu chí dạng unsupported")
+        }
+    }
+
+    private static func writeFilterCriterion(_ criterion: AutoFilterCriterion, into fc: XElement, qualify: (String) -> String) {
+        func fmt(_ d: Double) -> String { d == d.rounded() && abs(d) < 1e15 ? String(Int(d)) : String(d) }
+        switch criterion {
+        case .values(let values):
+            let filters = XElement(name: qualify("filters"))
+            for v in values { filters.append(XElement(name: qualify("filter"), attributes: [XAttribute(name: "val", value: v)])) }
+            fc.append(filters)
+        case .custom(let conditions, let and):
+            var attrs: [XAttribute] = []
+            if and { attrs.append(XAttribute(name: "and", value: "1")) }
+            let custom = XElement(name: qualify("customFilters"), attributes: attrs)
+            for c in conditions {
+                custom.append(XElement(name: qualify("customFilter"), attributes: [
+                    XAttribute(name: "operator", value: c.op), XAttribute(name: "val", value: c.value)]))
+            }
+            fc.append(custom)
+        case .top10(let top, let percent, let value):
+            fc.append(XElement(name: qualify("top10"), attributes: [
+                XAttribute(name: "top", value: top ? "1" : "0"),
+                XAttribute(name: "percent", value: percent ? "1" : "0"),
+                XAttribute(name: "val", value: fmt(value))]))
+        case .unsupported:
+            break
+        }
     }
 
     /// Thêm một quy tắc định dạng có điều kiện cho vùng ô.
@@ -802,15 +953,22 @@ public final class Worksheet {
     }
 
     private func makeCell(_ ref: CellReference, _ c: XElement) -> Cell {
+        Worksheet.decodeCell(ref, c, workbook: workbook) { self.sharedMasters[$0] }
+    }
+
+    /// Giải mã một phần tử `<c>` thành `Cell`. Dùng chung cho đường DOM (`Worksheet`) và
+    /// đường đọc theo cửa sổ hàng (`SheetRowReader`) để hai đường luôn cho cùng kết quả.
+    static func decodeCell(_ ref: CellReference, _ c: XElement, workbook: Workbook,
+                           sharedMaster: (String) -> (ref: CellReference, formula: String)?) -> Cell {
         let t = c.attribute("t")
         let vText = c.firstChild(NS.s, "v")?.textContent
         var rich = false
         let value: CellValue
         switch t {
         case "s":
-            if let i = vText.flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }), let s = workbook.sharedStrings?[i] {
+            if let i = vText.flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }), let s = workbook.string(at: i) {
                 value = .string(s)
-                rich = workbook.sharedStrings?.isRichText(i) ?? false
+                rich = workbook.isRichText(at: i)
             } else {
                 value = .empty
             }
@@ -834,7 +992,7 @@ public final class Worksheet {
             let text = f.textContent
             if !text.isEmpty {
                 formula = text
-            } else if ftype == "shared", let si = f.attribute("si"), let m = sharedMasters[si] {
+            } else if ftype == "shared", let si = f.attribute("si"), let m = sharedMaster(si) {
                 formula = FormulaRewriter.shift(m.formula, rows: ref.row - m.ref.row, columns: ref.column - m.ref.column)
             }
         }
@@ -868,6 +1026,25 @@ public final class Worksheet {
         try write(cachedValue, formula: text, into: c)
         workbook.invalidateCalcChain()
         touched(ref)
+    }
+
+    /// Viết lại CONCAT vô hướng trong mọi công thức thường của sheet thành
+    /// toán tử & (theo `FormulaRewriter.rewriteScalarConcat`), để Excel đời
+    /// cũ đọc được. Chỉ đụng công thức thường (formulaType nil): công thức
+    /// chia sẻ/mảng được giữ nguyên vì viết lại sẽ làm mất thuộc tính loại
+    /// của chúng. Trả về số ô đã đổi.
+    @discardableResult
+    public func rewriteLegacyConcat() throws -> Int {
+        var changed = 0
+        for cell in cells {
+            guard let f = cell.formula, cell.formulaType == nil else { continue }
+            let rewritten = FormulaRewriter.rewriteScalarConcat(f)
+            if rewritten != f {
+                try setFormula(rewritten, at: cell.reference.a1, cachedValue: cell.value)
+                changed += 1
+            }
+        }
+        return changed
     }
 
     /// Xóa nội dung, giữ định dạng ô.
@@ -1043,6 +1220,10 @@ public final class Worksheet {
     }
 
     private func setAttributeAfterR(_ e: XElement, _ name: String, _ value: String) {
+        Worksheet.setAttributeAfterR(e, name, value)
+    }
+
+    static func setAttributeAfterR(_ e: XElement, _ name: String, _ value: String) {
         if e.attribute(name) != nil { e.setAttribute(name, value); return }
         let i = (e.attributes.firstIndex { $0.name == "r" }).map { $0 + 1 } ?? 0
         e.attributes.insert(XAttribute(name: name, value: value), at: i)
@@ -1108,7 +1289,15 @@ public final class Worksheet {
     private func cellElement(_ ref: CellReference) -> XElement {
         if let c = cellElements[ref] { return c }
         let row = rowElement(ref.row)
-        let c = XElement(name: q("c"), attributes: [XAttribute(name: "r", value: ref.a1)])
+        let c = Worksheet.insertNewCell(ref, into: row, name: q("c"))
+        cellElements[ref] = c
+        return c
+    }
+
+    /// Tạo `<c r=…>` mới trong `row` đúng vị trí cột và nới `spans` của hàng. Dùng chung cho đường DOM
+    /// và `SheetPatcher`.
+    static func insertNewCell(_ ref: CellReference, into row: XElement, name: String) -> XElement {
+        let c = XElement(name: name, attributes: [XAttribute(name: "r", value: ref.a1)])
         var inserted = false
         for (i, node) in row.children.enumerated() {
             guard let e = node.element else { continue }
@@ -1124,7 +1313,6 @@ public final class Worksheet {
             }
         }
         if !inserted { row.append(c) }
-        cellElements[ref] = c
         if let spans = row.attribute("spans") {
             let p = spans.split(separator: ":").compactMap { Int($0) }
             if p.count == 2 { row.setAttribute("spans", "\(min(p[0], ref.column)):\(max(p[1], ref.column))") }
@@ -1133,6 +1321,12 @@ public final class Worksheet {
     }
 
     private func write(_ value: CellValue, formula: String?, into c: XElement) throws {
+        try Worksheet.write(value, formula: formula, into: c, workbook: workbook) { self.q($0) }
+    }
+
+    /// Ghi giá trị/công thức vào phần tử `<c>`. Dùng chung cho đường DOM và `SheetPatcher`.
+    static func write(_ value: CellValue, formula: String?, into c: XElement, workbook: Workbook,
+                      q: (String) -> String) throws {
         c.removeChildren { node in
             guard let e = node.element else { return false }
             return e.is(NS.s, "f") || e.is(NS.s, "v") || e.is(NS.s, "is")
@@ -1167,9 +1361,8 @@ public final class Worksheet {
                 setAttributeAfterR(c, "t", "str")
                 newChildren.append(v(SharedStrings.escape(s)))
             } else {
-                let sst = try workbook.sharedStringsCreatingIfNeeded()
                 setAttributeAfterR(c, "t", "s")
-                newChildren.append(v(String(sst.index(for: s))))
+                newChildren.append(v(String(try workbook.stringIndex(for: s))))
             }
         case .bool(let b):
             setAttributeAfterR(c, "t", "b")
@@ -1194,9 +1387,16 @@ public final class Worksheet {
     }
 
     private func updateDimension(_ ref: CellReference) {
-        let dim = document.root.firstChild(NS.s, "dimension") ?? {
-            let e = XElement(name: q("dimension"), attributes: [XAttribute(name: "ref", value: ref.a1)])
-            document.root.insertChild(e, schemaOrder: Worksheet.worksheetOrder)
+        Worksheet.updateDimension(root: document.root, ref)
+    }
+
+    /// Nới `<dimension>` của sheet cho chứa `ref` (tạo phần tử nếu chưa có). Dùng chung cho đường DOM
+    /// và `SheetPatcher`.
+    static func updateDimension(root: XElement, _ ref: CellReference) {
+        let dim = root.firstChild(NS.s, "dimension") ?? {
+            let e = XElement(name: root.qualifiedName("dimension", in: NS.s).name,
+                             attributes: [XAttribute(name: "ref", value: ref.a1)])
+            root.insertChild(e, schemaOrder: Worksheet.worksheetOrder)
             return e
         }()
         let current = dim.attribute("ref").flatMap(CellRange.init) ?? CellRange(ref, ref)

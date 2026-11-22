@@ -95,7 +95,7 @@
   position: relative;
   height: 26px;
   min-width: 24px;
-  max-width: 480px;
+  max-width: none;
   padding: 2px 5px;
   overflow: hidden;
   border-right: 1px solid #e5e7eb;
@@ -103,6 +103,12 @@
   background-clip: padding-box;
   text-overflow: clip;
   cursor: default;
+}
+
+.vno-sheet-quick-cell[colspan],
+.vno-sheet-quick-cell[rowspan] {
+  max-width: none;
+  vertical-align: middle;
 }
 
 .vno-sheet-quick-cell.is-selected {
@@ -156,3 +162,31 @@
 .vno-sheet-quick-tab:focus-visible { background: var(--vno-bg-hover, #e5e7eb); outline: 2px solid var(--vno-border-focus, #2563eb); }
 .vno-sheet-quick-tab.is-active { border-color: var(--vno-border-default, #d1d5db); border-bottom-color: var(--vno-sheet-primary, #15803d); background: #fff; font-weight: 700; }
 
+
+/* Chữ tràn sang ô trống bên cạnh, như Excel. Chỉ bật khi JS đã xác nhận ô bên cạnh
+   TRỐNG (lớp is-spill), nên không bao giờ vẽ đè lên dữ liệu thật. */
+.vno-sheet-quick-cell.is-spill {
+  overflow: visible;
+  z-index: 1;
+}
+
+/* Lớp chữ tràn: rộng đúng bằng vùng trống thật sự, nên cắt ở ô có dữ liệu đầu tiên
+   thay vì vẽ đè lên nó. Căn lề thừa kế từ ô (trái/giữa/phải đều đúng). */
+.vno-sheet-quick-spill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: none;
+  text-align: inherit;
+  display: block;
+}
+
+/* Lớp trong = đúng ô của mình: chữ căn lề theo ô rồi mới tràn ra ngoài, lớp ngoài cắt. */
+.vno-sheet-quick-spill-inner {
+  position: relative;
+  display: block;
+  white-space: nowrap;
+  overflow: visible;
+}

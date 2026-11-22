@@ -1,0 +1,169 @@
+{
+  "writer": {
+    "app": "writer",
+    "tablesAudit": {
+      "totalTables": 24,
+      "bodyWidth": 601.6875,
+      "tablesExceedingBody": 0,
+      "firstTable": {
+        "index": 0,
+        "width": 600,
+        "bodyWidth": 601.6875,
+        "overflow": -1.6875,
+        "colCount": 5,
+        "cols": [
+          {
+            "widthAttr": "120",
+            "styleW": "",
+            "clientW": 120
+          },
+          {
+            "widthAttr": "120",
+            "styleW": "",
+            "clientW": 120
+          },
+          {
+            "widthAttr": "120",
+            "styleW": "",
+            "clientW": 120
+          },
+          {
+            "widthAttr": "120",
+            "styleW": "",
+            "clientW": 120
+          },
+          {
+            "widthAttr": "120",
+            "styleW": "",
+            "clientW": 120
+          }
+        ],
+        "row0Spans": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "exceedsBody": false
+      },
+      "maxTableWidth": 600,
+      "allPassed": true
+    },
+    "dialogs": [
+      {
+        "name": "Font Dialog",
+        "width": 520,
+        "height": 580.875,
+        "top": 93.5625,
+        "bottom": 674.4375,
+        "viewportHeight": 768,
+        "fitsInViewport": true
+      },
+      {
+        "name": "Paragraph Dialog",
+        "width": 520,
+        "height": 680,
+        "top": 44,
+        "bottom": 724,
+        "viewportHeight": 768,
+        "fitsInViewport": true
+      }
+    ],
+    "darkContrast": {
+      "bodyBg": "rgb(24, 24, 24)",
+      "ribbonBg": "rgb(37, 37, 38)",
+      "tabColor": "rgb(96, 165, 250)",
+      "tabBg": "rgb(37, 37, 38)",
+      "docPageBg": "rgb(255, 255, 255)",
+      "docPageColor": "rgb(15, 23, 42)",
+      "tabContrastRatio": 6.02,
+      "docPageContrastRatio": 17.85
+    },
+    "common": {
+      "app": "writer",
+      "viewport": {
+        "innerWidth": 1366,
+        "innerHeight": 768
+      },
+      "ribbon": {
+        "width": 1366,
+        "height": 133,
+        "top": 44,
+        "bottom": 177
+      },
+      "statusBar": {
+        "width": 1366,
+        "height": 28,
+        "top": 740,
+        "bottom": 768
+      },
+      "clippedElements": [],
+      "englishLabels": []
+    }
+  },
+  "sheet": {
+    "app": "sheet",
+    "dialogs": [],
+    "darkContrast": {
+      "bodyBg": "rgb(24, 24, 24)",
+      "ribbonBg": "rgb(37, 37, 38)",
+      "tabColor": "rgb(74, 222, 128)",
+      "tabBg": "rgb(37, 37, 38)",
+      "tabContrastRatio": 8.79
+    },
+    "common": {
+      "app": "sheet",
+      "viewport": {
+        "innerWidth": 1366,
+        "innerHeight": 768
+      },
+      "ribbon": {
+        "width": 1366,
+        "height": 133,
+        "top": 44,
+        "bottom": 177
+      },
+      "statusBar": {
+        "width": 1366,
+        "height": 28,
+        "top": 740,
+        "bottom": 768
+      },
+      "clippedElements": [],
+      "englishLabels": []
+    }
+  },
+  "slides": {
+    "app": "slides",
+    "darkContrast": {
+      "bodyBg": "rgb(24, 24, 24)",
+      "ribbonBg": "rgb(37, 37, 38)",
+      "tabColor": "rgb(251, 146, 60)",
+      "tabBg": "rgb(37, 37, 38)",
+      "canvasBg": "rgb(255, 255, 255)",
+      "tabContrastRatio": 6.77
+    },
+    "common": {
+      "app": "slides",
+      "viewport": {
+        "innerWidth": 1366,
+        "innerHeight": 768
+      },
+      "ribbon": {
+        "width": 1366,
+        "height": 133,
+        "top": 44,
+        "bottom": 177
+      },
+      "statusBar": {
+        "width": 1366,
+        "height": 28,
+        "top": 740,
+        "bottom": 768
+      },
+      "clippedElements": [],
+      "englishLabels": []
+    }
+  }
+}

@@ -32,6 +32,23 @@ EDIT_MARKER_VALUE = "ROUNDTRIP_EDIT_42"
 EDIT_MARKER_TEXT = "Gia tri moi sau khi chinh sua"
 
 
+def _opened_fods(api, result: dict) -> str:
+    """FODS ĐẦY ĐỦ sau khi mở, bất kể đường nạp.
+
+    Đường cũ (`SHEET_OPEN_PAYLOAD=0`): trong `content`. Đường nạp nhanh (mặc định từ
+    20/11/2026): `content` rỗng; FODS đầy đủ nằm trong phiên dự phòng, lấy bằng ĐÚNG hàm
+    mà JS dùng (`get_sheet_open_fallback(openId)`). Bài
+    `test_fused_pass_matches_existing_final_xf_transform_and_record_counts` khẳng định bản
+    này trùng với FODS của đường cũ.
+    """
+    if result.get("content"):
+        return result["content"]
+    open_id = result.get("openId")
+    if not open_id:
+        return ""
+    return (api.get_sheet_open_fallback(open_id) or {}).get("content") or ""
+
+
 def _count_tables(fods_text: str) -> int:
     return len(re.findall(r"<table:table[\s>]", fods_text or "", re.IGNORECASE))
 
@@ -87,7 +104,7 @@ class SheetSaveRoundtripTests(unittest.TestCase):
             open_result = api.open_document_dialog("sheet")
         self.assertEqual(open_result.get("status"), "ok",
             f"Open failed for {xlsx_path.name}: {open_result}")
-        content = open_result.get("content") or ""
+        content = _opened_fods(api, open_result)
         self.assertTrue(len(content) > 0, f"Empty content from {xlsx_path.name}")
 
         with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
@@ -104,7 +121,7 @@ class SheetSaveRoundtripTests(unittest.TestCase):
             reopen_result = api2.open_document_dialog("sheet")
         self.assertEqual(reopen_result.get("status"), "ok",
             f"Reopen failed for {xlsx_path.name}: {reopen_result}")
-        content2 = reopen_result.get("content") or ""
+        content2 = _opened_fods(api2, reopen_result)
 
         orig_tables = _count_tables(content)
         reopen_tables = _count_tables(content2)
@@ -131,7 +148,7 @@ class SheetSaveRoundtripTests(unittest.TestCase):
         with patch.object(main, "_active_window", return_value=None):
             open_result = api.open_document_dialog("sheet")
         self.assertEqual(open_result.get("status"), "ok")
-        content = open_result.get("content") or ""
+        content = _opened_fods(api, open_result)
 
         last_table_end = content.rfind("</table:table>")
         if last_table_end == -1:
@@ -162,7 +179,7 @@ class SheetSaveRoundtripTests(unittest.TestCase):
         with patch.object(main, "_active_window", return_value=None):
             reopen_result = api2.open_document_dialog("sheet")
         self.assertEqual(reopen_result.get("status"), "ok")
-        content2 = reopen_result.get("content") or ""
+        content2 = _opened_fods(api2, reopen_result)
 
         self.assertIn(EDIT_MARKER_VALUE, content2,
             "Newly added cell value not found after round-trip save/reopen")

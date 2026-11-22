@@ -6,6 +6,9 @@
  * workbook model. The normal FODS/payload route remains the sole editable model.
  */
 
+import { documentFontStack } from "../../platform/fonts/font-stack.js";
+import { formatByCode } from "./excel-format-code.js";
+
 const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_COL_WIDTH = 100;
 const WINDOW_ROWS = 40;
@@ -28,6 +31,34 @@ function colorToCss(value) {
   return `#${(number & 0xffffff).toString(16).padStart(6, "0")}`;
 }
 
+// Kiểu viền của Excel → `width style` của CSS. Excel đo viền theo tên, không theo pt, nên
+// phải tra bảng; mọi kiểu gạch-chấm đều quy về dashed/dotted vì CSS không có dash-dot.
+const BORDER_LINE_CSS = {
+  hair: "1px solid",
+  thin: "1px solid",
+  medium: "2px solid",
+  thick: "3px solid",
+  double: "3px double",
+  dashed: "1px dashed",
+  dotted: "1px dotted",
+  dashdot: "1px dashed",
+  dashdotdot: "1px dotted",
+  mediumdashed: "2px dashed",
+  mediumdashdot: "2px dashed",
+  mediumdashdotdot: "2px dotted",
+  slantdashdot: "2px dashed"
+};
+
+// "thin|#000000" → "1px solid #000000"; chuỗi lạ trả "" để ô giữ nguyên lưới xám mặc định.
+function borderEdgeToCss(spec) {
+  if (!spec) return "";
+  const [name, color] = String(spec).split("|");
+  const line = BORDER_LINE_CSS[String(name || "").trim().toLowerCase()];
+  if (!line) return "";
+  const hex = String(color || "").trim();
+  return `${line} ${/^#[0-9a-f]{6}$/i.test(hex) ? hex : "#000000"}`;
+}
+
 export function viewFormatToStyle(format = {}) {
   const horizontal = String(format.halign || "").toLowerCase();
   const vertical = String(format.valign || "").toLowerCase();
@@ -35,6 +66,7 @@ export function viewFormatToStyle(format = {}) {
   const decorations = [];
   if (Number(format.underline) > 0) decorations.push("underline");
   if (Number(format.strike) > 0) decorations.push("line-through");
+  const border = format.border && typeof format.border === "object" ? format.border : {};
   const style = {
     fontFamily: format.font ? String(format.font) : "",
     fontSize: Number(format.size) > 0 ? `${Number(format.size)}pt` : "",
@@ -45,9 +77,43 @@ export function viewFormatToStyle(format = {}) {
     textAlign: horizontal.includes("center") ? "center" : horizontal.includes("right") ? "right" : horizontal.includes("left") ? "left" : "",
     verticalAlign: vertical.includes("center") || vertical.includes("middle") ? "middle" : vertical.includes("bottom") ? "bottom" : "top",
     whiteSpace: format.wrap ? "pre-wrap" : "nowrap",
-    textDecoration: decorations.join(" ")
+    textDecoration: decorations.join(" "),
+    // Cạnh nào tài liệu không khai thì để "" — bộ lọc dưới đây bỏ nó đi, nên ô vẫn giữ
+    // lưới xám mặc định của `.vno-sheet-quick-cell` thay vì mất đường kẻ.
+    borderTop: borderEdgeToCss(border.t),
+    borderRight: borderEdgeToCss(border.r),
+    borderBottom: borderEdgeToCss(border.b),
+    borderLeft: borderEdgeToCss(border.l)
   };
   return Object.fromEntries(Object.entries(style).filter(([, value]) => value !== ""));
+}
+
+// FIX-D6-2510: phông tài liệu ("Calibri") vẽ kèm phông cùng kích thước + họ chung, như lưới chính.
+function cellCss(style) {
+  return style?.fontFamily ? { ...style, fontFamily: documentFontStack(style.fontFamily) } : style;
+}
+
+// Với `border-collapse: collapse`, khi hai viền chỉ khác MÀU thì ô bên trái/bên trên thắng
+// (CSS 2.1 §17.6.2). Lưới xám mặc định của `.vno-sheet-quick-cell` là `border-right/bottom`
+// 1px solid, nên viền thin mà tài liệu khai ở cạnh TRÁI/TRÊN bị chính đường kẻ xám của ô kề
+// che mất — đúng vào khung ngoài trái/trên của mọi bảng kê. Excel vẽ viền trên CẠNH CHUNG
+// của hai ô, nên sao viền sang cạnh đối diện của ô kề: hai bên khai giống nhau thì hết tranh
+// chấp mà vẫn không xóa lưới xám ở những cạnh không ai khai.
+function shareBordersWithNeighbours(mapped, rowCount, colCount) {
+  const give = (row, col, key, value) => {
+    const current = mapped[row][col];
+    if (current && current[key]) return; // ô kề tự khai cạnh đó thì tôn trọng nó
+    mapped[row][col] = { ...(current || {}), [key]: value };
+  };
+  for (let row = 0; row < rowCount; row++) {
+    for (let col = 0; col < colCount; col++) {
+      const style = mapped[row][col];
+      if (!style) continue;
+      if (style.borderTop && row > 0) give(row - 1, col, "borderBottom", style.borderTop);
+      if (style.borderLeft && col > 0) give(row, col - 1, "borderRight", style.borderLeft);
+    }
+  }
+  return mapped;
 }
 
 export function mapFormatBlocks(blocks, rowCount, colCount) {
@@ -62,7 +128,65 @@ export function mapFormatBlocks(blocks, rowCount, colCount) {
       for (let col = c0; col <= c1; col++) mapped[row][col] = style;
     }
   }
+  return shareBordersWithNeighbours(mapped, rowCount, colCount);
+}
+
+export function mapNumFmtBlocks(blocks, rowCount, colCount) {
+  const mapped = Array.from({ length: rowCount }, () => Array(colCount).fill(""));
+  for (const block of blocks || []) {
+    const numFmt = block?.numFmt != null ? String(block.numFmt) : "";
+    if (!numFmt || /^general$/i.test(numFmt.trim())) continue;
+    const r0 = Math.max(0, Number(block.r0) || 0);
+    const c0 = Math.max(0, Number(block.c0) || 0);
+    const r1 = Math.min(rowCount - 1, Number(block.r1) || 0);
+    const c1 = Math.min(colCount - 1, Number(block.c1) || 0);
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) mapped[row][col] = numFmt;
+    }
+  }
   return mapped;
+}
+
+export function mapMergeSpans(merges, rowCount, colCount) {
+  const skip = Array.from({ length: rowCount }, () => Array(colCount).fill(false));
+  const span = Array.from({ length: rowCount }, () => Array(colCount).fill(null));
+  for (const block of merges || []) {
+    const r0 = Math.max(0, Number(block.r0) || 0);
+    const c0 = Math.max(0, Number(block.c0) || 0);
+    const r1 = Math.min(rowCount - 1, Number(block.r1) || 0);
+    const c1 = Math.min(colCount - 1, Number(block.c1) || 0);
+    if (r1 < r0 || c1 < c0) continue;
+    const rowSpan = r1 - r0 + 1;
+    const colSpan = c1 - c0 + 1;
+    if (rowSpan === 1 && colSpan === 1) continue;
+    span[r0][c0] = { rowSpan, colSpan };
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) {
+        if (row !== r0 || col !== c0) skip[row][col] = true;
+      }
+    }
+  }
+  return { skip, span };
+}
+
+function identityNumberFormat(numFmt) {
+  const text = String(numFmt || "").trim();
+  return !text || /^general$/i.test(text);
+}
+
+export function formatQuickViewDisplay(raw, formatted, numFmt, { useLocalNumFmt = false } = {}) {
+  const nearest = typeof raw === "number" ? Math.round(raw) : raw;
+  const value = typeof raw === "number"
+    && Math.abs(raw - nearest) <= Number.EPSILON * Math.max(1, Math.abs(raw)) * 8 ? nearest : raw;
+  if (typeof value === "string") {
+    return { value, display: value };
+  }
+  if (useLocalNumFmt && typeof value === "number" && !identityNumberFormat(numFmt)) {
+    const coded = formatByCode(value, numFmt);
+    if (coded != null && coded !== "") return { value, display: coded };
+  }
+  const display = formatted !== undefined && formatted !== "" ? String(formatted).trim() : value;
+  return { value, display: display == null ? "" : display };
 }
 
 export class ViewWindowCache {
@@ -167,6 +291,7 @@ export class SheetQuickView {
     this.editorCell = null;
     this._historyReplayed = false;
     this._windowHandler = payload => this.open(payload);
+    this._mergeHandler = payload => this.applyMerges(payload);
     this._engineAttachHandler = payload => this.attachEngine(payload);
     this._windowClickHandler = event => {
       if (!this.active || !this.root?.contains?.(event.target)) return;
@@ -208,6 +333,7 @@ export class SheetQuickView {
   install() {
     if (typeof window === "undefined") return;
     window.__vnoSheetQuickViewOpen = this._windowHandler;
+    window.__vnoSheetQuickViewApplyMerges = this._mergeHandler;
     window.__vnoSheetQuickViewAttachEngine = this._engineAttachHandler;
     window.__vnoSheetQuickViewController = this;
     window.addEventListener("keydown", this._windowShortcutHandler, true);
@@ -221,6 +347,11 @@ export class SheetQuickView {
     if (this.active) await this.closeView();
     this.docId = String(payload.doc_id);
     this.sourcePath = String(payload.sourcePath || "");
+    // Tên trên tab và trên thanh tiêu đề phải là tệp đang mở NGAY từ lúc xem nhanh.
+    // Trước đây tab vẫn ghi "Bảng tính 1.xlsx" suốt thời gian nạp đầy đủ — với tệp
+    // 10,7 MB (lan06) là hơn một phút nhìn sai tên tệp (ảnh chụp app thật 18/11).
+    // Gọi TRƯỚC updateProgress vì resetDocumentChrome xóa thông báo đang hiện.
+    this._applyDocumentName();
     this._closed = false;
     this.sheets = payload.sheets;
     this.activeSheet = Math.max(0, Number(payload.sheet) || 0);
@@ -237,6 +368,113 @@ export class SheetQuickView {
       window.__vnoSheetQuickViewShownAt = performance.now();
       window.dispatchEvent(new CustomEvent("vno:sheet-quick-view-ready", { detail: { docId: this.docId } }));
     }
+    return true;
+  }
+
+  /**
+   * Đặt tên tài liệu trên tab theo tệp đang xem nhanh. Dùng lại
+   * `shell.resetDocumentChrome` của Shared Platform: truyền homeTabId rỗng để KHÔNG
+   * kéo ribbon về tab Trang đầu (người dùng có thể đang đứng ở tab khác) và
+   * recordRecent=false vì luồng mở thật mới là chỗ ghi Tệp gần đây.
+   */
+  _applyDocumentName() {
+    const name = String(this.sourcePath || "").split(/[\\/]/).pop();
+    if (!name || typeof this.shell?.resetDocumentChrome !== "function") return false;
+    if (this.shell.documentName === name) return false;
+    this.shell.resetDocumentChrome(name, "", false);
+    return true;
+  }
+
+  /**
+   * Vá ô gộp vào lưới ĐANG hiển thị.
+   *
+   * Với sheet lớn, `parse_xlsx_preview` trả `merges_pending` và vẽ ngay cho nhanh
+   * (lan14: 214,8 → 38,6 ms); ô gộp được quét ở luồng nền rồi gửi vào đây. Bỏ qua nếu
+   * xem nhanh đã đóng, đã chuyển sang UNO, hoặc người dùng đang gõ trong ô.
+   */
+  async applyMerges(payload) {
+    if (!this.active || this._closed || this.editor) return false;
+    const merges = Array.isArray(payload?.merges) ? payload.merges : null;
+    if (!merges || !merges.length) return false;
+    if (payload.sheet != null && Number(payload.sheet) !== this.activeSheet) return false;
+    const current = this._cuaSoDangVe;
+    if (!current?.data) return false;
+    if (payload.r0 != null && Number(payload.r0) !== current.r0) return false;
+    if (payload.c0 != null && Number(payload.c0) !== current.c0) return false;
+    current.data.merges = merges;
+    current.data.merges_pending = false;
+    await this._renderWindow(current.r0, current.c0, current.data);
+    return true;
+  }
+
+  /** Ô (r, c) trong cửa sổ có TRỐNG không? Ngoài cửa sổ coi như KHÔNG trống. */
+  _oTrong(data, r, c, cols) {
+    if (c < 0 || c >= cols) return false;
+    const giaTri = data.values?.[r]?.[c];
+    if (giaTri !== "" && giaTri !== null && giaTri !== undefined) return false;
+    const chu = data.strings?.[r]?.[c];
+    return chu === "" || chu === null || chu === undefined;
+  }
+
+  /** Số ô TRỐNG liền nhau tính từ (r, c) theo một hướng, dừng ở ô đầu tiên có dữ liệu. */
+  _demOTrong(data, r, c, cols, buoc) {
+    let n = 0;
+    for (let i = c + buoc; this._oTrong(data, r, i, cols); i += buoc) n++;
+    return n;
+  }
+
+  /**
+   * Cho chữ tràn sang ô trống bên cạnh, như Excel — và CẮT ở ô có dữ liệu đầu tiên.
+   *
+   * Bản đầu của tôi chỉ đặt `overflow: visible` nên chữ tràn vô hạn và ĐÈ LÊN dữ liệu ở
+   * xa hơn: ảnh chụp lan14 hiện ra "Ngày th09/01/2022", "Thời gia25/05/2021". Nên phần
+   * chữ phải nằm trong một lớp con có BỀ RỘNG đúng bằng vùng trống thật sự.
+   */
+  _choChuTran(td, data, r, c, cols, daChiem = null, canLe = "") {
+    const rong = index => {
+      const hidden = data.col_hidden?.[index];
+      return hidden ? 0 : Math.max(24, Math.round((Number(data.col_widths?.[index]) || 2646) * 96 / 2540));
+    };
+    const conTrong = index => this._oTrong(data, r, index, cols) && !(daChiem && daChiem[index]);
+    // Hướng tràn theo CĂN LỀ, như Excel: căn trái tràn sang phải, căn phải tràn sang
+    // trái, căn giữa tràn cả hai. Không có luật này thì hai ô hai bên cùng tràn vào một
+    // ô trống ở giữa và chữ chồng lên nhau — đúng lỗi ảnh chụp lan14 lần đầu cho thấy.
+    const sangPhai = canLe !== "right";
+    const sangTrai = canLe === "right" || canLe === "center";
+    let traiPx = 0;
+    if (sangTrai) {
+      for (let i = c - 1; conTrong(i); i--) {
+        traiPx += rong(i);
+        if (daChiem) daChiem[i] = true;
+      }
+    }
+    let phaiPx = 0;
+    if (sangPhai) {
+      for (let i = c + 1; conTrong(i); i++) {
+        phaiPx += rong(i);
+        if (daChiem) daChiem[i] = true;
+      }
+    }
+    if (!traiPx && !phaiPx) return false;
+    // HAI lớp, và đây đúng là chỗ bản đầu của tôi sai:
+    //  - lớp NGOÀI trải hết vùng trống và CẮT ở đó;
+    //  - lớp TRONG rộng đúng bằng ô của mình, chữ căn lề theo ô rồi mới tràn ra hai bên.
+    // Bản đầu chỉ có một lớp rộng bằng cả vùng trống mang `text-align: center`, nên tiêu
+    // đề căn giữa của lan06 bị căn giữa trong dải 3855 px và văng khỏi màn hình — nhìn
+    // như MẤT CHỮ. Ảnh chụp bắt được; test vẫn xanh.
+    const ngoai = this.document.createElement("span");
+    ngoai.className = "vno-sheet-quick-spill";
+    ngoai.style.left = `${-traiPx}px`;
+    ngoai.style.width = `${traiPx + rong(c) + phaiPx}px`;
+    const trong = this.document.createElement("span");
+    trong.className = "vno-sheet-quick-spill-inner";
+    trong.style.marginLeft = `${traiPx}px`;
+    trong.style.width = `${rong(c)}px`;
+    trong.textContent = td.textContent;
+    ngoai.appendChild(trong);
+    td.textContent = "";
+    td.appendChild(ngoai);
+    td.classList.add("is-spill");
     return true;
   }
 
@@ -347,6 +585,8 @@ export class SheetQuickView {
 
   async _renderWindow(r0, c0, data) {
     if (!this.layer || !this.viewport) return;
+    // Nhớ cửa sổ đang vẽ để khi ô gộp của sheet lớn về tới (luồng nền) thì vẽ lại đúng chỗ.
+    this._cuaSoDangVe = { r0, c0, data };
     const sheet = this.sheets[this.activeSheet] || { rows: 1, cols: 1 };
     const spacer = this.root.querySelector(".vno-sheet-quick-spacer");
     spacer.style.width = `${Math.max(this.viewport.clientWidth || 1, Number(sheet.cols || 1) * DEFAULT_COL_WIDTH + 44)}px`;
@@ -354,6 +594,9 @@ export class SheetQuickView {
     const rows = Array.isArray(data.values) ? data.values.length : 0;
     const cols = rows ? data.values[0].length : 0;
     const styles = mapFormatBlocks(data.formats, rows, cols);
+    const numFmts = mapNumFmtBlocks(data.formats, rows, cols);
+    const { skip, span } = mapMergeSpans(data.merges, rows, cols);
+    const useLocalNumFmt = String(this.docId || "").startsWith("xlsx-preview-");
     const table = this.document.createElement("table");
     table.className = "vno-sheet-quick-table";
     table.setAttribute("role", "grid");
@@ -364,13 +607,16 @@ export class SheetQuickView {
     const rowHeadCol = this.document.createElement("col");
     rowHeadCol.style.width = "44px";
     colgroup.appendChild(rowHeadCol);
+    let tablePx = 44;
     for (let c = 0; c < cols; c++) {
       const col = this.document.createElement("col");
       const hidden = !!data.col_hidden?.[c];
       const px = hidden ? 0 : Math.max(24, Math.round((Number(data.col_widths?.[c]) || 2646) * 96 / 2540));
+      tablePx += px;
       col.style.width = `${px}px`;
       colgroup.appendChild(col);
     }
+    table.style.width = `${tablePx}px`;
     table.appendChild(colgroup);
     const thead = this.document.createElement("thead");
     const headerRow = this.document.createElement("tr");
@@ -393,31 +639,37 @@ export class SheetQuickView {
       rowHeader.className = "vno-sheet-quick-row-header";
       rowHeader.textContent = String(r0 + r + 1);
       tr.appendChild(rowHeader);
+      // Mỗi ô trống chỉ được MỘT ô bên cạnh tràn vào; duyệt trái sang phải nên ô bên
+      // trái giành trước, giống thứ tự vẽ của Excel.
+      const oDaChiem = new Array(cols).fill(false);
       for (let c = 0; c < cols; c++) {
+        if (skip[r]?.[c]) continue;
         const td = this.document.createElement("td");
         td.className = "vno-sheet-quick-cell";
         td.dataset.row = String(r0 + r + 1);
         td.dataset.col = String(c0 + c);
+        const merge = span[r]?.[c];
+        if (merge?.rowSpan > 1) td.rowSpan = merge.rowSpan;
+        if (merge?.colSpan > 1) td.colSpan = merge.colSpan;
         if (data.col_hidden?.[c]) td.dataset.sourceHidden = "true";
         const raw = data.values?.[r]?.[c];
-        // UNO doubles can contain binary tails (10598500.000000002) that the
-        // established FODS route canonicalizes to the integer. Match that model.
-        const nearest = typeof raw === "number" ? Math.round(raw) : raw;
-        const value = typeof raw === "number"
-          && Math.abs(raw - nearest) <= Number.EPSILON * Math.max(1, Math.abs(raw)) * 8 ? nearest : raw;
+        const { value, display } = formatQuickViewDisplay(
+          raw, data.strings?.[r]?.[c], numFmts[r]?.[c], { useLocalNumFmt }
+        );
         td.dataset.value = value == null ? "" : String(value);
-        const formatted = data.strings?.[r]?.[c];
-        // Calc's getString() includes alignment padding for numeric formats.
-        // The real Sheet renderer does not; string cells retain intentional spaces.
-        const display = typeof value === "string" ? value
-          : (formatted !== undefined && formatted !== "" ? String(formatted).trim() : value);
         const overrideKey = this._cellKey(this.activeSheet, r0 + r + 1, c0 + c);
         const valueOverride = this.valueOverrides.get(overrideKey);
         td.textContent = valueOverride !== undefined ? valueOverride : (display == null ? "" : String(display));
         const style = styles[r]?.[c];
-        if (style) Object.assign(td.style, style);
+        if (style) Object.assign(td.style, cellCss(style));
         const styleOverride = this.styleOverrides.get(overrideKey);
-        if (styleOverride) Object.assign(td.style, styleOverride);
+        if (styleOverride) Object.assign(td.style, cellCss(styleOverride));
+        // Excel cho chữ TRÀN sang các ô trống bên cạnh khi ô không bật xuống dòng và
+        // không bị gộp. Không làm thì trên lan14 "TRƯỜNG ĐẠI HỌC KINH TẾ QUỐC DÂN" bị
+        // cắt cụt trong đúng một cột hẹp dù hai bên trống trơn (ảnh chụp app thật 18/11).
+        if (td.textContent && !(td.colSpan > 1) && style?.whiteSpace !== "pre-wrap") {
+          this._choChuTran(td, data, r, c, cols, oDaChiem, String(style?.textAlign || ""));
+        }
         if (this.selected.row === r0 + r + 1 && this.selected.col === c0 + c) td.classList.add("is-selected");
         tr.appendChild(td);
       }
@@ -631,7 +883,7 @@ export class SheetQuickView {
           cell.textContent = String(value ?? "");
           cell.dataset.value = String(value ?? "");
         }
-        if (style) Object.assign(cell.style, style);
+        if (style) Object.assign(cell.style, cellCss(style));
         else if (edit.hasStyle) cell.style.fontWeight = "";
       }
     }

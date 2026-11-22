@@ -199,9 +199,9 @@ export async function showParagraphDialog(current = {}) {
           <div style="border-top:1px solid #e2e8f0; padding-top:10px;">
             <span style="${fieldStyle}">Xem trước</span>
             <div id="vno-para-preview" style="background:#fff; border:1px solid #cbd5e1; border-radius:3px; padding:8px 10px; height:110px; overflow:hidden; font-size:12px; color:#334155;" aria-hidden="true">
-              <div style="color:#94a3b8;">Đoạn văn trước đó. Đoạn văn trước đó. Đoạn văn trước đó.</div>
+              <div style="color:#64748b;">Đoạn văn trước đó. Đoạn văn trước đó. Đoạn văn trước đó.</div>
               <div id="vno-para-preview-sample" style="background:#eff6ff;">Đoạn văn đang chọn. Đoạn văn đang chọn. Đoạn văn đang chọn. Đoạn văn đang chọn. Đoạn văn đang chọn.</div>
-              <div style="color:#94a3b8;">Đoạn văn kế tiếp. Đoạn văn kế tiếp. Đoạn văn kế tiếp.</div>
+              <div style="color:#64748b;">Đoạn văn kế tiếp. Đoạn văn kế tiếp. Đoạn văn kế tiếp.</div>
             </div>
           </div>
           </div>

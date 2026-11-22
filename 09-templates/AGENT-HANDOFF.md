@@ -1,4 +1,64 @@
 # Agent Handoff
+TASK: GROK-XV1 — xem nhanh Sheet hiện sai: ngày thành số, mất ô gộp, mất bề rộng cột
+AGENT/ROLE: Grok / Sheet quick view
+BRANCH: grok/xv1-xem-nhanh-dinh-dang
+WORKTREE: E:\VNOffice-grok-xv1
+OBJECTIVE: `xlsx_preview.py` trả formats (kèm numFmt), merges, col_widths, row_heights cho cửa sổ 40×20; `sheet-quick-view.js` định dạng bằng excel-format-code.js và vẽ ô gộp. Giữ tốc độ parse lan06 ≤ 1850 ms.
+FINDINGS: lan06 sheet3 VAT Nhập uncompressed 76 MB, dimension A1:XFD375, `<col min="11" max="16384">`, mergeCells ở cuối file (`A1:F1`, `A2:F2`). E4 serial 43773 + numFmtId 14. Excel serial 43773 = 04/11/2019 (phiếu ghi 19/11/2019; 19/11/2019 là serial 43788). Cắt `max` cột về cửa sổ trước khi lặp. Sau hàng cửa sổ: XMLPullParser ngừng feed, quét thô `mergeCells` trên cùng luồng zip (không dựng cây hàng XFD còn lại).
+IMPLEMENTATION SUMMARY: Parser đọc styles.xml → cellXfs.numFmtId (builtin vi-VN 14 = dd/mm/yyyy + numFmts tùy chỉnh), `<cols>`/`ht`/`sheetFormatPr`, mergeCells cắt cửa sổ. JS `formatByCode` chỉ trên đường `xlsx-preview-*`; UNO vẫn ưu tiên `strings`. Ô gốc merge dùng colspan/rowspan; bảng đặt width = tổng cột để không bị co. Export `formatNumberSection`. Không sửa sheet-grid, ooxml_zip_patch, main.py.
+FILES CHANGED: apps/sheet/xlsx_preview.py; apps/sheet/sheet-quick-view.js; apps/sheet/sheet-quick-view.css; apps/sheet/excel-format-code.js; tests/test_xlsx_preview.py; tests/unit/sheet-quick-view.test.js; docs/tickets-1811/xv1-xem-nhanh-dinh-dang/*.png; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: git fetch + reset origin/vn-main; đo parse_xlsx_preview 28 tệp LAN mỗi lần một tiến trình Python riêng (trước và sau); pytest tests/test_xlsx_preview.py; node sheet-quick-view unit; CDP launchApp chụp lan06/lan01 trước (stash) và sau; tự mở PNG nhìn; npm test.
+BUILD RESULT: NOT RUN — không đổi build.
+TEST RESULTS: PASS — pytest tests/test_xlsx_preview.py 9 passed (5 cũ + 4 mới: builtin/custom numFmt, merge clip, col max=16384, row ht mặc định). JS quick-view 26/26 gồm ngày serial, #,##0, ô gộp, không numFmt giữ hành vi cũ, UNO strings ưu tiên. npm test 3929/3929 PASS, 0 FAIL (mốc vn-main 3922 + 7 test JS mới).
+PERF (ms, một tiến trình/file): lan06 1240,3 → 1375,9 (+11,0%, dưới 1850). lan01 11,5 → 16,0. lan14 32,2 → 215,4 (mergeCells sau 65 MB sheetData; zlib phần đuôi). Bảng 28 tệp trong FINDINGS/ảnh. Tệp nhỏ tăng vài–20 ms tuyệt đối; % so với nền 3–12 ms vượt 30% — ghi rõ, không giấu.
+SCREENSHOTS (tự mở nhìn): docs/tickets-1811/xv1-xem-nhanh-dinh-dang/lan06-before.png — A1/A2 bẻ nhiều dòng trong cột A hẹp, E hiện 43773, 250000 không phân cách. lan06-after.png — A1:F1 một dòng "Bảng Nhập VAT", A2 một dòng, C rộng tên hàng một dòng, Ngày Nhập 04/11/2019 và 23/11/2019, 0000088, cột J 716 px. lan01-before.png — lệ phí 3102000, cột gần bằng nhau, tên bẻ dòng. lan01-after.png — 3,102,000; họ tên một dòng; cột C 263 px / H 210 px.
+KNOWN FAILURES: Không FAIL test. lan14 (và sheet khổ lớn khác) chậm hơn 30% tương đối vì phải giải nén tới mergeCells sau sheetData. Serial 43773 hiện 04/11/2019 đúng Excel, khác số 19/11/2019 trong phiếu.
+RISKS: XMLPullParser + quét đuôi trên sheet 60–76 MB thêm ~0,1–0,2 s. Builtin 14 theo vi-VN (dd/mm/yyyy), không phải mm-dd-yy ECMA. Cột width=0 (ẩn) vẫn vào mảng, JS min 24 px trừ khi hidden.
+DEPENDENCIES/BLOCKERS: None.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Review rồi merge grok/xv1-xem-nhanh-dinh-dang. Không push từ phiếu này.
+
+---
+# Agent Handoff
+TASK: GROK-S6 — overlay đọc 3,5 triệu ô XLSX chỉ-có-định-dạng (lan06)
+AGENT/ROLE: Grok / Sheet open path
+BRANCH: grok/s5-fods-trim
+WORKTREE: E:\VNOffice-grok-s5
+OBJECTIVE: Trong overlay_sheet_xlsx_fods_p1, bỏ duyệt ô XLSX chỉ-có-định-dạng ngoài cột nội dung cuối. Từng ô logic 28/28 phải khớp đường duyệt đủ. Cờ VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY mặc định bật; =0 khôi phục đường cũ. Đo mỗi đường một tiến trình riêng.
+FINDINGS: Profile riêng tiến trình trên FODS đã cắt (1,86 MB): nghẽn không phải FODS. `_xlsx_cells_with_metadata_p1` 17,763 s (3.526.847 ô xf); `_compute_xlsx_sheet_layouts` 9,647 s. cProfile: `_p1_cell_attributes` 3.526.847 lần. lan06 VAT Nhập 3.522.756 ô / 2.203 có nội dung, cột nội dung cuối = 10 (J3); lan01 Nguồn lệ phí cột cuối = 26. `_xlsx_metadata_row_maps` 1,14 s. Ô nội dung = có `<v>`/`<f>`/`<is>`; `<c r="…" s="…"/>` và `<c …></c>` là chỉ-có-định-dạng. Dimension > 64 mới cắt (lan14 AW=49 không quét thêm).
+IMPLEMENTATION SUMMARY: Cột cắt = max(cột nội dung cuối, 64) — 64 khớp keep_limit optimize_fods nên ô logic sau cắt trùng đường cũ. Thiếu r trên ô nội dung → đường đầy đủ. Iterator nhảy tới `</row>` (Excel ghi trái-sang-phải). Layout cắt thân hàng cùng cửa sổ. Cờ VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY mặc định bật. Không sửa writer hay OOXMLKit.
+FILES CHANGED: adapters/libreoffice/common/ooxml_zip_patch.py; tests/test_sheet_xlsx_overlay_skip_style_only.py; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: cProfile + VNO_PERF_DEBUG overlay lan06 (tiến trình riêng); time_s6.py 28 tệp (mỗi đường một tiến trình, hai thứ tự, lấy min); verify_s6.py so ô logic streaming 28 tệp; pytest tests/test_sheet_xlsx_overlay_skip_style_only.py; năm phép đột biến rồi hoàn tác; npm test; python -m pytest tests -q -k "sheet or fods or overlay or open"; node scripts/audit-0610/i18n_parity.mjs.
+BUILD RESULT: NOT RUN — không đổi build.
+TEST RESULTS: PASS — ô logic 28/28 GIONG HET, TONG SO O LECH=0 (lan06 19.518.307 ô logic sau bung). Đo mỗi đường một tiến trình riêng, hai thứ tự, min: lan06 đắp 30,71 s → 2,90 s (cắt 4,93 + đắp 2,90 + tối ưu 0,17; tổng 35,80 → 8,45). lan01 đắp 23,59 s → 2,84 s (tổng 24,20 → 3,20). Cả 28 tệp đắp 97,91 → 49,87 s; tổng 115,71 → 67,78 s. Không tệp nào chậm >5% và >0,05 s (gần nhất lan09 8,37 → 8,74, +4,4%). npm test 3921/3921 PASS, 0 FAIL, exit 0. pytest lọc: 462 passed, 3 skipped, 869 deselected, 0 failed, exit 0. i18n VI=3234 EN=3234 missingVI=0 missingEN=0, exit 0. Test tập trung 12 passed. Đột biến (đều đã hoàn tác): (1) xlsx_overlay_skip_style_only_enabled luôn False — 6 FAIL gồm test_flag_defaults_on_and_zero_restores_full_walk. (2) clip_col = last_content không max(64) — 3 FAIL gồm test_keep_window_matches_fods_optimize_default, test_wide_dimension_clips KeyError (1, 10). (3) ô nội dung thiếu r không fallback — test_missing_r_on_content_cell_falls_back_to_full_walk FAIL. (4) bỏ cắt thân hàng layout — test_layout_ignores_style_only_font_beyond_keep_window FAIL 39.0 != 20.0. (5) nhảy `</sheetData>` thay `</row>` — LỌT 11/11 (mọi fixture một hàng); thêm test_second_row_content_survives_first_row_style_tail thì FAIL KeyError (2, 1).
+KNOWN FAILURES: Không. i18n còn 21 khóa emptyOrIdentical (tên font/tên riêng), không phải khóa thiếu.
+RISKS: Tệp dimension rộng mà mọi cột đều có nội dung sẽ hunt `<v>`/`<f>`/`<is>` rồi vẫn duyệt đủ; corpus 28 tệp không có dạng đó. Layout bỏ font chỉ xuất hiện sau cột 64 trên sheet dimension rộng — cùng quy tắc Swift contentBounds; test layout bắt font TNR 23 ở cột 100.
+DEPENDENCIES/BLOCKERS: None. S5 chưa gộp; S6 nối tiếp trên cùng nhánh.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Review rồi merge grok/s5-fods-trim (S5+S6). Không push từ phiếu này.
+
+---
+# Agent Handoff
+TASK: GROK-S5 — cắt FODS trước khi đắp metadata (lan06)
+AGENT/ROLE: Grok / Sheet open path
+BRANCH: grok/s5-fods-trim
+WORKTREE: E:\VNOffice-grok-s5
+OBJECTIVE: Với XLSX đường P1, chạy optimize_fods_streaming trước native_overlay khi FODS là đuôi style rộng, để bước đắp của lan06 không đi trên 146 MB. Kết quả từng ô logic phải giống đường đắp-rồi-cắt. Cờ VNO_XLSX_TRIM_BEFORE_OVERLAY mặc định bật; chỉ =0 khôi phục thứ tự cũ.
+FINDINGS: Heuristic đúng chỉ khớp lan06 trong 28 tệp (FODS ≥ 20 MiB, ≥ 100000 ô, ≥ 80 ô/hàng). lan14/lan16 lớn nhưng tỷ lệ ô/hàng thấp nên không cắt trước. Một ô number-columns-repeated > 64 bị cắt trước sẽ lệch bump cột 65 so với đắp rồi cắt; lan06 lãng phí bằng hàng triệu ô rời, không phải một repeat khổng lồ, nên heuristic đếm số ô. Đo công bằng cùng máy (bản HEAD có đủ excel_row_heights.json, font_descent_table.json, excel_char_widths.json cạnh module): 28/28 trùng số ký tự và từng ô logic sau khi bung number-columns-repeated / number-rows-repeated, thuộc tính table cũng trùng tên. Lượt đo đầu thiếu ba JSON đó lệch layout và bị loại.
+IMPLEMENTATION SUMMARY: main.py cắt trước overlay khi nguồn là .xlsx, không phải đường legacy, và should_trim_fods_before_overlay đúng; lần optimize sau overlay vẫn chạy. Thêm vỏ worksheet (bỏ thân sheetData, giữ thẻ anh em), bỏ ET.fromstring cho resolvedComments khi sheet không chứa chuỗi đó, regex drawing cho sheet ≥ 512 KiB, và lọc map metadata theo bề rộng hàng FODS khi map > 4096 cột. Prefetch vẫn dựng native format và metadata_rows_native. Đường legacy không đổi. Không sửa adapters/libreoffice/writer.
+FILES CHANGED: adapters/libreoffice/common/ooxml_zip_patch.py; main.py; tests/test_sheet_fods_trim_before_overlay.py; tests/test_sheet_chart_overlay_index.py; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: so ô logic streaming 28 tệp LAN (prefetch ngoài đồng hồ, tốt nhất trong 2 lượt); python -m pytest tests/test_sheet_fods_trim_before_overlay.py tests/test_sheet_chart_overlay_index.py; ba phép đột biến rồi hoàn tác; npm test; python -m pytest tests -q -k "sheet or fods or overlay or open"; node scripts/audit-0610/i18n_parity.mjs.
+BUILD RESULT: NOT RUN — không đổi build.
+TEST RESULTS: PASS — ô logic 28/28 GIONG, lech_hang=0, attr_lech=0 (lan06 204490627 ô logic). Thời gian đắp+cắt, prefetch loại: lan06 27.701 s → 5.527 s (cắt 4.570 + đắp 0.807 + cắt lại 0.150); cả 28 tệp 89.648 s → 50.127 s. Chỉ lan06 có trim > 0. Chậm nhất lan11 2.183 → 2.199 (tỷ lệ 1.0073, +0.73%); lan04 0.741 → 0.744 (1.0040). Không tệp nào chậm quá 5%. Số ký tự hai bản bằng nhau trên 28/28. npm test 3921/3921 PASS, 0 FAIL, exit 0. pytest lọc: 450 passed, 3 skipped, 869 deselected, 0 failed, exit 0. i18n VI=3234 EN=3234 missingVI=0 missingEN=0, exit 0. Test tập trung sau khi hoàn tác đột biến: 10 passed. Đột biến (đều đã hoàn tác): (1) should_trim_fods_before_overlay trả False — test_wide_style_tail_is_lan06_shape_not_a_dense_grid FAIL, AssertionError: False is not true, 1 failed in 4.03s. (2) keep_limit = 100000 trong optimize_fods_streaming — test_trim_first_matches_overlay_first_on_every_logical_cell FAIL, AssertionError cột (Data, 1, 100) còn lại, 1 failed in 3.82s. (3) xlsx_trim_before_overlay_enabled luôn True — test_flag_defaults_on_and_zero_restores_old_order FAIL, AssertionError: True is not false, 1 failed in 3.80s. Hai lần thử trước đó không được tính: return False trên _p1_opt_cell_has_content không làm test đổi vì đường trong tiến trình dùng hàm lồng cell_has_content; return False trên hàm lồng đó cũng không làm test đổi vì ô trong cửa sổ giữ vẫn giữ nguyên XML.
+KNOWN FAILURES: Không. i18n còn 21 khóa emptyOrIdentical (tên font/tên riêng), không phải khóa thiếu.
+RISKS: Tệp tương lai ≥ 20 MiB và ≥ 80 ô/hàng sẽ bị cắt trước; bất biến bump cột 65 đã được fixture ô rời và 28 tệp thật kiểm. Shell, regex drawing và lọc span nằm cùng bản vá; so ô logic với HEAD công bằng không thấy lệch. Test đơn vị không chạy pool tiến trình của lần cắt 146 MB; lần đó được chứng minh bằng so 28 tệp.
+DEPENDENCIES/BLOCKERS: None.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Review rồi merge grok/s5-fods-trim. Không push từ phiếu này.
+
+---
+
+# Agent Handoff
 TASK: MAC-3 — bộ lọc mẫu bảng tính và UTI macOS
 AGENT/ROLE: Codex / macOS file registration
 BRANCH: mac/filetypes-1910
@@ -1710,3 +1770,400 @@ DEPENDENCIES/BLOCKERS: None for source work. Excel COM reference remains blocked
 CORE PATCH ID (if any): None.
 UI REVIEW: Viewed screenshots at 1366x768: Slides Backstage template card — badge absent, card layout intact; Sheet vi-VN light/dark — values and result visible, no clipping/overlap; Sheet legacy-function warning light/dark — warning text and disable button fit, readable, no overlap. No visible issue found.
 NEXT ACTION: Review the five commits. Q66.DONE created after the completed gates and handoff.
+
+
+## Q67 handoff - 26/10/2026
+TASK: Q67 — Sửa Writer D2-D5, D12, D13 theo tái hiện Windows.
+AGENT/ROLE: Codex / Writer adapter and round-trip.
+BRANCH: codex/q67.
+WORKTREE: E:\VNOffice-codex-q67.
+OBJECTIVE: Xác minh từng lỗi trên app thật bằng CDP và Word COM ẩn trước khi sửa; giữ DOCX/legacy tương thích và commit từng mục riêng.
+FINDINGS: D2 mất border và độ rộng bảng sau mở lại; D3 không ghi mặc định ND30 ra DOCX; D4 trường PAGE/NUMPAGES phức bị dựng thành chữ; D5 canvas dùng vùng liên tục nhưng ngắt trang đúng trong DOCX; D12 cần cộng cả footnote lẫn endnote để khớp Word Count có chú thích; D13 panel/help dùng lẫn “Ghi chú” và “Nhận xét”.
+IMPLEMENTATION SUMMARY: D2 đánh dấu/định dạng bảng mới để export giữ width 100% và border; D3 xuất font Times New Roman 14pt, line-height 150%; D4 hydrate lại complex PAGE/NUMPAGES; D5 chỉ thêm bài đo round-trip, giữ thiết kế canvas hiện có; D12 chuyển sidecar footnote/endnote tới word counter; D13 chuẩn hóa nhãn Nhận xét, bổ sung i18n VI/EN và đồng bộ Help.
+COMMITS: cdbf6484 D2; 0b5a4b92 D3; 4742784e D4; 7122d973 D5 diagnostic; b7a34d10 D12; b914989e D13.
+COMMANDS RUN: `git merge main`; CDP D2-D5/D12/D13 (đỏ trước, xanh sau với từng sửa); `node tests/run-tests.js`; `node scripts/audit-0610/i18n_parity.mjs`; ba `gen_*_checklist.py`; `python scripts/audit-0610/verify_checklist_evidence.py --all --no-fix`; pytest liên quan; batch DOCX d01,d02,d03,d06,d07,d13,d20,d24; legacy DOC CDP 4 mẫu.
+BUILD RESULT: NOT RUN — không đổi build system.
+TEST RESULTS: Node PASS 3848/3848; CDP D2 4/4, D3 4/4, D4 5/5, D5 3/3, D12 3/3, D13 5/5; pytest PASS 7, 1206 deselected; DOCX batch PASS 8/8 (lưu/chỉnh sửa và số trang khớp Word); legacy PASS 4/4 (3/1/15/1); i18n VI=3211, EN=3211, missing=0; checklist evidence 0 dòng hạ. Hidden Word COM: D2 border 12/12, 9355 dxa; D3 TNR 14pt/1.5; D4 hai trường; D12 Word body=62, có chú thích=123 và Writer=123.
+KNOWN FAILURES: Ảnh tối của legacy DOC cho thấy chữ đen/màu nhúng và một số ô bảng thiếu tương phản trên nền tối; đã lưu ảnh, vấn đề hiển thị cần phiếu riêng. Lần gọi legacy đầu thiếu cờ `--experimental-websocket` nên CDP không kết nối; chạy lại đúng cờ và đạt 4/4.
+RISKS: D5 vẫn trình bày như canvas cuộn liên tục dù DOCX có page break chuẩn; đây là mô hình hiển thị hiện tại. Word COM chỉ dùng ẩn và readback; không dùng Excel COM.
+DEPENDENCIES/BLOCKERS: None.
+CORE PATCH ID (if any): None.
+GIAO DIỆN ĐÃ XEM: D2 trước/sau — bảng có viền và vừa khổ; D3 trước/sau — nội dung rõ; D4 trước/sau — footer không cắt; D5 trước/sau — hai canvas cards, break đúng; D12 sau — 123 từ và ghi chú cuối trang rõ; D13 VI/EN — tiêu đề và thao tác xóa đúng ngôn ngữ, không tràn; legacy06, legacy13, legacy14, legacy20 sáng/tối ở 1366×768 — trang/bố cục không tràn viewport, tương phản tối kém ở DOC cũ (q57-screenshots).
+NEXT ACTION: Không còn việc Q67 chưa hoàn tất; Q67.DONE được tạo sau handoff.
+## Q69 handoff - 26/10/2026
+TASK: Q69 — Cache-Control cho máy chủ tĩnh và sửa sáu lỗi Sheet VI/EN.
+AGENT/ROLE: Codex / Windows Sheet + app runtime.
+BRANCH: codex/q69.
+WORKTREE: E:\VNOffice-codex-q69.
+OBJECTIVE: Buộc WebView kiểm tra lại tài nguyên giao diện sau cập nhật; sửa cách nhận/hiện số, ngày, TEXTJOIN, cảnh báo số ít/số nhiều và chuỗi UI EN; không đổi semantics XLSX.
+FINDINGS: Trước sửa, `HEAD /index.html` không có Cache-Control; WebView2/CDP cũng nhận JavaScript không có chính sách cache. UI đã nhận nội dung mới khi tải lại; không tái hiện được nội dung JS cũ trong profile sạch, nên chưa xác nhận được lỗi cache cũ là lỗi thực tế. Bộ test trước sửa ghi nhận sai locale ở formula bar/TEXTJOIN, cách đọc kiểu số EN, thứ tự ngày và ngữ pháp cảnh báo; ảnh CDP sau đó phát hiện nhãn thống kê thanh trạng thái EN còn tiếng Việt.
+IMPLEMENTATION SUMMARY: `main.py` gửi `Cache-Control: no-cache` cho HTML/JS/CSS/JSON và cache dài 30 ngày cho font/ảnh lớn; test HEAD/304. Sheet định dạng số theo ngôn ngữ app, giữ văn bản có dấu phẩy ở EN, nhận ngày mm/dd ở EN, hiện công thức đúng locale, dùng nhãn trạng thái VI/EN và cảnh báo đúng số ít/số nhiều. Không đổi cách lưu XLSX.
+FILES CHANGED: main.py; tests/test_static_server_cache_headers.py; apps/sheet/formula-engine.js; apps/sheet/number-formatter.js; apps/sheet/sheet-app.js; apps/sheet/sheet-grid.js; platform/i18n/strings-vi.js; platform/i18n/strings-en.js; platform/shell/app-shell.js; tests/unit/sheet-locale-input.test.js; tests/unit/sheet-formula-bar-display.test.js; tests/unit/sheet-legacy-function-warning.test.js; tests/live/cdp/q69-sheet-locale.desktop.mjs; docs/EXCEL2016-FEATURE-CHECKLIST.md; docs/screenshots/q69-sheet-*.png.
+COMMITS: eb1ec7d1 `fix: revalidate embedded UI assets`; 02bc5123 `fix: honor sheet number locale in display and text`.
+COMMANDS RUN: `python -m pytest tests/test_static_server_cache_headers.py tests/test_static_server_backlog.py -q`; 180 focused JS unit checks; `node tests/run-tests.js`; `npm test`; `node scripts/audit-0610/i18n_parity.mjs`; all three gen_*_checklist.py scripts; `python scripts/audit-0610/verify_checklist_evidence.py --all --no-fix`; `python -m pytest tests -q -k "static_server or sheet_locale or legacy_function_warning"`; CDP on fresh unique local profiles; XLSX round-trip with `VNO_AUDIT_MARK_DIRTY=1`; DOCX batch round-trip and hidden Word page-count checks; `git diff --check`.
+BUILD RESULT: NOT RUN — no build-system change.
+TEST RESULTS: PASS — Node 3855/3855; npm test 3855/3855; targeted pytest 3 passed, 1211 deselected; focused JS 180/180; i18n VI=3226 / EN=3226 / missing=0; checklist verification 0 rows demoted (279 Word, 217 Sheet, 269 Slides). CDP PASS all locale/cache/warning checks. XLSX 27/27 saved, diffs=0, lint=clean; Excel COM BLOCKED and was not launched. DOCX PASS 8/8, Word page count unchanged, edit PASS.
+KNOWN FAILURES: Excel COM BLOCKED per task policy; no remaining test failures.
+RISKS: `no-cache` causes revalidation for small UI files; fresh-profile startup measured 1803 ms before and 1773 ms after (one run each; no observed slowdown). Font and large image resources retain a 30-day cache.
+DEPENDENCIES/BLOCKERS: None for source work. Excel COM reference validation remains blocked by instruction.
+CORE PATCH ID (if any): None.
+UI REVIEW: Viewed six screenshots at 1366x768: Sheet VI light (`q69-sheet-vi-light.png`) and dark (`q69-sheet-vi-dark.png`); Sheet EN light (`q69-sheet-en-light.png`) and dark (`q69-sheet-en-dark.png`); EN entered values/status (`q69-sheet-en-values.png`); EN singular warning (`q69-sheet-en-warning.png`). Text, ribbon, grid, warning and status are readable; no clipping, overlap, obscured controls, weak contrast or mixed-language status labels found.
+NEXT ACTION: Q69 implementation committed; Q69.DONE created after this handoff.
+## CODEX R0912 — 26/10/2026
+
+TASK: Kiểm bản đóng gói VN Office 0.9.12 chưa phát hành.
+AGENT/ROLE: Codex / kiểm build Windows + runtime.
+BRANCH: codex/r0912.
+WORKTREE: E:\VNOffice-codex-r0912; `git merge main` fast-forward tới `4c7da4c8`.
+OBJECTIVE: Đặt version theo build process, dựng package/installer, xác minh runtime offline, mở/lưu mẫu, mã hóa và PDF handout; không phát hành.
+FINDINGS: `build-pilot.ps1 -Version 0.9.12` đặt phiên bản chỉ trong package (`APP_VERSION`, `VERSION.txt`); source giữ `0.9.0-pilot1`. Bundle có cryptography 50.0.2 và pypdf 6.21.1. Update source rỗng, updater disabled. Installer per-user vẫn ghi HKCU và thao tác shortcut chung.
+IMPLEMENTATION SUMMARY: Không đổi source/build scripts. Dựng package 1,188,553,548 byte và installer 409,560,493 byte; package mở/lưu d03/lan05/sample-3, mã hóa DOCX và xuất handout PDF. Đã khôi phục HKCU về cài đặt 0.9.10 sau migration tự động trong lần chạy package.
+FILES CHANGED: `09-templates/AGENT-HANDOFF.md` (handoff); báo cáo/evidence ngoài repo tại `D:\VNOffice-briefs\runs\R0912`.
+COMMITS: Không có thay đổi code/build; handoff tài liệu được commit riêng.
+COMMANDS RUN: `git merge main`; build-pilot 0.9.12; build-installer; CDP password/open-save/handout; `node tests/run-tests.js`; i18n parity; verify checklist evidence; pytest selector updater/encryption/print/handout/build.
+BUILD RESULT: PASS package + installer build; actual installer run BLOCKED vì ghi HKCU và thao tác shortcut Desktop/Start Menu; không phát hành/tag.
+TEST RESULTS: PASS Node 3852/3852; i18n VI=EN=3208, missing 0; checklist 0 dòng hạ; pytest 67 passed/1146 deselected. CDP: d03/lan05/sample-3 open/save PASS; mật khẩu CFB round-trip PASS; handout 3/6/9-up + notes 11/11 PASS; process-proxy offline open/save PASS, updater disabled không lỗi.
+KNOWN FAILURES: Tên máy in mặc định dạng URL mạng bị cắt trong dropdown của hộp thoại In. System-wide offline/firewall test BLOCKED vì không có quyền Administrator. Installer không chạy để tránh thay đổi shell tích hợp của bản hiện hữu.
+RISKS: Kết quả runtime là từ package chạy trong thư mục build, không phải installer; không chứng minh cài đặt end-to-end. Offline kiểm bằng proxy tiến trình, không ngắt adapter mạng. Bản 0.9.12 chưa phát hành.
+DEPENDENCIES/BLOCKERS: Cần phương thức cài thử cô lập HKCU/shortcut hoặc môi trường Windows dùng riêng; quyền admin nếu cần kiểm tra ngắt mạng toàn hệ thống.
+CORE PATCH ID (if any): None.
+GIAO DIỆN ĐÃ XEM: 1366×768 package — Writer d03 sáng/tối, Sheet lan05 sáng/tối, Slides sample-3 sáng/tối: đạt. Writer Tệp > Thông tin và hộp thoại mật khẩu trống/sai: đạt. Slides In mặc định/ghi chú/handout 3/6/9 và trạng thái ổn định: nội dung/nút trong khung; tên máy in dài bị cắt trong ô chọn. Ảnh tại `D:\VNOffice-briefs\runs\R0912\ui-shots`, `password-test`, `handout-exact`.
+NEXT ACTION: Chủ cân nhắc tạo môi trường cài thử cô lập; xử lý truncation máy in trong phiếu UI riêng nếu cần. Chưa phát hành 0.9.12.
+
+
+## CODEX Q70 — Khôi phục đoạn rỗng khi lưu DOC sang DOCX (31/10/2026)
+TASK: Q70 — DOC cũ mất đoạn rỗng khi lưu thành DOCX; tập trung legacy10, legacy14, legacy15.
+AGENT/ROLE: Codex / Windows Writer.
+BRANCH: codex/q70.
+WORKTREE: E:\VNOffice-codex-q70; đã `git merge main` fast-forward tại đầu phiếu.
+OBJECTIVE: Đo bằng app/CDP và Word COM ẩn, lần theo .doc → StarWriter HTML → DOM/export HTML → FODT → soffice → OOXML zip patch; chỉ phục hồi khi marker nguồn ánh xạ đầy đủ, bảo toàn corpus và page count.
+FINDINGS: Trước sửa, Word COM nguồn→DOCX: legacy10 91→86 đoạn (450 từ, 2→2 trang); legacy14 1034→1020 (5209 từ, 15→15); legacy15 91→86 (418 từ, 2→2). legacy10/15: marker đủ 87/87 và mọi đoạn có chữ khớp, nên vị trí đoạn rỗng xác định được. legacy14: DOCX trung gian từ chuyển đổi có 943 đoạn/405 rỗng nhưng StarWriter HTML và DOM chỉ còn 897 marker/359 rỗng; thiếu 46 đoạn rỗng trước DOM. Dãy đoạn có chữ vẫn khớp; không có marker ổn định cho 46 đoạn thiếu nên mapping theo thứ tự đoán vị trí và không an toàn.
+IMPLEMENTATION SUMMARY: Thêm phục hồi có điều kiện trong OOXML patch: yêu cầu đủ marker tuần tự, đoạn có chữ trùng chính xác, tệp không bị chỉnh; phục hồi đoạn rỗng ở đúng marker, xử lý marker bị LibreOffice gộp, và fail-close khi thiếu marker. Khôi phục chính xác legacy10/15. legacy14 vẫn 1020/1034; không chèn ước lượng. Đề xuất bước tiếp theo: truyền định danh đoạn nguồn bền qua DOCX→StarWriter HTML cho cả đoạn rỗng rồi mới xử lý legacy14.
+FILES CHANGED: `tests/live/cdp/q70-legacy-empty-paragraphs.desktop.mjs`; `tests/test_writer_empty_paragraph_restore.py`; `adapters/libreoffice/common/ooxml_zip_patch.py`; `09-templates/AGENT-HANDOFF.md`. Artifact/ảnh/đầu ra đo nằm ngoài repo trong `E:\VNOffice-briefs\logs\Q70-work`.
+COMMITS: `4bb6b46e` test trước sửa; `adf90d9d` phục hồi theo marker và test.
+COMMANDS RUN: `git merge main`; CDP mở/lưu 3 DOC; Word COM ẩn nguồn và DOCX lưu; CDP pagination legacy06/13/14/20; CDP lưu DOCX d01/d02/d03/d06/d07/d13/d20/d24; Word COM ẩn 8 cặp; `node tests/run-tests.js`; `python -m pytest tests -q -k "writer and (empty or legacy or import or ooxml)"`; i18n parity; ba `gen_*_checklist.py`; checklist verify; `git diff --check`.
+BUILD RESULT: NOT RUN — không đổi build system.
+TEST RESULTS: PASS — Node 3859/3859; pytest 72 passed, 1147 deselected; test khôi phục 5/5. i18n VI=3229, EN=3229, missing=0; checklist 0 dòng bị hạ. DOCX regression 8/8: Word COM đoạn/trang/từ nguồn và DOCX lưu khớp lần lượt d01 709/19/8154, d02 199/11/4625, d03 49/1/304, d06 65/3/236, d07 594/23/6157, d13 398/10/2764, d20 401/3/1354, d24 18/16/0; cả 8 lần lưu app trả `ok`. Legacy mục tiêu: Word COM 10 91/91 đoạn, 2/2 trang; 15 91/91, 2/2; 14 1020/1034, 15/15 (BLOCKED). CDP pagination mẫu 06/13/14/20 đạt 4/4 trang canvas 3/3, 1/1, 15/15, 1/1; Q70 canvas legacy 20/20 khớp số trang Word theo corpus: legacy01–20 lần lượt 5,4,4,11,7,3,4,7,1,2,1,4,1,15,2,4,3,3,3,1 trang.
+KNOWN FAILURES: legacy14 thiếu 14 đoạn ở DOCX lưu cuối; mất 46 marker đoạn rỗng xảy ra trước DOM, nên chưa sửa. Khác biệt trang canvas d03 (3 trang) so với Word (1 trang) là baseline hiển thị, còn DOCX Word page count sau lưu vẫn 1/1.
+RISKS: Ảnh 1366×768 cho thấy lỗi tương phản chế độ tối ở legacy06/10/13/14/15/20 và DOCX d06/d07/d13/d20; d03 có tiêu đề hai cột chồng lấn; d24 tiêu đề đè logo. Đây là lỗi hiển thị có sẵn, ngoài sửa đổi lưu đoạn rỗng, đã lưu ảnh để phiếu riêng xử lý.
+DEPENDENCIES/BLOCKERS: legacy14 cần marker paragraph-source ổn định qua bước chuyển DOCX sang HTML. Đã chạy canvas đủ 20 DOC và xem 40 ảnh; Word COM đoạn/trang/từ đo chi tiết trên ba DOC mục tiêu cùng 8 DOCX regression.
+CORE PATCH ID (if any): None.
+GIAO DIỆN ĐÃ XEM: Q70 legacy01–20 sáng+tối, 1366×768 (`E:\VNOffice-profiles\q70-legacy20-20261031\q57-screenshots`): canvas/page vừa viewport đa số; legacy07 có thanh cuộn ngang. Chế độ tối có chữ đen/chữ tối chìm hoặc nền trắng trong legacy02/03/05/06/07/10/11/12/13/14/15/16/17/18/20; bảng legacy14 và nội dung legacy07 rất khó đọc. Ba tài liệu mục tiêu legacy10/14/15 cũng có ảnh sáng+tối riêng tại `Q70-work/final-shots`. DOCX d01/d02/d03/d06/d07/d13/d20/d24 sáng+tối (`Q70-work/docx-shots-verified`): d01/d02/d06/d07/d13/d20 nội dung nằm trong khung; d03 tiêu đề chồng lấn; d24 tiêu đề đè logo; chế độ tối d06/d07/d13/d20 tương phản yếu hoặc mất chữ trên nền trắng. Các màn hình thử harness ban đầu d01/d02 còn trạng thái “Đang mở tài liệu”, đã xem, loại khỏi kết quả và chạy lại với điều kiện đợi đúng tài liệu.
+NEXT ACTION: BLOCKED riêng legacy14; cần thiết kế marker nguồn qua HTML, sau đó chạy lại Word COM 10/14/15 và xác nhận 20/20 page canvas, DOCX regression 8/8, rồi xem ảnh trước/sau. Không dùng heuristic theo số đoạn hiện có.
+
+
+# Agent Handoff
+TASK: CODEX-R0912 — Dựng và kiểm bản cài thử VN Office 0.9.12
+AGENT/ROLE: Codex / Windows release validation
+BRANCH: codex/r0912
+WORKTREE: E:\VNOffice-codex-r0912
+OBJECTIVE: Dựng ứng viên 0.9.12 từ main mới nhất, kiểm package portable đầy đủ, luồng mở/lưu, mã hóa, handout, updater khi mất nguồn và giao diện; không cài lên máy chính, phát hành, push hoặc tag.
+FINDINGS: main đã ở cf44363d (Q70) và git merge main báo Already up to date. Quy trình phiên bản: build-pilot.ps1 -Version 0.9.12 chỉ thay APP_VERSION trong bản đóng gói và ghi VERSION.txt; build-installer.ps1 đọc VERSION.txt. main.py trong repo giữ APP_VERSION=0.9.0-pilot1. Không có thao tác release/tag.
+IMPLEMENTATION SUMMARY: Chỉ thêm handoff này. Dựng portable 1134 MB, ZIP 424017002 byte, installer 409624007 byte (390.65 MiB; SHA256 9149DFF6CC43682158CB632A203F75C3ABA1F912328765AAED4AB912E96228CD). Đầu ra: E:\VNOffice-briefs\runs\R0912-20261031\dist\VNOffice-0.9.12; ZIP cùng thư mục; installer tại E:\VNOffice-briefs\runs\R0912-20261031\installer-out\VNOffice-Setup-0.9.12.exe. Runtime Python nhúng 3.12.10 import cryptography 50.0.2 và pypdf 6.21.1 thành công. Build NSIS lần đầu không tự dò được do thư mục NSIS\Bin; truyền -MakensisPath tường minh thì build thành công.
+FILES CHANGED: 09-templates/AGENT-HANDOFF.md (handoff tài liệu; không đổi mã nguồn).
+COMMANDS RUN: git merge main; scripts/build-pilot.ps1 -Version 0.9.12 -OutDir E:\VNOffice-briefs\runs\R0912-20261031\dist -Zip; scripts/build-installer.ps1 -PackageDir ... -OutDir ... -MakensisPath ...; kiểm import Python nhúng; CDP mở/lưu DOCX d03, XLSX lan05, PPTX sample-3; mã hóa và mở lại DOCX bằng mật khẩu; in handout PDF; node tests/run-tests.js; node scripts/audit-0610/i18n_parity.mjs; python scripts/audit-0610/verify_checklist_evidence.py --all --no-fix; pytest cách ly và pytest tập trung. TMP/TEMP và LOCALAPPDATA/VNO_CDP_LOCALAPPDATA đặt trong E:\VNOffice-briefs\runs\R0912-20261031 cho các lần chạy cuối.
+BUILD RESULT: PASS — portable và installer được dựng. NOT RUN — chạy installer/cài đặt, theo chỉ thị chờ chủ duyệt. Không sửa registry, không tạo tag/release, không push. Build report/log ở E:\VNOffice-briefs\runs\R0912-20261031\logs.
+TEST RESULTS: PASS Node 3859/3859; PASS i18n VI=EN=3229, missingVI=0, missingEN=0; PASS checklist 0 dòng bị hạ; PASS kiểm package cryptography/pypdf; PASS CDP mở/lưu ba tệp (DOCX 19025 B, XLSX 49281 B, PPTX 18896486 B); PASS encryption round-trip (tệp 23040 B, đúng mật khẩu mở lại); PASS handout 3 slide/tờ, PDF 4 trang/4635325 B; PASS pytest liên quan 47/47. Full pytest: FAIL 1, PASS 1213, SKIP 5 (729.91s), xem known failures. Update probe với nguồn localhost không hoạt động trả trạng thái unavailable và app tiếp tục chạy. NOT RUN — ngắt Internet thật/kiểm offline toàn diện; không có phương thức cô lập mạng theo PID không cần quyền quản trị. Excel COM BLOCKED theo quy tắc chủ; không chạy Office COM.
+KNOWN FAILURES: tests/test_process_tracker_ps.py::ZombieTests.test_ps_identity_treats_a_zombie_as_gone_and_a_live_process_as_its_start_time — test ép /proc không có rồi kỳ vọng fallback ps; trên Windows process_identity dùng Win32 API nên PID giả 77 không tồn tại và trả None. Đây là test không phù hợp nền tảng Windows, không được sửa expected trong phiếu này.
+RISKS: Chưa cài thử installer do chờ duyệt; chưa xác nhận app khi adapter mạng Windows thật sự ngắt. Không có thay đổi APP_VERSION trong source hoặc nội dung update channel; chỉ dựng ứng viên, chưa phát hành. Package size lớn: 1134 MB portable / 404 MB ZIP / 390.65 MiB installer.
+DEPENDENCIES/BLOCKERS: Chủ duyệt cài installer trên thư mục riêng; chạy test offline sau khi có phương thức chặn mạng theo PID không cần admin; QA xử lý/đánh dấu đúng scope cho test process tracker trên Windows; full pytest phải xanh trước khi gate release được coi là đạt.
+CORE PATCH ID (if any): None.
+GIAO DIỆN ĐÃ XEM: Đã mở và xem ảnh 1366×768 thực tế cho Writer d03, Sheet lan05, Slides sample-3 ở Sáng và Tối (6 ảnh trong E:\VNOffice-briefs\runs\R0912-20261031\ui-shots\package-<app>-<theme>-1366x768.png): cả sáu màn hình đã tải đủ; ribbon, canvas/bảng và trạng thái ứng dụng nhìn được, không thấy chữ bị cắt/chồng lấn hay thành phần khuất. Đã xem hộp thoại mật khẩu DOCX và màn hình sau mở thành công (encrypted-open-dialog.png, encrypted-open-result.png); dialog nằm gọn, nút Mở tệp thấy rõ, tài liệu mở lại bình thường.
+PERFORMANCE: App khởi chạy + nạp dữ liệu lần đầu (candidate): Writer 3.637s, Sheet 5.236s, Slides 9.921s; mở lại cùng profile: 3.706s, 4.929s, 9.905s. Source trên cùng bộ file/profile riêng: 24.462s, 22.795s, 30.419s. Một lần đo cho mỗi trường hợp; log `performance-compare.log` và `performance-warm.log`.
+NEXT ACTION: Chờ chủ duyệt mới cài installer vào thư mục riêng; khắc phục/đánh dấu test tracker sai scope Windows rồi chạy lại full pytest; kiểm thử trên môi trường mạng thực sự ngắt. Chưa kết luận release-ready.
+
+
+## CODEX Q71 — Windows pytest process_tracker_ps (31/10/2026)
+TASK: Q71 — Phân loại lỗi pytest Windows ở process_tracker_ps.
+AGENT/ROLE: Codex / Windows test triage.
+BRANCH: codex/q71.
+WORKTREE: E:\VNOffice-codex-q71; `git merge main` báo Already up to date.
+OBJECTIVE: Xác định lỗi test hay sản phẩm; giữ nguyên hành vi macOS và xác minh full pytest Windows.
+FINDINGS: Trước sửa, `python -m pytest tests/test_process_tracker_ps.py -q` FAIL: 1 failed, 6 passed, 1 skipped. Test zombie giả lập macOS `ps` nhưng trên Windows `process_identity()` đi vào nhánh kernel32; PID giả 77 không tồn tại. Không phải lỗi sản phẩm.
+IMPLEMENTATION SUMMARY: Thêm `skipIf(os.name == "nt")` chỉ cho test identity fallback `ps`, với lý do Windows dùng kernel32. Test parsing dùng chung tiếp tục chạy; hành vi macOS/Linux không đổi.
+FILES CHANGED: `tests/test_process_tracker_ps.py`; `09-templates/AGENT-HANDOFF.md`.
+COMMANDS RUN: `git merge main`; pytest target trước/sau; full pytest với TMP/TEMP=`E:\VNOffice-briefs\tmp`; `npm test`; i18n parity; checklist evidence verifier.
+BUILD RESULT: NOT RUN — không đổi build system.
+TEST RESULTS: PASS target sau sửa 6 passed, 2 skipped; PASS full pytest 1213 passed, 6 skipped, 0 failed (708.30s); PASS Node via `npm test` 3859/3859; PASS i18n VI=3229, EN=3229, missing=0; PASS checklist verifier 0 dòng bị hạ. Hai lượt Node chạy đồng thời trước đó mỗi lượt 3858/3859; chạy tuần tự đạt 3859/3859.
+KNOWN FAILURES: Không còn lỗi liên quan. Skip mới là kiểm thử POSIX/macOS fallback không áp dụng trên Windows; zombie integration POSIX cũng skip theo điều kiện có sẵn.
+RISKS: Không có thay đổi runtime; không chạy COM hay CDP vì task chỉ sửa scope pytest nền tảng.
+CORE PATCH ID (if any): None.
+GIAO DIEN DA XEM: NOT APPLICABLE — không thay đổi UI và không chạy app.
+NEXT ACTION: Review commit Q71; có thể chuyển phiếu tiếp theo.
+
+
+## CODEX Q72 — Đồng bộ test backoff báo lỗi nền (31/10/2026)
+TASK: Q72 — Làm xác định test_error_reporting backoff khi có report mới.
+AGENT/ROLE: Codex / Windows Python tests.
+BRANCH: codex/q72; `git merge main` fast-forward từ 9bf0bfb9 lên 975bcf2e.
+WORKTREE: E:\VNOffice-codex-q72.
+OBJECTIVE: Loại phụ thuộc sleep/thời gian thực khỏi kiểm tra sender backoff mà vẫn chứng minh report mới không gửi sớm.
+FINDINGS: Test cũ polling list thread và `sleep(0.2)` nên chịu trễ lịch chạy CPU; lượt baseline hiện tại pass 1/1, phù hợp tính flaky được báo trước (không tái hiện FAIL trong lượt baseline này). Không quan sát được race khiến sender bỏ qua backoff.
+IMPLEMENTATION SUMMARY: Thêm seam `_monotonic()` cho đồng hồ retry có thể giả lập. Test chạy sender loop với `ManualWake`, đồng hồ giả, và Events: chờ send đầu, xác nhận vào backoff, thêm report mới và xác nhận chưa retry, sau đó tăng đồng hồ và xác nhận retry xảy ra.
+FILES CHANGED: `adapters/error_reporting/reporter.py`; `tests/test_error_reporting.py`; `09-templates/AGENT-HANDOFF.md`.
+COMMANDS RUN: pytest target trước/sau; target 30 lượt tuần tự; bốn tiến trình pytest target đồng thời; full pytest tuần tự với TMP/TEMP=`E:\VNOffice-briefs\tmp`; `node tests/run-tests.js`; `npm test`; i18n parity; checklist evidence verifier; diff stat/check.
+BUILD RESULT: NOT RUN — không đổi build system.
+TEST RESULTS: PASS target baseline 1/1; PASS target after 1/1; PASS stress 30/30 lượt, 0 fail; PASS 4 tiến trình đồng thời, 0 fail; PASS full pytest 1213 passed, 6 skipped, 0 failed (680.57s); PASS Node `npm test` 3886/3886; PASS `node tests/run-tests.js` 3886/3886; PASS i18n VI=EN=3229, missing=0; PASS checklist evidence 0 dòng hạ.
+KNOWN FAILURES: Hai full pytest chạy đồng thời ban đầu có 15 lỗi LibreOffice chuyển đổi do đụng tài nguyên/profile; chạy lại một full pytest tuần tự đạt 1213/1213. `npm test` chạy đồng thời với cùng runner có một lượt 3885/3886; lượt tuần tự PASS 3886/3886. Baseline test target không FAIL trong lượt đã chạy trước sửa.
+RISKS: Chưa tìm thấy lỗi runtime sản phẩm tái hiện được; thay đổi runtime chỉ bọc `time.monotonic()` qua hàm riêng để test kiểm soát clock.
+DEPENDENCIES/BLOCKERS: None.
+CORE PATCH ID (if any): None.
+GIAO DIỆN ĐÃ XEM: NOT APPLICABLE — test backoff không có UI và không khởi chạy app.
+NEXT ACTION: Commit riêng Q72; sau đó tạo `E:\VNOffice-briefs\logs\Q72.DONE`.
+
+
+## CODEX LIBPLAN — Kế hoạch hoàn thiện OOXMLKit (01/11/2026)
+TASK: LIBPLAN — Kiểm tra trạng thái OOXMLKit và giao việc hoàn thiện thư viện.
+AGENT/ROLE: Codex / OOXMLKit library planning.
+BRANCH: codex/libplan; `git merge main` Already up to date tại `11b736bf`.
+WORKTREE: `E:\VNOffice-codex-libplan`.
+OBJECTIVE: Viết kế hoạch tiếng Việt có năng lực theo XLSX/DOCX/PPTX, khoảng trống sản phẩm, gói việc theo owner, test/acceptance, phụ thuộc, thứ tự, rủi ro và rollback; không sửa source.
+FINDINGS: Suite tại snapshot main hiện tại chạy 204/204; review snapshot Muse `1354d7ec` ghi 232/232; báo cáo 244/244 tại `9f9f061` chưa xác minh vì ref không có sau `git fetch origin`. Mapping 217 hàm có sai lệch 37 API groups so với 47 patch-function rows (21 Sheet, 18 Writer, 8 Slides). Review 31/10 ghi finding CONFIRMED show settings sai schema và 3 finding PLAUSIBLE về section inheritance, numbering đa cấp, field safety; ZipLimits 1 GiB/4 GiB cần xác minh/chốt.
+IMPLEMENTATION SUMMARY: Thêm `docs/ooxml/PLAN-HOAN-THIEN-OOXMLKIT-01-11.md` với ma trận capability, số liệu, L1-L9, chỉ thị Muse/Windows/Mac, gates, rollback; không sửa mã nguồn.
+FILES CHANGED: `docs/ooxml/PLAN-HOAN-THIEN-OOXMLKIT-01-11.md`; `09-templates/AGENT-HANDOFF.md`.
+COMMANDS RUN: `git merge main`; `git fetch origin`; `powershell -NoProfile -File E:\VNOffice-briefs\run-swift-wsl.ps1 E:\VNOffice-codex-libplan`; kiểm tra trạng thái refs, mapping, source và review liên quan.
+BUILD RESULT: NOT RUN — task chỉ lập kế hoạch.
+TEST RESULTS: PASS merge/fetch; PASS Swift 204 tests, 0 failures (43.763s, WSL Ubuntu, exit 0). Compiler warning audit NOT RUN vì script lọc output.
+KNOWN FAILURES: Không có lỗi test trong suite đã chạy. Excel COM BLOCKED theo chỉ thị chung; Office COM/W1/CDP không chạy trong task này.
+RISKS: Số 244/244 chưa xác minh; không dùng làm baseline. Handoff yêu cầu có branch/ref thật trước khi Muse bắt đầu.
+DEPENDENCIES/BLOCKERS: W1 Windows build; Excel COM oracle; owner chốt ngưỡng ZipLimits và quyết định W6 PDF/định dạng cũ.
+CORE PATCH ID (if any): None.
+GIAO DIEN DA XEM: NOT APPLICABLE — không chạy app hoặc sửa UI.
+NEXT ACTION: Review kế hoạch, sau đó giao Q-LIBPLAN-01 cho Codex Windows khi L1/L2 có snapshot ổn định; Muse làm L1 trên branch/worktree riêng.
+
+---
+
+# Agent Handoff
+TASK: CODEX Q76 — fixture PPTX media lặp cho Muse L6 / STT 84
+AGENT/ROLE: Codex / OOXML fixture
+BRANCH: codex/q76
+WORKTREE: E:\VNOffice-codex-q76
+OBJECTIVE: Tạo fixture PowerPoint-authored có media timing đọc lại được qua PowerPoint COM; bàn giao XML evidence cho Muse.
+FINDINGS: PowerPoint 16.0 COM lưu/mở lại được audio `LoopUntilStopped` và `StopAfterSlides=2`; máy không có ffmpeg hay thư viện encoder video khả dụng nên chưa thể tạo video. VN Slides giữ overlay “Đang mở tài liệu...” khi mở PPTX này.
+IMPLEMENTATION SUMMARY: Thêm script tái tạo WAV sin 2 giây, ba slide, audio lặp ở slide 1 và audio chạy qua slide 2–3; PowerPoint COM mở lại và đọc thuộc tính. README trích timing/relationships. Ghi handoff ngắn cho Muse trong INBOX-MAC.
+FILES CHANGED: `scripts/fixtures/make_pptx_media_loop.py`; `tests/fixtures/ooxml/pptx/media-loop/powerpoint-media-loop.pptx`; `tests/fixtures/ooxml/pptx/media-loop/tone-2s.wav`; `tests/fixtures/ooxml/pptx/media-loop/README.md`; `docs/sync/INBOX-MAC.md`; `09-templates/AGENT-HANDOFF.md`.
+COMMANDS RUN: `git merge main`; `python scripts/fixtures/make_pptx_media_loop.py`; `python -m pytest tests -q -k media_loop`; `npm test`; `node scripts/audit-0610/i18n_parity.mjs`; `python scripts/audit-0610/verify_checklist_evidence.py --all --no-fix`; VN Slides CDP open/screenshot.
+BUILD RESULT: NOT RUN — chỉ thêm fixture, script và tài liệu.
+TEST RESULTS: PASS — PowerPoint COM 16.0 reopen, 3 slides, 54,759-byte PPTX; audio readback `LoopUntilStopped=-1`, `HideWhileNotPlaying=-1`, `StopAfterSlides=2`; pytest 4/4; npm 3886/3886; i18n VI/EN missing 0; checklist rows downgraded 0.
+KNOWN FAILURES: Video BLOCKED (không có ffmpeg/encoder, chưa có `<p:video>`). CDP mở fixture không xong sau 15 giây; overlay loading và slide canvas trống.
+RISKS: Fixture hiện chỉ có audio, chưa đáp ứng phần video của Muse L6; khi có ffmpeg, chạy script để tạo MP4 và PPTX đầy đủ.
+DEPENDENCIES/BLOCKERS: Máy Windows có PowerPoint để tạo lại; ffmpeg/encoder để bổ sung video. VN Slides import hang cần phiếu sửa riêng.
+CORE PATCH ID (if any): None.
+GIAO DIEN DA XEM: VN Slides editor 1366×706 — ảnh `E:\VNOffice-briefs\logs\Q76-slides.png`; ribbon hiển thị, không thấy thông báo lỗi, nhưng overlay “Đang mở tài liệu...” che canvas suốt 15 giây; ghi nhận lỗi mở tệp, không sửa theo phạm vi Q76.
+NEXT ACTION: Muse dùng audio fixture/XML evidence hiện có và bổ sung video từ máy có encoder; giao lỗi VN Slides import sang phiếu riêng.
+
+## CODEX Q73 — Sửa ba lỗi hiển thị Writer đã tái hiện (01/11/2026)
+
+TASK: Q73 — Khắc phục tương phản tối trên tài liệu nhập, cuộn ngang legacy07.doc và tiêu đề bìa d24.docx; kiểm tra d03.docx, số trang và round-trip.
+AGENT/ROLE: Codex / Windows Writer UI.
+BRANCH: codex/q73; `git merge main` — Already up to date.
+WORKTREE: E:\VNOffice-codex-q73.
+OBJECTIVE: Tái hiện bằng CDP app thật ở 1366×768, chụp/xem Sáng và Tối, sửa ở CSS/adapter, giữ nguyên dữ liệu nguồn và kết quả DOCX.
+FINDINGS: legacy07 tối có chữ đen/nền #1e1e1e, contrast 1.26:1 (min sample 1.10:1); nội dung FONT dài làm trang scrollWidth=4497px/794px. d24 bìa có hai tiêu đề trắng trong dải logo: y=228–313px theo trang. d03: CDP đo các range chữ trang đầu không có cặp giao nhau; Word COM nguồn=1 trang, app canvas=3 trang. Ảnh hiện tại không tái hiện chồng chữ.
+IMPLEMENTATION SUMMARY: (1) CSS tài liệu nhập giữ giấy trắng ở giao diện tối, chữ legacy07 min contrast sau sửa 8.59:1. (2) `overflow-wrap:anywhere` cho font runs nhập loại bỏ cuộn ngang trang legacy07. (3) Hai tiêu đề bìa trắng 24pt được dịch lên 150px, ra khỏi dải logo mà không đổi luồng lưu. Không sửa d03 vì lỗi chồng chữ không tái hiện; không đổi fixture.
+FILES CHANGED: `apps/writer/writer.css`; `tests/live/cdp/q73-writer-display-regressions.desktop.mjs`; handoff này.
+COMMITS: `9d2537ab` tương phản trang nhập; `bf93e9ea` ngắt chuỗi legacy; `153e31da` đặt lại tiêu đề bìa. Handoff commit riêng sau ba commit lỗi.
+COMMANDS RUN: CDP regression mỗi lỗi trước/sau; CDP pagination legacy06/13/14/20; Word COM ẩn đọc số trang và hình d24; `node tests/run-tests.js`; `npm test`; `node scripts/audit-0610/i18n_parity.mjs`; ba `gen_*_checklist.py`; `python scripts/audit-0610/verify_checklist_evidence.py --all --no-fix`; `python -m pytest tests -q -k "writer and (import or page or layout or legacy)"`; `git diff --check`.
+BUILD RESULT: NOT RUN — không đổi build system.
+TEST RESULTS: PASS Node 3886/3886 qua cả hai lệnh; PASS i18n VI=3229, EN=3229, missing=0; PASS verifier 0 dòng hạ; PASS pytest 65 passed, 1154 deselected. CDP dark baseline FAIL contrast 1.10:1 → PASS 8.59:1; legacy07 baseline FAIL page scrollWidth 4497/794 → PASS 794/794; d24 baseline FAIL tiêu đề giao dải logo y=228–313 → PASS y=78–163. CDP d03 baseline và sau đều PASS kiểm tra giao nhau (0 cặp), không sửa.
+ROUND-TRIP: PASS 5/5 bản sao DOCX lưu ra thư mục ngoài repo, Word COM khớp: d01 19/19, d02 11/11, d03 1/1, d07 23/23, d13 10/10. Word COM đọc nguồn đủ 8/8 trang đúng kỳ vọng, gồm d06=3, d20=3, d24=16; các lượt lưu thử d06/d20/d24 không hoàn tất vì app báo “Hết thời gian chờ khi chuyển đổi tài liệu”, nên không tính là lưu PASS. Nguồn không bị ghi đè. CDP legacy06/13/14/20 sau CSS PASS 4/4 trang: 3/3, 1/1, 15/15, 1/1. Q70 trước task đã đo 20/20 legacy; toàn bộ corpus 20 tệp chưa chạy lại sau CSS.
+KNOWN FAILURES: d03 issue “nội dung chồng lấn” không tái hiện ở ảnh/CDP hiện tại; chênh lệch app canvas 3 trang và Word 1 trang vẫn còn. Không tuyên bố đã sửa chồng chữ. d06/d20/d24 round-trip mới BLOCKED do timeout chuyển đổi; d24 đã mở được trong phiên app_session_server dùng để sửa bìa. Full legacy01–20 canvas regression sau thay đổi NOT RUN.
+RISKS: CSS nền trắng áp dụng cho mọi trang nhập khi ở giao diện tối; đây là lựa chọn được brief cho phép để giữ màu chữ tự động dễ đọc. Ngắt wrap ảnh hưởng trường FONT dài không có khoảng trắng; legacy07 vẫn 4 trang app trong ảnh trước/sau. Hình chữ nhật xanh bị cắt ở mép phải trong ảnh d24 sau sửa là nội dung nguồn/đối tượng khác, ghi nhận ngoài scope.
+DEPENDENCIES/BLOCKERS: Cần ảnh/fixture hoặc cách tái hiện hiện hành nếu d03 còn chồng chữ ở môi trường người dùng; cần lượt app chuyển đổi DOCX ổn định để lưu lại d06/d20/d24; cần chạy lại corpus legacy20 trước khi xác nhận gate 20/20 sau thay đổi.
+CORE PATCH ID (if any): None.
+GIAO DIỆN ĐÃ XEM: 1366×768, Sáng/Tối: legacy07 trước/sau (trước: chữ chìm + cuộn ngang; sau: chữ đọc được, trang vừa khung); d03 trước/sau (không thấy range chồng nhau, canvas vẫn 3 trang); d24 trước/sau (tiêu đề tách khỏi logo; hai hình chữ nhật xanh còn bị cắt mép phải); legacy06/13/14/20 sau (đếm trang đúng, không thấy lỗi che/cắt mới); d07/d13 sau (nội dung tải đủ, bố cục đọc được); dialog timeout d06/d20/d24 (nằm gọn, nút Đồng ý thấy rõ). Ảnh nằm dưới `E:\VNOffice-briefs\runs\Q73\ui-shots` và `E:\VNOffice-briefs\runs\Q73\q57-regression\q57-screenshots`.
+NEXT ACTION: Tạo `E:\VNOffice-briefs\logs\Q73.DONE` ghi trạng thái PARTIAL/BLOCKED; không chuyển phiếu kế tiếp trước khi xử lý quyết định d03, chạy lại DOCX bị timeout và xác nhận corpus legacy20 sau CSS.
+
+## CODEX Q78 — Kiểm chứng cập nhật 0.9.11 lên 0.9.12 và in thật qua worker riêng.
+TASK: Q78 — Kiểm chứng cập nhật 0.9.11 lên 0.9.12 và in thật qua worker riêng.
+AGENT/ROLE: Codex / Windows package E2E.
+BRANCH: codex/q78; `git merge main` fast-forward từ f1d22bea lên 9ba714a5.
+WORKTREE: E:\VNOffice-codex-Q78.
+OBJECTIVE: Chạy bản 0.9.11 đã sao chép trong E:\VNOffice-e2e-0912, cập nhật từ staging cục bộ, kiểm tra tài liệu sau cập nhật, thời gian mở d03 với profile ấm và lệnh in qua worker có quyền truy cập máy in.
+FINDINGS: Nguồn cập nhật là E:/VNOffice-dist/updates-staging. Manifest có chữ ký hợp lệ; 0.9.12 sẵn sàng với 1.185 tệp thay đổi, 306 tệp gỡ, 46.311.283 byte. Helper cập nhật ghi version-verified và health-check-passed. Lệnh in PDF 2 bản được gửi hàng đợi; WMI tìm PID worker 13436, môi trường đã đọc thành công và không có SAL_DISABLE_PRINTERLIST/SAL_DISABLE_DEFAULTPRINTER.
+IMPLEMENTATION SUMMARY: Không thay mã sản phẩm. Tạo bản sao 0.9.11 cách ly, sửa cấu hình bản sao trỏ staging cục bộ, áp dụng bản cập nhật qua luồng cập nhật của ứng dụng, rồi mở d03.docx, lan05.xlsx và after-update-sample.pptx qua CDP. Lần mở d03 sau lần làm ấm mất 14.153 ms.
+FILES CHANGED: `09-templates/AGENT-HANDOFF.md` (handoff Q78); bằng chứng ngoài repo tại `E:\VNOffice-e2e-0912`.
+COMMANDS RUN: `git merge main`; `node tests/run-tests.js`; `node scripts/audit-0610/i18n_parity.mjs`; `python scripts/audit-0610/verify_checklist_evidence.py --all --no-fix`; `python -m pytest tests -q -k "updater or print or desktop_launch"`; cập nhật và in thật qua CDP.
+BUILD RESULT: NOT RUN — không đổi mã hay build.
+TEST RESULTS: PASS Node 3886/3886; PASS i18n VI=3229, EN=3229, missing=0 (21 giá trị giống/để nguyên được báo là nghi ngờ dịch); PASS checklist 0 dòng hạ; PASS pytest 99 passed, 1123 deselected. PASS E2E cập nhật, health-check và mở đủ 3 tài liệu. PASS in 2 bản: trạng thái “Đã gửi tài liệu đến hàng đợi máy in”; worker PID 13436 không có SAL_DISABLE_*.
+KNOWN FAILURES: d03 hiển thị 3 trang trong trình soạn thảo nhưng hộp thoại xem trước In báo 1 trang và co nội dung vào một trang. Ảnh lan05 có nhãn “Tên người nộp” sát/chồng với nội dung ô kế bên. Ghi nhận để phân tích riêng; không sửa trong phiếu kiểm chứng này.
+RISKS: Kết quả in báo đã gửi hàng đợi, không xác nhận hoàn tất lưu ra file vì luồng thử không chọn đích lưu PDF. Không dùng hộp thoại hệ điều hành.
+DEPENDENCIES/BLOCKERS: Không.
+CORE PATCH ID (if any): None.
+GIAO DIỆN ĐÃ XEM: `01-0.9.11-start.png` 1366x705 — ribbon/trang trắng khởi động, không thấy chữ cắt/chồng. `05-d03-after-update.png` 1366x705 — d03 nạp đủ, 303 từ, 3 trang; bố cục mở được. `06-lan05.png` 1366x705 — dữ liệu nạp 100%, thấy nhãn đầu bảng sát/chồng chữ ô bên cạnh. `07-after-update-sample.png` 1366x705 — 17 slide, nội dung hiện đủ; thanh cuộn và ribbon hiển thị. `08-print-dialog.png` 1366x705 — hộp thoại gọn, nút Hủy/In hiện; preview báo 1 trang. `10-print-dialog-1366x768.png` và `11-print-sent-1366x768.png` — hộp thoại cao 722px nằm trong viewport 768px, không tràn; nút In/In lại hiện rõ, không có hộp thoại chọn tệp hệ điều hành. Ảnh ở `E:\VNOffice-e2e-0912`.
+NEXT ACTION: Chuyển chênh lệch phân trang d03 sang phiếu in/render riêng; đánh giá ảnh lan05 theo dữ liệu và cột của nguồn. Q78 hoàn tất kiểm chứng cập nhật và đường gửi lệnh in.
+
+---
+
+# Agent Handoff
+TASK: OOXMLKit Bridge + model API moi (numbering, field, section link, showSettings, theme, CONCAT)
+AGENT/ROLE: Muse / Lead Agent (overall ownership 3t-office)
+BRANCH: muse/ooxmlkit-bridge-2510 (da day, 85930ee2) + muse/ooxmlkit-numbering-2510 (chua day, 6 commit tu 85930ee2)
+WORKTREE: ~/workspace/3t-office-numbering (VM Muse) va ~/Developer/3t-office (Mac, dung de day)
+OBJECTIVE: Lo Bridge tu model API san co ra ngoai + them 6 API model con thieu theo PATCH-TO-OOXMLKIT-MAPPING (10 muc ha loai "can API moi"), moi API kem Bridge op + test mo-sua-luu-mo lai + dong changelog, de tien toi bo LibreOffice dan.
+FINDINGS: Bridge goc gom setHyperlink/removeHyperlink/hyperlinks, setProperties chung, setAutoFilter, view/print options, protection, data validation, insertImage, conditional formatting, setTableCell, Paragraph.spacing, Run text effects. 6 API moi: Paragraph numbering (numPr dung thu tu schema, dung lai num cung format/cap, tu tao numbering part), Paragraph.appendField (field phuc hop begin/instr/separate/ket qua/end), Section link-to-previous (bat = xoa tham chieu rieng, tat = sao chep header/footer section truoc thanh part moi), Presentation.showSettings (loop/showAnimation/showNarration/useTimings), Presentation.theme (chi doc: ten theme, bang mau srgb/lastClr, font latin chinh/phu), Worksheet/Workbook.rewriteLegacyConcat (ap dung rewriteScalarConcat co san len cong thuc thuong; cong thuc chia se/mang giu nguyen).
+IMPLEMENTATION SUMMARY: Chi sua ports/ios/OOXMLKit (Sources/OOXMLWord, Sources/OOXMLPresentation, Sources/OOXMLSpreadsheet, Sources/OOXMLBridge, Tests) + docs/sync/LIBRARY-CHANGELOG.md. Khong sua main.py, khong sua adapter JS, khong dung vung Q67/Q68/Q69.
+FILES CHANGED: ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift; Sources/OOXMLWord/WordDocument.swift; Sources/OOXMLWord/WordDocumentModel.swift; Sources/OOXMLPresentation/Presentation.swift; Sources/OOXMLSpreadsheet/Worksheet.swift; Sources/OOXMLSpreadsheet/Workbook.swift; Tests/OOXMLBridgeTests/OOXMLBridgeTests.swift; Tests/OOXMLWordTests/WordRoundTripTests.swift; Tests/OOXMLPresentationTests/PresentationRoundTripTests.swift; Tests/OOXMLSpreadsheetTests/P1WorksheetFeatureTests.swift; docs/sync/LIBRARY-CHANGELOG.md.
+COMMANDS RUN: Swift 6.0.3 tren VM (copy package sang /tmp vi swift test trong workspace loi copy Fixtures 513); Xcode tren Mac cho nhanh Bridge (220 passed, coverage 92%).
+BUILD RESULT: NOT RUN — khong doi build system.
+TEST RESULTS: PASS — Bridge 232/232 tren VM (tu 220 len 232 qua 6 API moi); Xcode Mac 220/220 cho nhanh Bridge (truoc khi them 6 API moi).
+KNOWN FAILURES: Nhanh numbering CHUA DAY len GitHub (cho duong day qua Mac). Kiem chung C2 tren Mac BLOCKED (xem muc duoi); khong lien quan truc tiep toi nhanh nay.
+RISKS: Lich su nhanh VM (4 commit Bridge) da lech voi remote (1 commit gop 85930ee2) — khong bao gio day nhanh VM de len remote; moi viec tiep theo phai dua tren remote 85930ee2. Nhanh numbering dua dung tren 85930ee2.
+DEPENDENCIES/BLOCKERS: Day nhanh numbering qua Mac (patch + script da chuan bi); kiem chung C2 Mac (script ~/Developer/verify-c2.command) truoc khi merge C2 vao vn-main.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Chay script day nhanh numbering tren Mac; sau do tiep tuc chuong trinh 1-4 (muc 3 parity, muc 4 cat LibreOffice khi du 4 cong + quyet dinh cua chu).
+
+## CLAUDE L1-OOXMLKIT - 01/11/2026
+OBJECTIVE: Dung lai nhanh muse/ooxmlkit-directive-3110 theo ke hoach hoan thien 01/11 muc L1: 5 loi directive 31/10 thanh 5 commit rieng, moi commit kem tai hien FAIL->PASS, ENGINE-PROTOCOL va changelog di cung commit; them 1 commit sua canh bao Bridge va 1 commit tai lieu; day origin, khong tu gop vn-main.
+FINDINGS: Tai hien tuoi tren nen 1354d7ec bang bo test cuoi: 12/12 test FAIL (showSettings 3/3, section unlink 3/3, numbering da cap 2/2, appendField 1/1, ZipLimits mac dinh 3/3); rieng test ZIP64 khai 2^63 lam chet tien trinh test voi signal 4 (Fatal error: Not enough bits to represent the passed value). Canh bao OOXMLBridge.swift:110 co san tu nen 1354d7ec (try thua truoc args.optBool o sheet.setColumnHidden).
+IMPLEMENTATION SUMMARY: 7 commit: 5532e28 L1.1 setShowSettings ghi p:showPr vao part presProps theo relationship (tao part/rel/content type presProps+xml khi thieu); 7d5b918 L1.2 setLinkedToPrevious(false) sao chep reference header/footer hieu luc gan nhat cung .rels; 2338378 L1.3 setNumbering level>0 sinh abstractNum da cap that, tai dung abstract chi khi khop dung hinh dang bo sinh tao; 39469f2 L1.4 appendField allowlist 10 field / blocklist 6 field ngoai ngoac kep, nem WordError.invalidField truoc khi sua XML; 46c614e L1.5 ZipLimits mac dinh 20.000 muc / 256 MiB moi muc / 512 MiB tong cho moi duong mo goi + parser ZIP64 dung Int(exactly:) chong tran; 426a3a7 bo try thua Bridge (1 token, khong doi hanh vi); commit docs bo sung ENGINE-PROTOCOL (trang thai v1.1, §4.8, §5.3, §6.3, ghi chu §9, phu luc §11), INBOX-WIN #31 va handoff nay. Chi sua ports/ios/OOXMLKit + docs/ooxml + docs/sync + 09-templates; khong dung main.py/apps/platform/adapters.
+FILES CHANGED: ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift; Sources/OOXMLPresentation/Presentation.swift; Sources/OOXMLWord/WordDocument.swift; Sources/OOXMLWord/WordDocumentModel.swift; Sources/OOXMLZip/ZipArchive.swift; Tests/OOXMLPresentationTests/PresentationRoundTripTests.swift; Tests/OOXMLWordTests/WordRoundTripTests.swift; Tests/OOXMLZipTests/ZipArchiveTests.swift; docs/ooxml/ENGINE-PROTOCOL.md; docs/sync/LIBRARY-CHANGELOG.md; docs/sync/INBOX-WIN.md; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN: swift test bang Swift 6.0.3 (Linux) tren ban sao package rieng cho tung commit (chay co lap, log day du luu tai workspace phia Muse); kiem cau truc XML doc lap bang Python zipfile/ElementTree o dot soan dau (25/25); git bundle + script de day nhanh qua may Mac.
+BUILD RESULT: NOT RUN - khong doi build system.
+TEST RESULTS: PASS - suite sau tung commit sua: 234/234, 237/237, 239/239, 240/240, 244/244; tai HEAD: 244/244 PASS, 0 failure, 0 canh bao compiler (dem tu log build day du, khong qua runner loc). OfflineGuaranteeTests xanh trong moi lan chay.
+KNOWN FAILURES: Doi chieu Office COM that: NOT RUN phia Muse (Windows kiem doc lap). Nhanh chua gop vn-main.
+RISKS: Lich su cu cua nhanh (chua tung len origin) giu o tag archive/directive-3110-pre-restructure-9f9f061 de doi chieu. Hai test gioi han ZIP moi chay cham (khoang 3-7 phut moi test) vi dung entry 270 MB that.
+DEPENDENCIES/BLOCKERS: Day nhanh qua may Mac cua chu (VM khong co quyen push); Windows duyet truoc khi gop vn-main.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Windows kiem doc lap tren git (gom COM that). Muse lam tiep muc 3 (doi chieu bang mapping) tren nhanh rieng, roi L4 cong thuc -> L5 DOCX -> L6 PPTX theo ke hoach 01/11, moi goi bao INBOX truoc khi xin gop.
+
+## CLAUDE L4-FORMULAS - 02/11/2026
+OBJECTIVE: Goi L4 ke hoach hoan thien OOXMLKit 01/11: bo sung engine cong thuc XLSX - SUMPRODUCT, XLOOKUP, LET, tham so trong, tham chieu ca cot/hang A:A va 1:1, hang mang + cong thuc mang CSE, TEXT locale tieng Viet. Nhanh rieng, bao INBOX truoc khi xin gop.
+FINDINGS: Truoc L4 engine thieu ca 7 muc: SUMPRODUCT/XLOOKUP/LET chua ton tai (#NAME?), parser khong nhan tham so trong va A:A, khong co hang mang, scalar() tra #VALUE! cho vung nhieu o (chua giao ngam), TEXT in nguyen van the locale va dung ten thang/thu tieng Anh + ngan cach My. Mo hinh Worksheet da doc/gi duoc t="array" nhung engine khong tinh duoc.
+IMPLEMENTATION SUMMARY: 6 commit tinh nang: (1) SUMPRODUCT tren grid dung chung (chu/logic/rong = 0, loi lan truyen, lech kich thuoc #VALUE!). (2) XLOOKUP match_mode 0/-1/1/2 + search_mode 1/-1 + if_not_found luoi; kem tham so trong o parser (AST .empty) - hai viec lien quan chat che. (3) LET bang env sao chep theo pham vi trong evaluator. (4) Parser nhan A:A/$A:$A/1:1 ke ca tien to sheet, bieu dien bang bien maxRow/maxColumn. (5) TEXT tach the locale [$...] (vi-VN, LCID 042A, ky hieu tien te) -> ngan cach va ten tieng Viet. (6) Hang mang {1,2;3,4} o tokenizer/parser/AST + EvalValue.array tich hop grid/flatten/INDEX; CSE qua FormulaEngine.setArrayFormula + evaluator.position/arrayOrigin de scalar() giao ngam chi trong cong thuc mang; Worksheet.arrayFormulas (API doc cong khai) + bridge nap tu dong; tran 100.000 o/vung.
+FILES CHANGED: Sources/OOXMLSpreadsheet/Formula/{FormulaTokenizer,FormulaParser,FormulaEvaluator,FormulaFunctionsSlice2,FormulaTextSupport,FormulaEngine,FormulaWorkbookBridge}.swift; Sources/OOXMLSpreadsheet/Worksheet.swift (arrayFormulas); Tests: FormulaEvaluatorTests (+6), FormulaFunctionsSlice2Tests (+1, sua 1 placeholder), FormulaSyntaxTests (+1); ENGINE-PROTOCOL.md (phu luc §11), LIBRARY-CHANGELOG.md, INBOX-WIN.md (#33), handoff nay.
+COMMANDS RUN: swift test theo lop trong qua trinh lam (Formula*: 75/75 tai buoc mang); toan suite tai HEAD chay co lap hai luot tuan tu (swift test --skip ZipArchiveTests: 235/235; --filter ZipArchiveTests: 18/18) - tong 253/253, 0 canh bao compiler o log build day du; logs ~/workspace/l4-full-a.log, l4-full-b.log.
+BUILD RESULT: PASS - swift build trong cac luot test tren, 0 warning.
+TEST RESULTS: 253/253 PASS (nen d127e65 la 244; +9 test moi). FAIL truoc tung muc da ghi nhan trong qua trinh lam (tat ca #NAME? hoac in sai the locale).
+KNOWN FAILURES: Chua day nhanh len origin (VM khong co quyen push; cho duong Mac). Chua doi chieu Excel that (COM phia Windows).
+RISKS: XLOOKUP chua spill 2 chieu; search nhi phan tinh tuyen tinh; TEXT chua dinh dang so mu khoa hoc (co tu truoc); vung CSE qua 100.000 o chi dang ky o chu.
+DEPENDENCIES/BLOCKERS: Day nhanh qua may Mac; quyet dinh allowlist field (Windows/chu repo) truoc phan field cua L5.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Windows doc #33; Muse lam tiep L5 DOCX tren nhanh muse/l5-<ngay> (tru phan field cho quyet dinh allowlist), bao INBOX truoc khi xin gop.
+
+## CLAUDE L5-DOCX - 02/11/2026
+OBJECTIVE: Goi L5 ke hoach hoan thien OOXMLKit 01/11: cac chu de DOCX con thieu tu doi chieu mapping #32 - thuoc tinh section (181/184/185), chen footnote/endnote (189), watermark (198), hieu ung chu w14 (202/209), markup thay doi dinh dang (199). Phan field (170/173/174/192/193) cho quyet dinh allowlist, khong tu mo.
+FINDINGS: Truoc L5: Section chi co link-to-previous; notes chi doc/sua duoc part co san, khong chen moi; khong co watermark API; Run chi co hieu ung co dien (w14 doc duoc nhu XML la nhung khong co API); Revisions doc/ghi ins/del nhung rPrChange/pPrChange bi bo qua hoan toan o ca ghi dau lan accept/reject.
+IMPLEMENTATION SUMMARY: 5 commit tinh nang: (1) Section pageSize/margins/breakType/titlePage/columnCount + upsert con dung thu tu CT_SectPr + bridge doc.setSectionProperties va payload doc.sections mo rong. (2) Paragraph.appendFootnote/appendEndnote: ensureNotesStory tao part + separator 0/1 + rel + content type, addNote cap id max+1, run tham chieu rStyle chuan; bridge doc.insertFootnote/doc.insertEndnote. (3) Watermark VML textpath mau Word vao header mac dinh hieu luc phan biet (effectiveHeaderPart di qua chuoi ke thua), tao header qua co che unlink khi chua co; removeWatermark/watermarkText; bridge 3 op. (4) Run w14: GlowEffect/ReflectionEffect (+.standard)/softEdge/TextFill solid+gradient, quy doi EMU/do/phan-nghin, tu khai bao xmlns:w14, chen truoc rPrChange; bridge doc.setRunTextEffects; WordError.invalidTextEffect moi. (5) Revisions: markFormattingChange cho Run va Paragraph (chup ban dau tien), resolveRevisions xu ly rPrChange/pPrChange (accept bo ban chup, reject khoi phuc) va dem vao count. Them 1 commit test bo try thua de suite 0 canh bao.
+FILES CHANGED: Sources/OOXMLWord/{WordDocumentModel,WordDocument,Revisions}.swift; Sources/OOXMLBridge/OOXMLBridge.swift; Tests: WordRoundTripTests (+4 test), Phase5RevisionTests (+1), OOXMLBridgeTests (+3); ENGINE-PROTOCOL.md (§5.3 + phu luc §11), LIBRARY-CHANGELOG.md, INBOX-WIN.md (#34), handoff nay.
+COMMANDS RUN: swift test theo lop trong qua trinh lam (Word 24-26, Bridge 41, Phase5 4 - deu xanh); toan suite tai HEAD chay co lap hai luot tuan tu: --skip ZipArchiveTests 242/242 + --filter ZipArchiveTests 18/18 = 260/260, 0 canh bao; logs ~/workspace/l5-full-a.log, l5-full-b.log.
+BUILD RESULT: PASS - 0 warning o log build day du.
+TEST RESULTS: 260/260 PASS (nen L4 la 253; +7 test moi). FAIL truoc tung muc da ghi nhan (API chua ton tai).
+KNOWN FAILURES: Chua day nhanh len origin (VM khong co quyen push; cho duong Mac). Chua doi chieu Word that (COM phia Windows). Mot test w14 lot vao commit watermark do loi dong bo moi truong ghi tep - da ghi chu trong commit trien khai API va trong INBOX #34.
+RISKS: Watermark chi ap cho header mac dinh (khong first/even); reflection ghi de phan tu (thuoc tinh la ngoai tap mo hinh bi mat khi set lai); pPrChange chup ca sectPr - reject khoi phuc ca sectPr (dung ngu nghia nhung can luu y khi section dang duoc tham chieu boi API khac).
+DEPENDENCIES/BLOCKERS: Day nhanh qua may Mac; quyet dinh allowlist field (Windows/chu repo) cho phan field con lai.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Windows doc #34 va chot allowlist; Muse lam tiep L6 PPTX tren nhanh muse/l6-<ngay>, bao INBOX truoc khi xin gop.
+
+## CLAUDE L6-PPTX - 02/11/2026
+OBJECTIVE: Goi L6 ke hoach hoan thien OOXMLKit 01/11: PPTX animation/timing (STT 80/83/84/85) va transitions (STT 90/91) theo doi chieu mapping #32, tai dung viec dot thieu 28/10 truoc khi viet moi.
+FINDINGS: Ba nhanh dot thieu (anim e69bc1a, timing 5f259e4, bridge-timing 91c7ff8) chua dung pham vi L6 va tung xanh tren nen 1354d7ec: transition doc/ghi/xoa gom AlternateContent p14, animations/animationSteps doc, setAnimationTiming, addFadeEntrance, removeAnimations + bridge ops. Thieu: builder entrance ngoai fade, doc thoi luong cho nut animEffect, op bridge cho addFade (da co san trong commit bridge-timing), va STT 84 media timing (khong fixture).
+IMPLEMENTATION SUMMARY: Cherry-pick nguyen ven 3 commit dot thieu len nen L5 (xung dot chi o AGENT-HANDOFF.md + LIBRARY-CHANGELOG.md kieu them-cuoi - giu ban hien tai). Commit mo rong: tach ClickEffectBuilder dung chung (cap id, khung tmRoot/mainSeq, click moi, visibilitySet) tu addFadeEntrance; them addEntranceEffect (ho animEffect, presetID/filter do nguoi goi cap) va addAppearEntrance (preset 1); animationSteps/setAnimationTiming nhan ca nut animEffect; bridge them slide.addEntranceEffect/slide.addAppearEntrance. Commit sua ve sinh: bo case slide.addFadeEntrance trung (do commit dot cu da co op nay) + bo try thua o test transition -> 0 canh bao.
+FILES CHANGED: Sources/OOXMLPresentation/Slide.swift; Sources/OOXMLBridge/OOXMLBridge.swift; Tests: PresentationRoundTripTests (+4 test tu dot cu + 1 moi), OOXMLBridgeTests (+3 tu dot cu + 1 moi); ENGINE-PROTOCOL.md (§6.4 moi + phu luc §11), LIBRARY-CHANGELOG.md, INBOX-WIN.md (#35), handoff nay.
+COMMANDS RUN: swift test theo lop: Presentation 20/20, Bridge 44/44 sau khi gop + mo rong; toan suite tai HEAD chay co lap hai luot tuan tu: --skip ZipArchiveTests 249/249 + --filter ZipArchiveTests 18/18 = 267/267, 0 canh bao (kiem lai bang build moi toan goi sau commit sua ve sinh); logs ~/workspace/l6-full-a.log, l6-full-b.log, l6-warnfix.log.
+BUILD RESULT: PASS - 0 warning.
+TEST RESULTS: 267/267 PASS (nen L5 la 260; +7 test: 5 tu dot cu dua vao + 2 moi). FAIL truoc cho API moi da ghi nhan (addEntranceEffect/addAppearEntrance chua ton tai).
+KNOWN FAILURES: Chua day nhanh len origin (VM khong co quyen push; cho duong Mac). Chua doi chieu PowerPoint that (COM phia Windows). STT 84 media timing chua lam (thieu fixture).
+RISKS: presetID/filter cua addEntranceEffect do nguoi goi cap - sai bang preset se tao hieu ung sai ten nhung cau truc van hop le; transition chua co tham so huong.
+DEPENDENCIES/BLOCKERS: Day nhanh qua may Mac; fixture PPTX media that cho STT 84; quyet dinh allowlist field (INBOX #34) cho phan DOCX con lai.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Windows doc #35; chuoi L1-L6 hoan tat o tang thu vien - cac buoc tiep theo la day nhanh/gop cac nhanh va kiem chung COM phia Windows.
+
+## L7 MAPPING GAPS - 02/11/2026
+
+OBJECTIVE
+Close the remaining mapping gaps: the 6 partial + 15 missing rows of the muse/mapping-recheck-0211 reconciliation, Word -> Excel -> Slides priority, branch muse/l7-mapping-gaps-0211, read-write-reopen tests per API, ENGINE-PROTOCOL + changelog updated, format questions to INBOX-WIN instead of guessing.
+
+FINDINGS
+Re-verification against current code: 18 of the 21 rows were already closed by L5 (189/199/202/209/181/184/185/198), L6 (80/83/85/90/91) and the 02/11 field addendum (170/173/174/192/193). Genuinely missing: STT 171 (positional field insert) and STT 17 (AutoFilter criteria read/write). STT 84 (media timing) stays blocked on the Q76 PowerPoint fixture by Windows' instruction. No file-format decision questions arose.
+
+IMPLEMENTATION SUMMARY
+Base: L6 HEAD 287ba21 + verbatim cherry-pick of the L5 field-allowlist feature commit (da8ccf1 -> f1f376b) so the DOCX field layer is complete; the duplicate is patch-id identical to the L5 branch copy for the L5 -> L6 -> L7 merge order. STT 171: Paragraph.insertField(instruction:result:beforeRunIndex:) inserts the complex field before the indexed model run; appendField refactored onto shared makeFieldRuns (behavior unchanged, same allowlist validation, errors before mutation); bridge doc.insertField gains optional 'before'. STT 17: Worksheet.autoFilterRange + autoFilterColumns + setAutoFilterCriterion(column:_:) for values/custom(1-2 conditions, 6 operators, and/or)/top10 criteria; unmodeled column kinds (dateGroupItem, colorFilter, dynamicFilter, iconFilter) read as .unsupported and are only replaced when that column is explicitly overwritten; bridge sheet.autoFilter + sheet.setAutoFilterCriterion. Mapping doc gains section 7 (second reconciliation): 20/21 rows closed, totals 169 + 46 + 1 pending (84) + 1 by-design = 217.
+
+FILES CHANGED
+Feature commits: ports/ios/OOXMLKit/Sources/OOXMLWord/WordDocument.swift, ports/ios/OOXMLKit/Sources/OOXMLSpreadsheet/Worksheet.swift, ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift, tests WordRoundTripTests + P0WorksheetAPITests. Docs commit: docs/ooxml/PATCH-TO-OOXMLKIT-MAPPING.md (section 7), docs/ooxml/ENGINE-PROTOCOL.md (5.3 insertField row rebased onto the L5 16-field text + before arg, sheet.autoFilter rows, 11 addendum), docs/sync/LIBRARY-CHANGELOG.md, docs/sync/INBOX-WIN.md (#37), 09-templates/AGENT-HANDOFF.md.
+
+COMMANDS RUN
+Filtered runs per feature (WordRoundTripTests 26/26, P0WorksheetAPITests 4/4, OOXMLBridgeTests 44/44); full suite isolated in two sequential chunks on the package HEAD (logs l7-full-a.log / l7-full-b.log); git bundle create/verify for the delivery bundle.
+
+TEST RESULTS
+269/269 PASS, 0 failures, 0 compiler warnings (Linux, Swift 6.0.3): 267 (L6 baseline) + 2 new tests (testInsertFieldAtPosition, testAutoFilterCriteriaRoundTrip). FAIL-before evidence: both new tests failed to compile on the base (APIs absent).
+
+KNOWN FAILURES
+None in scope. STT 84 intentionally not built (no fixture).
+
+RISKS
+Merging order matters: L5 (with its own copy of the field commit + docs) -> L6 -> L7; the ENGINE-PROTOCOL insertField row in L7 was written on top of the L5 text to minimize conflicts. AutoFilter criteria are written structurally; row hiding is applied by the consumer app on open, as with all structural APIs.
+
+DEPENDENCIES-BLOCKERS
+Push via the user's Mac (VM push blocked, 403). STT 84 waits for the Q76 fixture path in INBOX-MAC.
+
+NEXT ACTION
+User runs the Mac push scripts (now six bundles incl. L7); Muse verifies ls-remote + Mac result files; Windows verifies independently (incl. real Office COM) before merge decisions. L8 hardening package follows on branch muse/l8-hardening-0211.
+
+## L8 HARDENING - 02/11/2026
+
+OBJECTIVE
+Mobile hardening package: malformed/hostile file tests (ZIP bomb, deep-nested XML, ../ paths, relationship cycles), memory/time measurements on large files (DOCX 200 pages, XLSX 100k rows, PPTX 100 slides with images), sensible iPhone/iPad thresholds, library must never crash - coded errors only. Branch muse/l8-hardening-0211.
+
+FINDINGS
+Audit first (note in workspace 3t-office-l8-audit.md): ZIP layer already hardened in L1.5 (limits, unsafe names, ZIP64, fuzz). Relationship traversal already cycle-safe (seen sets; duplicatePart registers before recursing); PartName.resolve clamps .. at package root; DTD rejected. One real hole: XML element depth unlimited - the parser is iterative but the serializer/deepCopy/tree walks recurse per depth, so a crafted deeply-nested part could crash the process on save/traversal. Secondary: WordDocument/Presentation open collapsed every main-part parse failure into notADocument via try?, losing the coded reason (Workbook already propagated).
+
+IMPLEMENTATION SUMMARY
+XParser.maxElementDepth = 512 enforced at element open; new XMLError.tooDeep(limit:) with description; trees built via API are shallow and unaffected. WordDocument.init(package:) and Presentation.init(package:) restructured: missing main part or wrong root -> notAWordDocument/notAPresentation; existing part with broken/too-deep XML -> the coded error propagates (surfacing as PackageError.invalidPart with part name + reason). Tests: OOXMLPackageTests/HardeningTests (depth boundary 512/513, deep part inside a real DOCX package, cyclic a<->b relationships terminate with correct results, resolve() clamping, 300-round seeded XML fuzz) + OOXMLWordTests/WordHardeningTests (2,000-deep crafted DOCX rejected with PackageError.invalidPart mentioning the 512 limit). ooxml-bench gained word-open/word-save/slides-open/slides-save modes (+ OOXMLWord/OOXMLPresentation deps).
+
+MEASUREMENTS (ooxml-bench, release build, VM x86 Swift 6.0.3, per-process VmHWM - reference marks, not on-device iPhone numbers)
+DOCX ~200 pages (12,000 paragraphs, 0.12 MB): open 0.107s / 30 MB peak; open+append+save 0.232s / 32 MB.
+PPTX 100 slides with picture (0.16 MB): open 0.078s / 23 MB; open+save 0.059s / 22 MB.
+XLSX 100,000 rows x 6 cols (3.4 MB): open eager 4.54s / 358 MB; open lazy 2.42s / 188 MB; lazy open + 1-cell edit + save 11.7s total (save ~8.8s) / ~805 MB peak.
+Threshold guidance: lazy open by default on mobile; DOCX ~500 pages / PPTX ~300 slides within safe envelope by linear extrapolation; XLSX <= 50k rows safe for read+save; 100k-row XLSX save spike (~805 MB) flagged in INBOX-WIN #38 as a follow-up optimization package (streaming serializer) - deliberately NOT built here (save-path change needs its own plan gate).
+
+FILES CHANGED
+Feature commit: ports/ios/OOXMLKit/Sources/OOXMLPackage/XML.swift (XMLError.tooDeep, XParser.maxElementDepth + guard), Sources/OOXMLWord/WordDocumentModel.swift, Sources/OOXMLPresentation/Presentation.swift (init error fidelity), Sources/ooxml-bench/main.swift + Package.swift (bench modes/deps), Tests/OOXMLPackageTests/HardeningTests.swift, Tests/OOXMLWordTests/WordHardeningTests.swift. Docs commit: docs/ooxml/ENGINE-PROTOCOL.md (S11 addendum), docs/sync/LIBRARY-CHANGELOG.md, docs/sync/INBOX-WIN.md (#38), 09-templates/AGENT-HANDOFF.md. Bench fixtures generated under ~/workspace/l8-bench/ (big.docx/big.xlsx/big.pptx, kept on the VM, not in the repo).
+
+COMMANDS RUN
+Filtered runs (HardeningTests 5/5, XMLTests 10/10, WordHardeningTests 1/1 after aligning the expected error contract, WordRoundTripTests 26/26, Presentation suites green); ooxml-bench debug + release runs on the three fixtures; full suite isolated in two sequential chunks (logs l8-full-a.log / l8-full-b.log); git bundle create/verify.
+
+TEST RESULTS
+275/275 PASS, 0 failures, 0 compiler warnings (Linux, Swift 6.0.3): 269 (L7 baseline) + 6 new hardening tests.
+
+KNOWN FAILURES
+None in scope.
+
+RISKS
+The 512 depth cap is a behavior change for pathological-but-valid files deeper than 512 elements (none known in real OOXML; cap is 5x+ above observed real-world depth). Error-fidelity change: opening a DOCX/PPTX whose main part XML is malformed now throws the parse error instead of notADocument - callers switching on the old case should be checked by Windows during integration.
+
+DEPENDENCIES-BLOCKERS
+Push via the user's Mac (VM push blocked, 403). STT 84 waits for the Q76 fixture path in INBOX-MAC.
+
+NEXT ACTION
+User runs the Mac push scripts (seven bundles incl. L7 + L8); Muse verifies ls-remote + Mac result files; Windows verifies independently (incl. real Office COM) before merge decisions.
+
+## CLAUDE-L9-STREAMING-SAVE - 03/11/2026
+
+SUMMARY
+M2 (issue #10, roadmap #14): opt-in streaming save path for OOXMLKit. New ZipStreamingWriter (per-entry FileHandle writes, byte-identical output to ZipArchive.serialize() at the same archive state), OPCPackage.saveStreaming(to:verify:) sharing the change-flush with save() and keeping the temp-file -> validate -> atomic-replace contract, PackageValidator.validateLight (full structural checks + inflate/CRC for every part; DOM well-formedness parse skipped only for XML parts > 4 MiB), Workbook.saveStreaming(to:). Defaults unchanged; no bridge ops added; no public API removed or altered.
+
+FILES CHANGED
+Feature commit: ports/ios/OOXMLKit/Sources/OOXMLZip/ZipStreamingWriter.swift (new), Sources/OOXMLPackage/OPCPackage.swift (flushChanges extraction + saveStreaming + light baseline), Sources/OOXMLPackage/PackageTools.swift (validateLight), Sources/OOXMLSpreadsheet/Workbook.swift (saveStreaming), Sources/ooxml-bench/main.swift (save-stream, sheet-lazy, parse-part modes), Tests/OOXMLPackageTests/StreamingSaveTests.swift (7 tests), Tests/OOXMLSpreadsheetTests/StreamingSaveWorkbookTests.swift (2 tests). Docs commit: docs/ooxml/ENGINE-PROTOCOL.md (S11 addendum), docs/sync/LIBRARY-CHANGELOG.md, 09-templates/AGENT-HANDOFF.md.
+
+COMMANDS RUN
+ooxml-bench release runs on the L8 fixture (100k rows x 6 cols, 3.42 MB) before/after; filtered StreamingSave test run; full suite isolated in two sequential chunks (logs l9-full-a.log / l9-full-b.log on the VM).
+
+TEST RESULTS
+284/284 PASS, 0 failures, 0 compiler warnings (Linux, Swift 6.0.3): 275 (L8) + 9 new streaming tests, incl. byte-identity of streaming vs classic save across all fixtures and raw-byte preservation of untouched parts.
+
+BENCHMARK (release, VM x86, reference marks only)
+Classic save path (lazy open + 1-cell edit + save(to:)): peak 793-805 MB, edit+save 8.7-19.8 s. Streaming path: peak 538 MB, edit+saveStream 5.0-5.3 s. Model floor with NO save (open + sheet access): 513 MB (sheet DOM ~330 MB, sharedStrings DOM ~160 MB).
+
+KNOWN FAILURES
+None in scope. One implementation fix during the package: destination replacement now uses same-directory rename swap (FileManager.replaceItemAt proved unreliable on Linux corelibs, NSCocoaErrorDomain 4).
+
+RISKS
+validateLight trades away DOM well-formedness re-parse for XML parts > 4 MiB on the streaming path only; integrity (inflate + CRC), content types, relationships and overrides are still fully checked, and byte-identity tests pin serializer output. The issue #10 "< 300 MB total process" criterion is NOT met (538 MB): the remaining peak is the resident DOM model, which no save path can change; a lazy row-window sheet model + offset-indexed shared strings (proposed M2b) is required and awaits a Windows ruling in issue #10.
+
+DEPENDENCIES-BLOCKERS
+PR to vn-main references #10 + #14; CI ios-ooxmlkit.yml must go green; DO NOT self-merge - Windows verifies on Linux, owner approves. M3-M6 stay gated on the M1 parity gate (#11).
+
+NEXT ACTION
+Windows verifies the PR (CI + Linux run), rules on the #10 memory criterion / M2b proposal; Muse proceeds with M7 formula work in parallel per #14.

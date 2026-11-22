@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 import unittest
 import zipfile
 
@@ -90,6 +91,26 @@ class NativeTextFormattingTests(unittest.TestCase):
         patched_rels = repls["ppt/slides/_rels/slide1.xml.rels"]
         self.assertIn('<a:hlinkClick r:id="rId4" action="ppaction://hlinksldjump"/>', patched_slide)
         self.assertIn('Target="slide2.xml"', patched_rels)
+
+    def test_external_hyperlink_relationship_keeps_target_mode_external(self):
+        # P15 (21/11): quan hệ hyperlink web chép lại thiếu TargetMode="External" -> PowerPoint coi URL là phần nội bộ
+        # của gói và từ chối mở tệp (E_FAIL); đồng thời bước khôi phục bản cái gốc bỏ cuộc vì "đích rels không tồn tại".
+        ns = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+              'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+        src_slide = (f'<p:sld {ns}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="3" name="Text1"/><p:cNvSpPr txBox="1"/></p:nvSpPr>'
+                     '<p:txBody><a:bodyPr/><a:p><a:r><a:rPr><a:hlinkClick r:id="rId3"/></a:rPr><a:t>Dong hai</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+        src_rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/abc" TargetMode="External"/></Relationships>')
+        target_slide = (f'<p:sld {ns}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="3" name="Text1"/><p:cNvSpPr txBox="1"/></p:nvSpPr>'
+                        '<p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="vi-VN"/><a:t>Dong hai</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+        target_rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>')
+        repls = patcher._apply_slides_native_text_formatting(make_pptx(target_slide, target_rels), source_pptx=make_pptx(src_slide, src_rels))
+        rels = repls["ppt/slides/_rels/slide1.xml.rels"]
+        rel = re.search(r'<Relationship\b[^>]*Target="https://example.com/abc"[^>]*>', rels)
+        self.assertIsNotNone(rel, rels)
+        self.assertIn('TargetMode="External"', rel.group(0))
+        self.assertIn('<a:hlinkClick r:id="rId3"/>', repls["ppt/slides/slide1.xml"])
 
 
 if __name__ == "__main__":

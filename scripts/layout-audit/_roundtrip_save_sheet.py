@@ -31,7 +31,7 @@ import main as vnmain
 
 if os.environ.get("VNO_PERF_DEBUG") == "1":
     vnmain._open_perf_log("audit_engine_mode", persistent=vnmain._PERSISTENT_SOFFICE_ENABLED,
-                         payload=vnmain._sheet_open_payload_enabled())
+                         payload=not vnmain._sheet_open_payload_disabled())
     def measure(name):
         original = getattr(vnmain, name)
         @functools.wraps(original)

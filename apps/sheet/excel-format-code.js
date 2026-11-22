@@ -139,7 +139,7 @@ function groupDigits(intText, groupSep) {
   return intText.replace(/\B(?=(\d{3})+(?!\d))/g, groupSep);
 }
 
-function formatNumberSection(tokens, value, locale, isOnlySection, negativeFromValue) {
+export function formatNumberSection(tokens, value, locale, isOnlySection, negativeFromValue) {
   // Phân tích cấu trúc số
   let percent = 0;
   const pre = []; const post = [];

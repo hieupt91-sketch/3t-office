@@ -1,0 +1,120 @@
+# Dựng sẵn `ooxml-engine` cho app desktop và kiểm bản dựng chạy được trên CHÍNH nền tảng đó (không phải cổng bắt buộc).
+#  - macOS: nhị phân universal (arm64 + x86_64) — một tệp chạy trên cả Mac Apple silicon và Intel.
+#  - Windows: dựng `ooxml-engine.exe` (liên kết tĩnh thư viện chuẩn Swift) rồi gom đúng các DLL mà tiến trình NẠP khi chạy (đo thực nghiệm)
+#    vào cạnh exe; smoke chạy lần thứ hai với PATH sạch (chỉ thư mục hệ thống) để chứng minh thư mục `dist` tự chứa. `continue-on-error` (thử nghiệm).
+# Cả hai chạy `scripts/ooxml_engine_smoke.py` (thao tác thật qua stdio trên fixture, gồm tệp `<sst/>` tự đóng và tiền tố `x:`+BOM)
+# rồi tải nhị phân + SHA-256 lên artifact. App tìm engine ở `bin/` hoặc biến `OOXML_ENGINE_PATH` (xem docs/ooxml/ENGINE-PACKAGING.md).
+name: Engine binaries (macOS, Windows)
+
+on:
+  pull_request:
+    paths: ["ports/ios/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+  push:
+    branches: [vn-main]
+    paths: ["ports/ios/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: engine-binaries-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine-macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Phiên bản Swift
+        run: swift --version
+      - name: Dựng universal (arm64 + x86_64)
+        working-directory: ports/ios/OOXMLKit
+        run: |
+          set -eo pipefail
+          swift build -c release --product ooxml-engine --arch arm64 --arch x86_64
+          BIN="$(find .build -path '*Release*' -name ooxml-engine -type f | head -1)"
+          echo "BIN=$BIN" >> "$GITHUB_ENV"
+          file "$BIN"; lipo -info "$BIN"
+      - name: Kiểm chạy thật (smoke)
+        run: python3 scripts/ooxml_engine_smoke.py --engine "ports/ios/OOXMLKit/$BIN"
+      - name: Đóng gói artifact
+        run: |
+          mkdir -p dist && cp "ports/ios/OOXMLKit/$BIN" dist/ooxml-engine
+          (cd dist && shasum -a 256 ooxml-engine > ooxml-engine.sha256 && cat ooxml-engine.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ooxml-engine-macos-universal
+          path: dist/
+          if-no-files-found: error
+
+  engine-windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    continue-on-error: true
+    env:
+      SWIFT_RELEASE: "6.1.3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-${{ env.SWIFT_RELEASE }}-release
+          swift-build: ${{ env.SWIFT_RELEASE }}-RELEASE
+      - name: Dựng liên kết tĩnh
+        working-directory: ports/ios/OOXMLKit
+        shell: pwsh
+        run: |
+          swift --version
+          swift build -c release --product ooxml-engine --static-swift-stdlib
+          $bin = (Get-ChildItem -Recurse -Path .build -Filter ooxml-engine.exe | Where-Object { $_.FullName -match 'release' } | Select-Object -First 1).FullName
+          "BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Engine: $bin ($([math]::Round((Get-Item $bin).Length/1MB,1)) MB)"
+      - name: Kiểm chạy thật (PATH đầy đủ)
+        shell: pwsh
+        run: python scripts/ooxml_engine_smoke.py --engine "$env:BIN"
+      # `--static-swift-stdlib` chỉ nhúng thư viện chuẩn Swift; Foundation vẫn là DLL (exe ~9,5 MB cho thấy chưa nhúng Foundation/ICU).
+      # Nên gom đúng các DLL mà tiến trình NẠP khi chạy (đo thực nghiệm, không đoán) vào cạnh exe, rồi kiểm lại với PATH sạch.
+      - name: Gom DLL runtime mà engine thực sự nạp vào thư mục dist
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "$env:BIN" dist\ooxml-engine.exe
+          $psi = New-Object System.Diagnostics.ProcessStartInfo("$env:BIN")
+          $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          Start-Sleep -Seconds 3
+          $mods = @($proc.Modules | ForEach-Object { $_.FileName } | Sort-Object -Unique)
+          $proc.StandardInput.Close(); $null = $proc.WaitForExit(15000)
+          $self = (Resolve-Path dist\ooxml-engine.exe).Path
+          $copied = @()
+          foreach ($m in $mods) {
+            $inWindows = $m -match '\\Windows\\(System32|SysWOW64|WinSxS)\\'
+            # Chỉ CRT của Visual C++ cho phép gói kèm ứng dụng (app-local); KHÔNG chép DLL của hệ điều hành như msvcp_win.dll.
+            $isCrt = (Split-Path $m -Leaf) -match '^(vcruntime|msvcp|concrt|vcomp)140'
+            if ($m -eq "$env:BIN" -or $m -eq $self) { continue }
+            if (-not $inWindows -or $isCrt) { Copy-Item $m dist\ -Force; $copied += (Split-Path $m -Leaf) }
+          }
+          Write-Host "Module nạp: $($mods.Count); chép vào dist: $($copied.Count)"
+          $copied | ForEach-Object { Write-Host "  $_" }
+          $size = [math]::Round(((Get-ChildItem dist -File | Measure-Object Length -Sum).Sum)/1MB,1)
+          Write-Host "Kích thước thư mục dist: $size MB"
+          "### Engine Windows tự chứa`n- DLL kèm: $($copied.Count) ($($copied -join ', '))`n- Kích thước dist: $size MB" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Kiểm chạy bản dist khi PATH SẠCH (chỉ Windows) — chứng minh tự chứa
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & $py scripts/ooxml_engine_smoke.py --engine "$((Resolve-Path dist\ooxml-engine.exe).Path)"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Thư mục dist chưa tự chứa: engine vẫn thiếu DLL khi PATH sạch"; exit 1 }
+      - name: Băm SHA-256
+        if: always()
+        shell: pwsh
+        run: |
+          # Gom vào biến TRƯỚC khi ghi: ghi tệp vào đúng thư mục đang liệt kê làm khóa tệp.
+          $lines = @(Get-ChildItem dist -File | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" })
+          $lines | Out-File dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ooxml-engine-windows-x64
+          path: dist/
+          if-no-files-found: ignore

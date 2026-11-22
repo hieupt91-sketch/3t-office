@@ -37,6 +37,7 @@ import os
 import posixpath
 import re
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -757,7 +758,13 @@ def parse_calculation_mode_from_fods(fods_xml: str | None) -> str | None:
 
 def _parse_fods_text_boxes(fods_xml: str | None) -> dict[str, list[dict]]:
     result: dict[str, list[dict]] = {}
-    for match in re.finditer(r"<table:table\b([^>]*)>", fods_xml or "", re.IGNORECASE):
+    # Chặn sớm: mỗi bảng chỉ vào kết quả khi có `vno:text-boxes` hoặc `vno:shapes`
+    # (xem điều kiện `if not name or not (boxes_match or shapes_match)` ngay dưới).
+    # Hai thuộc tính này do chính VN Sheet ghi ra, luôn chữ thường, nên một lần
+    # `str.find` thay cho việc quét cả FODS rồi bỏ đi từng kết quả.
+    if not fods_xml or ("vno:text-boxes" not in fods_xml and "vno:shapes" not in fods_xml):
+        return result
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", fods_xml or "", re.IGNORECASE):
         attrs = match.group(1)
         name = re.search(r'table:name\s*=\s*(["\'])(.*?)\1', attrs, re.IGNORECASE)
         boxes_match = re.search(r'vno:text-boxes\s*=\s*(["\'])(.*?)\1', attrs, re.IGNORECASE)
@@ -1097,7 +1104,7 @@ def _overlay_sheet_drawing_shapes(xlsx_bytes: bytes, fods_xml: str) -> str:
 
 def _parse_fods_resolved_comments(fods_xml: str | None) -> dict[str, dict[str, bool]]:
     result: dict[str, dict[str, bool]] = {}
-    for match in re.finditer(r"<table:table\b([^>]*)>", fods_xml or "", re.IGNORECASE):
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", fods_xml or "", re.IGNORECASE):
         attrs = match.group(1)
         name = re.search(r'table:name\s*=\s*(["\'])(.*?)\1', attrs, re.IGNORECASE)
         state_match = re.search(r'vno:resolved-comments\s*=\s*(["\'])(.*?)\1', attrs, re.IGNORECASE)
@@ -1115,9 +1122,12 @@ def _parse_fods_resolved_comments(fods_xml: str | None) -> dict[str, dict[str, b
 def _parse_xlsx_resolved_comments(xlsx_bytes: bytes) -> dict[str, dict[str, bool]]:
     result: dict[str, dict[str, bool]] = {}
     namespace = "https://vnoffice.vn/ns/spreadsheet/1.0"
+    # ElementTree trên sheet đã giải nén (lan06: 76 MB) mất ~3 s dù tệp không có marker.
+    # Chuỗi nén của cả gói zip không dùng được: deflate có thể giấu chữ này.
+    marker = b"resolvedComments"
     for sheet_name, sheet_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
         sheet_bytes = read_zip_entry(xlsx_bytes, sheet_path)
-        if not sheet_bytes:
+        if not sheet_bytes or marker not in sheet_bytes:
             continue
         try:
             root = ET.fromstring(sheet_bytes)
@@ -1180,6 +1190,15 @@ def _apply_sheet_resolved_comments_to_xlsx(xlsx_bytes: bytes, states_by_sheet: d
         replacements[sheet_path] = worksheet
 
 
+def _xlsx_has_vml_part(xlsx_bytes: bytes) -> bool:
+    """Gói có phần .vml nào không. Chỉ đọc danh mục trung tâm của ZIP, không giải nén."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as package:
+            return any(name.lower().endswith(".vml") for name in package.namelist())
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return False
+
+
 def _find_vml_drawing_for_sheet(xlsx_bytes: bytes, sheet_path: str) -> str | None:
     if "/" not in sheet_path:
         return None
@@ -1203,8 +1222,17 @@ def _find_vml_drawing_for_sheet(xlsx_bytes: bytes, sheet_path: str) -> str | Non
 def _apply_sheet_comments_vml_to_xlsx(xlsx_bytes: bytes, source_fods: str | None, replacements: dict[str, str | bytes | None]) -> None:
     if not source_fods:
         return
+    # Chặn sớm theo GÓI XLSX, không theo dấu hiệu trong FODS: hàm vẫn phải chuẩn hóa
+    # kích thước/ẩn-hiện/neo của ghi chú ngay khi FODS chỉ có
+    # `vno:display-comment-indicator` (không có `vno:comments-meta`), nên chặn theo
+    # `vno:comments-meta` sẽ làm MẤT việc. Điều kiện thật sự cần là gói phải có một phần
+    # .vml để sửa: mọi nhánh bên dưới đều kết thúc ở `replacements[vml_path] = ...`.
+    if not _xlsx_has_vml_part(xlsx_bytes) and not any(
+        str(key).lower().endswith(".vml") for key in replacements
+    ):
+        return
     meta_by_sheet: dict[str, dict] = {}
-    table_re = re.compile(r'<table:table\b([^>]*)>', re.IGNORECASE)
+    table_re = re.compile(r'<table:table(?![-\w])([^>]*)>', re.IGNORECASE)
     for m in table_re.finditer(source_fods):
         attrs = _xml_attrs(m.group(1))
         sheet_name = _unescape_xml(attrs.get("table:name", ""))
@@ -1560,7 +1588,64 @@ def make_all_sheets_visible_for_import(xlsx_bytes: bytes) -> bytes:
     )
     if visible_xml == workbook_xml:
         return xlsx_bytes
+    # Gói này chỉ là bản TẠM cho LibreOffice nhập: chép nguyên dữ liệu nén của mọi thành viên khác
+    # thay vì giải nén + nén lại cả gói (lan14 9,7 MB: 1,35 s -> vài chục ms). Không chép được thì
+    # quay về đường cũ — nội dung giải nén của hai đường giống hệt nhau.
+    fast = _replace_zip_entry_copying_raw(xlsx_bytes, XLSX_WORKBOOK_ENTRY, visible_xml.encode("utf-8"))
+    if fast is not None:
+        return fast
     return patch_ooxml_zip(xlsx_bytes, {XLSX_WORKBOOK_ENTRY: visible_xml})
+
+
+def _replace_zip_entry_copying_raw(zip_bytes: bytes, name: str, payload: bytes) -> bytes | None:
+    """Thay MỘT thành viên đã có; các thành viên khác chép nguyên khối nén (không giải nén/nén lại).
+
+    Cùng thứ tự và cùng quy tắc bỏ thư mục như `patch_ooxml_zip`. Trả None (để dùng đường cũ) khi
+    gặp thứ không chắc chép thô được: thành viên mã hoá, kiểu nén khác STORED/DEFLATED, header cục
+    bộ không khớp, hoặc lỗi bất kỳ.
+    """
+    import struct
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zin:
+            infos = zin.infolist()
+        if not any(i.filename == name for i in infos):
+            return None
+        dest = io.BytesIO()
+        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for item in infos:
+                if item.is_dir() or not item.filename or item.filename.endswith("/"):
+                    continue
+                if item.filename == name:
+                    info = zipfile.ZipInfo(filename=item.filename, date_time=item.date_time)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    zout.writestr(info, payload)
+                    continue
+                if item.flag_bits & 0x1 or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    return None
+                off = item.header_offset
+                if zip_bytes[off:off + 4] != b"PK\x03\x04":
+                    return None
+                name_len, extra_len = struct.unpack("<HH", zip_bytes[off + 26:off + 30])
+                start = off + 30 + name_len + extra_len
+                raw = zip_bytes[start:start + item.compress_size]
+                if len(raw) != item.compress_size:
+                    return None
+                info = zipfile.ZipInfo(filename=item.filename, date_time=item.date_time)
+                info.compress_type = item.compress_type
+                info.CRC = item.CRC
+                info.compress_size = item.compress_size
+                info.file_size = item.file_size
+                zip64 = info.file_size > zipfile.ZIP64_LIMIT or info.compress_size > zipfile.ZIP64_LIMIT
+                info.header_offset = zout.fp.tell()
+                zout.fp.write(info.FileHeader(zip64))
+                zout.fp.write(raw)
+                zout.filelist.append(info)
+                zout.NameToInfo[info.filename] = info
+                zout.start_dir = zout.fp.tell()
+        return dest.getvalue()
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -2502,10 +2587,9 @@ def parse_conditional_formatting_from_xlsx(xlsx_bytes: bytes) -> dict[str, list[
     dxf_colors = _parse_dxf_fill_colors(styles_entry.decode("utf-8", errors="replace") if styles_entry else "")
     result: dict[str, list[dict]] = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        entry = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry:
+        xml = _worksheet_shell(xlsx_bytes, entry_path)
+        if not xml:
             continue
-        xml = entry.decode("utf-8", errors="replace")
         rules = []
         for cf_match in re.finditer(r'<(?:\w+:)?conditionalFormatting\b([^>]*)>([\s\S]*?)</(?:\w+:)?conditionalFormatting\s*>', xml, re.IGNORECASE):
             sqref = _cf_attrs(cf_match.group(1)).get("sqref", "")
@@ -3162,7 +3246,7 @@ def parse_scenarios_from_fods(fods_xml: str | None) -> dict[str, list[dict]]:
     result: dict[str, list[dict]] = {}
     if not fods_xml or 'vno:scenarios="' not in fods_xml:
         return result
-    for match in re.finditer(r"<table:table\b([^>]*)>", fods_xml or "", re.IGNORECASE):
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", fods_xml or "", re.IGNORECASE):
         attrs = match.group(1)
         name_m = re.search(r'table:name="([^"]*)"', attrs, re.IGNORECASE)
         scen_m = re.search(r'vno:scenarios="([^"]*)"', attrs, re.IGNORECASE)
@@ -3248,10 +3332,7 @@ def _overlay_scenarios_from_xlsx(xlsx_bytes: bytes, fods_xml: str) -> str:
         return fods_xml
     scenarios_by_sheet = {}
     for sheet_name, entry_path in sheet_entries.items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        scenarios = parse_scenarios_from_worksheet(entry_bytes.decode("utf-8", errors="replace"))
+        scenarios = parse_scenarios_from_worksheet(_worksheet_shell(xlsx_bytes, entry_path))
         if scenarios:
             scenarios_by_sheet[sheet_name] = scenarios
     if not scenarios_by_sheet:
@@ -3270,7 +3351,7 @@ def _overlay_scenarios_from_xlsx(xlsx_bytes: bytes, fods_xml: str) -> str:
         clean_attrs = re.sub(r'\bvno:scenarios="[^"]*"', '', attrs, flags=re.IGNORECASE)
         return f'<table:table{clean_attrs} vno:scenarios="{json_str}">'
 
-    return re.sub(r'<table:table\b([^>]*)>', _replace_table, fods_xml, flags=re.IGNORECASE)
+    return re.sub(r'<table:table(?![-\w])([^>]*)>', _replace_table, fods_xml, flags=re.IGNORECASE)
 
 
 def parse_page_margins_from_fods(fods_xml: str | None) -> dict[str, dict[str, float]]:
@@ -3306,8 +3387,8 @@ def overlay_page_margins_to_fods(xlsx_bytes: bytes, fods_xml: str) -> str:
     """Native XLSX margins are authoritative; ODF uses different header spacing."""
     margins_by_sheet = {}
     for name, entry in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        content = read_zip_entry(xlsx_bytes, entry)
-        match = re.search(r'<pageMargins\b([^>]*)/\s*>', content.decode('utf-8', errors='replace') if content else '', re.IGNORECASE)
+        content = _worksheet_shell(xlsx_bytes, entry)
+        match = re.search(r'<pageMargins\b([^>]*)/\s*>', content, re.IGNORECASE)
         if not match:
             continue
         attrs = _xml_attrs(match.group(1))
@@ -3438,7 +3519,7 @@ def apply_print_titles_to_fods(fods_xml: str, titles_by_sheet: dict[str, dict[st
             f' vno:print-title-cols="{titles.get("cols", "")}">'
         )
 
-    result = re.sub(r'<table:table\b([^>]*)>', replace_table, fods_xml, flags=re.IGNORECASE)
+    result = re.sub(r'<table:table(?![-\w])([^>]*)>', replace_table, fods_xml, flags=re.IGNORECASE)
     if _declares_vno_namespace(result):
         return result
     match = _OFFICE_DOCUMENT_OPEN_RE.search(result)
@@ -3488,7 +3569,7 @@ def _extract_fods_column_widths_cm(fods_xml: str) -> dict[str, dict[str, float]]
     Returns dict: sheet_name -> {col_letter: width_cm}
     """
     result: dict[str, dict[str, float]] = {}
-    for table_match in re.finditer(r"<table:table\b([^>]*)>([\s\S]*?)</table:table>", fods_xml, re.IGNORECASE):
+    for table_match in re.finditer(r"<table:table(?![-\w])([^>]*)>([\s\S]*?)</table:table>", fods_xml, re.IGNORECASE):
         table_attrs, table_body = table_match.group(1), table_match.group(2)
         name_match = re.search(r'table:name="([^"]*)"', table_attrs)
         sheet_name = _unescape_xml(name_match.group(1)) if name_match else ""
@@ -4022,10 +4103,11 @@ def _restore_empty_string_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: bytes
                     continue
                 is_empty = False
                 if kind == "s":
-                    v = re.search(r"<v>\s*(\d+)\s*</v>", body)
+                    # Vòng này chạy mỗi ô của tệp gốc — mẫu biên dịch sẵn ở mức module.
+                    v = _CELL_V_INT_RE.search(body)
                     is_empty = bool(v) and int(v.group(1)) in src_empty
                 elif kind == "inlinestr":
-                    texts = re.findall(r"<t\b[^>]*>([\s\S]*?)</t>", body, re.IGNORECASE)
+                    texts = _CELL_T_TEXTS_RE.findall(body)
                     is_empty = not texts or all(t == "" for t in texts)
                 if is_empty:
                     wanted[coord] = int(attrs["s"]) if attrs.get("s", "").isdigit() else None
@@ -4043,12 +4125,38 @@ def _restore_empty_string_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: bytes
         sd_content = sd.group(2) or ""
         by_row: dict[int, dict[int, str]] = {}
         for coord, src_s in wanted.items():
-            col_letters, row_str = re.match(r"([A-Z]+)(\d+)", coord).groups()
+            col_letters, row_str = _COORD_SPLIT_RE.match(coord).groups()
             new_s = copier.map(src_s) if (copier is not None and src_s is not None) else None
             by_row.setdefault(int(row_str), {})[_column_index(col_letters)] = f' s="{new_s}"' if new_s is not None else ""
         empty_idx = _ensure_output_empty_string()
         if empty_idx is None:
             continue
+
+        # Lọc trước những ô KHÔNG phải sửa: ở đầu ra chúng đã CÓ giá trị, và nhánh `else`
+        # của vòng dựng lại hàng bên dưới chỉ ghi lại y nguyên ô đó (`cols.pop` rồi
+        # `rebuilt.append(cm.group(0))`). Đã đo trên dữ liệu khách: lan14 có 29.791 ô
+        # rỗng và CẢ 29.791 đều thuộc diện này, lan20 56/56, lan25 686/686 — nghĩa là
+        # bước này đi qua 1,25 triệu ô (9,7 s) để rồi không sửa gì. Sau khi lọc, nếu
+        # không còn hàng nào cần dựng lại thì bỏ luôn cả lượt quét hàng.
+        # Chỉ lọc khi `sheetData` không có khoảng trắng giữa các thẻ và hàng bỏ qua đúng
+        # bằng các thẻ ô nối liền (xem `row_holds_only_cells`): với XML có thụt lề, vòng
+        # dựng lại hàng cũ ĐỔI byte và ta phải giữ đúng hành vi đó.
+        if by_row and _SHEET_TAG_GAP_RE.search(sd_content) is None:
+            locator = _OutputCellLocator(sheet_xml)
+            located = locator.locate(wanted) if locator.available else None
+            if located is not None:
+                for coord, (_tag, _open_end, body_start, body_end, _cell_end) in located:
+                    if body_start is None or not _CELL_HAS_VALUE_RE.search(sheet_xml[body_start:body_end]):
+                        continue
+                    split = _COORD_SPLIT_RE.fullmatch(coord)
+                    row_cells = by_row.get(int(split.group(2)))
+                    if row_cells is not None:
+                        row_cells.pop(_column_index_fast(split.group(1)), None)
+                for row_number in [row for row, row_cells in by_row.items() if not row_cells]:
+                    if locator.row_holds_only_cells(row_number):
+                        del by_row[row_number]
+                if not by_row:
+                    continue
 
         def _cell_xml(col_idx: int, row_num: int, s_attr: str) -> str:
             return f'<c r="{_column_letter(col_idx)}{row_num}"{s_attr} t="s"><v>{empty_idx}</v></c>'
@@ -4082,12 +4190,12 @@ def _restore_empty_string_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: bytes
                 for cm in cell_re.finditer(body):
                     a = _xml_attrs(cm.group(1))
                     c = (a.get("r") or "").upper()
-                    letters = re.match(r"[A-Z]+", c)
+                    letters = _COL_LETTERS_HEAD_RE.match(c)
                     if not letters:
                         continue
                     ci = _column_index(letters.group(0))
                     cbody = cm.group(2) or ""
-                    has_value = bool(re.search(r"<v\b|<f\b|<is\b", cbody, re.IGNORECASE))
+                    has_value = bool(_CELL_HAS_VALUE_RE.search(cbody))
                     if ci in cols and not has_value:
                         rebuilt.append((ci, _cell_xml(ci, r, cols.pop(ci))))  # ô tự đóng chỉ có style -> thay
                         restored_refs += 1
@@ -4171,31 +4279,55 @@ def _restore_literal_error_cells_step(xlsx_bytes: bytes, source_xlsx_bytes: byte
 
         def _same_formula(a: str, b: str) -> bool:
             # S15: LibreOffice xuất TRUE/FALSE thành TRUE()/FALSE() (OpenFormula) — cùng nghĩa, khác chữ
-            norm = lambda s: re.sub(r"\b(TRUE|FALSE)\(\)", r"\1", re.sub(r"\s+", "", _unescape_xml(s)), flags=re.IGNORECASE).upper()
+            norm = lambda s: _TRUE_FALSE_CALL_RE.sub(r"\1", _WS_RUN_RE.sub("", _unescape_xml(s))).upper()
             return norm(a) == norm(b)
 
-        def _fix_cell(match: "re.Match[str]") -> str:
-            attrs, body = match.group(1), match.group(2)
-            coord = re.search(r'\br="([A-Z]+\d+)"', attrs, re.IGNORECASE)
-            if not coord:
-                return match.group(0)
-            key = coord.group(1).upper()
-            formula = re.search(r"<f\b([^>]*)>([\s\S]*?)</f>", body, re.IGNORECASE)
+        def repair(attrs: str, body: str, key: str) -> str | None:
+            """None = không phải sửa. Dùng CHUNG cho đường sửa đích danh và đường quét cũ."""
+            formula = _CELL_F_SPLIT_RE.search(body)
             if not formula:
-                return match.group(0)
+                return None
             expected_error = literal_errors.get(key)
-            if expected_error is not None and re.search(r'\bt="e"', attrs, re.IGNORECASE):
-                value = re.search(r"<v>([\s\S]*?)</v>", body, re.IGNORECASE)
+            if expected_error is not None and _CELL_T_ERROR_ATTR_RE.search(attrs):
+                value = _CELL_V_TEXT_RE.search(body)
                 if value and value.group(1).strip() == expected_error and formula.group(2).strip() == expected_error:
                     return f"<c{attrs}>" + body[:formula.start()] + body[formula.end():] + "</c>"
-                return match.group(0)
+                return None
             source_text = source_formulas.get(key)
-            if source_text is not None and not re.search(r'\bt="', formula.group(1), re.IGNORECASE) \
+            if source_text is not None and not _CELL_T_ATTR_OPEN_RE.search(formula.group(1)) \
                     and formula.group(2) != source_text and _same_formula(formula.group(2), source_text):
                 return f"<c{attrs}>" + body[:formula.start()] + f"<f{formula.group(1)}>{source_text}</f>" + body[formula.end():] + "</c>"
-            return match.group(0)
+            return None
 
-        new_xml = re.sub(r'<c\b((?:[^>/]|/(?!>))*)>([\s\S]*?)</c>', _fix_cell, sheet_xml, flags=re.IGNORECASE)
+        # Chỉ hai nhóm toạ độ này có thể bị sửa; trên lan14 là 67.155 ô trong số 1.260.188
+        # ô mà bản cũ gọi hàm Python cho từng cái.
+        locator = _OutputCellLocator(sheet_xml)
+        located = locator.locate(set(literal_errors) | set(source_formulas)) if locator.available else None
+        if located is None:
+            def _fix_cell(match: "re.Match[str]") -> str:
+                attrs, body = match.group(1), match.group(2)
+                coord = _CELL_R_ATTR_RE.search(attrs)
+                if not coord:
+                    return match.group(0)
+                next_cell = repair(attrs, body, coord.group(1).upper())
+                return next_cell if next_cell is not None else match.group(0)
+            new_xml = re.sub(r'<c\b((?:[^>/]|/(?!>))*)>([\s\S]*?)</c>', _fix_cell, sheet_xml, flags=re.IGNORECASE)
+        else:
+            pieces: list[str] = []
+            cursor = 0
+            for coord, (tag_start, open_end, body_start, body_end, cell_end) in located:
+                if body_start is None:
+                    continue  # mẫu cũ chỉ khớp `<c …>…</c>`, bỏ qua thẻ tự đóng
+                next_cell = repair(sheet_xml[tag_start + 2:open_end], sheet_xml[body_start:body_end], coord)
+                if next_cell is None:
+                    continue
+                pieces.append(sheet_xml[cursor:tag_start])
+                pieces.append(next_cell)
+                cursor = cell_end
+            new_xml = sheet_xml
+            if pieces:
+                pieces.append(sheet_xml[cursor:])
+                new_xml = "".join(pieces)
         if new_xml != sheet_xml:
             replacements[entry_path] = new_xml
 
@@ -4216,10 +4348,22 @@ def _insert_or_replace_cells(sheet_xml: str, replacements_by_coord: dict[str, st
             pending.setdefault(int(hit.group(2)), {})[_column_index(hit.group(1))] = (coord.upper(), xml)
     body = sheet_data.group(2) or ""
     pieces: list[str] = []; cursor = 0
+
+    def new_row(num: int) -> str:
+        cells = "".join(xml for _, (_coord, xml) in sorted(pending.pop(num).items()))
+        return f'<row r="{num}">{cells}</row>'
+
+    # Hàng MỚI (chưa có trong sheetData) phải chèn đúng chỗ để <row> tăng dần theo r như Excel
+    # yêu cầu; trước đây chúng bị nối vào cuối (thứ tự 1,3,4,5,6,2).
+    new_nums = sorted(pending); next_new = 0
     for row_match in row_re.finditer(body):
         pieces.append(body[cursor:row_match.start()]); cursor = row_match.end()
         row_attr = re.search(r'\br="(\d+)"', row_match.group(1))
         row_num = int(row_attr.group(1)) if row_attr else -1
+        while row_num > 0 and next_new < len(new_nums) and new_nums[next_new] < row_num:
+            if new_nums[next_new] in pending:
+                pieces.append(new_row(new_nums[next_new]))
+            next_new += 1
         wanted = pending.pop(row_num, {})
         if not wanted:
             pieces.append(row_match.group(0)); continue
@@ -4240,11 +4384,150 @@ def _insert_or_replace_cells(sheet_xml: str, replacements_by_coord: dict[str, st
         pieces.append(f"<row{row_match.group(1)}>" + "".join(xml for _, xml in existing) + "</row>")
     pieces.append(body[cursor:])
     for row_num in sorted(pending):
-        cells = "".join(xml for _, (_coord, xml) in sorted(pending[row_num].items()))
-        pieces.append(f'<row r="{row_num}">{cells}</row>')
+        pieces.append(new_row(row_num))
     rebuilt = "".join(pieces)
     wrapper = (sheet_data.group(1) + rebuilt + sheet_data.group(3)) if sheet_data.group(1) else "<sheetData>" + rebuilt + "</sheetData>"
     return sheet_xml[:sheet_data.start()] + wrapper + sheet_xml[sheet_data.end():]
+
+
+_SHEET_ROW_OPEN_RE = re.compile(r"<row\b[^>]*>", re.IGNORECASE)
+_SHEET_ROW_R_ATTR_RE = re.compile(r'\br="(\d+)"', re.IGNORECASE)
+# Toạ độ ô viết chữ thường: phép tìm theo chuỗi `r="A5"` sẽ không thấy `r="a5"` mà bản
+# cũ (có `.upper()`) vẫn khớp → gặp thì nhường lại lượt quét cũ. Mẫu cố ý KHÔNG có `\b`
+# để giữ tiền tố hằng `r="` cho module re quét nhanh (có `\b` thì re quét từng ký tự,
+# ~40 MB/s). Phải đòi ĐÚNG dạng toạ độ (chữ rồi số): nếu chỉ viết `r="[a-z]` thì
+# `xmlns:r="http://…"` ở ngay thẻ <worksheet> cũng khớp và đường đích danh không bao giờ
+# chạy. Khớp lầm chỉ làm mất phần tăng tốc, không sai kết quả.
+_SHEET_LOWER_COORD_RE = re.compile(r'r="[A-Za-z]*[a-z][A-Za-z]*[0-9]+"')
+# Khoảng trắng giữa hai thẻ (XML có thụt lề / xuống dòng). Dùng trong vùng `sheetData`
+# thôi: ngay sau khai báo `<?xml …?>` luôn có một dấu xuống dòng, nên quét cả tệp thì
+# mẫu này khớp với MỌI sheet.
+_SHEET_TAG_GAP_RE = re.compile(r">[ \t\r\n]+<")
+
+
+class _OutputCellLocator:
+    """Tìm ĐÍCH DANH ô theo toạ độ trong sheet XML đầu ra — không đi qua từng ô.
+
+    Vì sao cần: hai bước "sửa theo tệp gốc" chạy `cell_re.sub(fix, out_xml)`, tức MỘT lần
+    gọi hàm Python cho MỖI ô của sheet đầu ra (1.435.645 lần với lan14) trong khi tập toạ
+    độ đáng quan tâm chỉ là 68.125 ô — 4,7%. 95% số lần gọi chỉ để kết luận "không liên
+    quan", mà mỗi lần vẫn trả giá `_xml_attrs()` (5,5 µs) cho cả danh sách thuộc tính.
+
+    Vì sao KHÔNG dùng `_insert_or_replace_cells` (cũng một lượt, nhưng theo HÀNG): đã đo
+    trên lan14 — 68.125 toạ độ ấy rải trên 33.621 hàng trong tổng 33.643 hàng (99,9%), và
+    tập ô rỗng của bước S13 là 29.791 toạ độ trên đúng 29.791 hàng (một ô mỗi hàng). Cách
+    theo hàng vì thế vẫn phải đi hết gần như mọi ô: không lợi gì.
+
+    Cách làm ở đây: một lượt dựng chỉ mục hàng (33.643 vòng lặp — rẻ hơn 43 lần so với đi
+    từng ô), rồi mỗi toạ độ là một `str.find('r="A5"')` CHẠY TRONG C, bị chặn trong đúng
+    khoảng của hàng đó. Toạ độ không có trong đầu ra thì phép tìm chỉ quét hết một hàng
+    (~2 KB) rồi trả -1, nên "ô bị LibreOffice làm mất" cũng rẻ.
+
+    `available = False` khi sheet có dạng mà phép tìm theo chuỗi không an toàn (thẻ ô viết
+    hoa `<C`, toạ độ chữ thường, số hàng trùng nhau) — hàm gọi phải quay về lượt quét cũ.
+    """
+
+    __slots__ = ("_xml", "_rows", "available")
+
+    def __init__(self, sheet_xml: str) -> None:
+        self._xml = sheet_xml
+        self._rows: dict[int, tuple[int, int]] = {}
+        self.available = False
+        if os.environ.get("VNO_CELL_SCAN_LEGACY") == "1":
+            return  # cờ hoàn tác: quay về đúng lượt quét từng ô của bản cũ
+        # `cell_re` của bản cũ có IGNORECASE nên khớp cả `<C r=…>`; find() thì không.
+        if "<C" in sheet_xml or _SHEET_LOWER_COORD_RE.search(sheet_xml) is not None:
+            return
+        marks: list[tuple[int, int, int | None]] = []
+        for match in _SHEET_ROW_OPEN_RE.finditer(sheet_xml):
+            number = _SHEET_ROW_R_ATTR_RE.search(match.group(0))
+            marks.append((match.start(), match.end(), int(number.group(1)) if number else None))
+        total = len(sheet_xml)
+        for index, (_start, open_end, number) in enumerate(marks):
+            if number is None:
+                continue
+            if number in self._rows:
+                return  # hai thẻ <row> cùng số hàng: không biết ô thuộc hàng nào
+            # Hết hàng = chỗ bắt đầu thẻ <row> kế tiếp. Dùng mốc này thay cho `</row>`
+            # cũng đủ: giữa `</row>` và `<row>` kế tiếp không thể có thẻ ô.
+            self._rows[number] = (open_end, marks[index + 1][0] if index + 1 < len(marks) else total)
+        self.available = True
+
+    def _cell_span(self, coord: str, low: int, high: int) -> tuple[int, int, int | None, int | None, int] | None:
+        """(đầu thẻ, hết thuộc tính, đầu nội dung, hết nội dung, hết ô) — nội dung None nếu thẻ tự đóng."""
+        xml = self._xml
+        needle = f'r="{coord}"'
+        at = xml.find(needle, low, high)
+        while at >= 0:
+            tag = xml.rfind("<c", low, at)
+            # Phải nằm trong THẺ MỞ của ô đó: không có '>' nào chen giữa (nếu có thì
+            # chuỗi `r="A5"` kia là văn bản trong nội dung ô khác), và ký tự sau `<c`
+            # không phải chữ/số (ứng với `\b` của mẫu cũ, để `<cx …>` không bị nhận là ô).
+            after = xml[tag + 2:tag + 3] if tag >= 0 else ""
+            if tag >= 0 and not (after.isalnum() or after == "_") and xml.find(">", tag, at) < 0:
+                gt = xml.find(">", at)
+                if gt < 0:
+                    return None
+                if xml[gt - 1] == "/":
+                    # Mẫu cũ `(?:[^>/]|/(?!>))*` không nuốt dấu '/' cuối → hết thuộc tính là gt-1.
+                    return (tag, gt - 1, None, None, gt + 1)
+                close = xml.find("</c>", gt + 1)
+                if close < 0:
+                    return None
+                return (tag, gt, gt + 1, close, close + 4)
+            at = xml.find(needle, at + 1, high)
+        return None
+
+    def row_holds_only_cells(self, row_number: int) -> bool:
+        """Thân hàng BẮT ĐẦU bằng thẻ ô và KẾT THÚC bằng thẻ ô?
+
+        Vòng dựng lại hàng của bước S13 phát ra `"".join(các thẻ ô)`, nghĩa là nó BỎ mọi
+        nội dung không phải thẻ ô nằm trong hàng. Muốn bỏ qua một hàng mà không đổi byte
+        thì phải chắc thân hàng đúng bằng các thẻ ô nối liền nhau. Hai phép kiểm ở đây
+        (cùng với cổng "không có khoảng trắng giữa các thẻ" ở chỗ gọi) bắt được mọi dạng
+        thực tế; lược đồ XLSX cũng chỉ cho phép `<c>` nằm trong `<row>`.
+        """
+        bounds = self._rows.get(row_number)
+        if bounds is None:
+            return False
+        start, end = bounds
+        if not self._xml.startswith("<c", start):
+            return False
+        after = self._xml[start + 2:start + 3]
+        if after.isalnum() or after == "_":
+            return False
+        close = self._xml.rfind("</row>", start, end)
+        if close < 0:
+            return False
+        return self._xml.endswith("</c>", 0, close) or self._xml.endswith("/>", 0, close)
+
+    def locate(self, coords) -> list[tuple[str, tuple[int, int, int | None, int | None, int]]] | None:
+        """Các toạ độ CÓ trong đầu ra, theo thứ tự tài liệu. None = phải dùng lượt quét cũ.
+
+        Trả None khi ô trong một hàng không xếp theo thứ tự cột: lúc đó vị trí tìm được
+        không còn tăng dần nên không thể ghép lại kết quả bằng cách cắt chuỗi.
+        """
+        by_row: dict[int, list[tuple[int, str]]] = {}
+        for coord in coords:
+            split = _COORD_SPLIT_RE.fullmatch(coord)
+            if split is not None:
+                by_row.setdefault(int(split.group(2)), []).append((_column_index_fast(split.group(1)), coord))
+        found: list[tuple[str, tuple[int, int, int | None, int | None, int]]] = []
+        for row_number in sorted(by_row):
+            bounds = self._rows.get(row_number)
+            if bounds is None:
+                continue  # hàng không có trong đầu ra
+            row_start, row_end = bounds
+            cursor = row_start
+            for _column, coord in sorted(by_row[row_number]):
+                span = self._cell_span(coord, cursor, row_end)
+                if span is None:
+                    if self._cell_span(coord, row_start, cursor) is not None:
+                        return None  # ô nằm trước con trỏ → hàng không theo thứ tự cột
+                    continue
+                cursor = span[4]
+                found.append((coord, span))
+        return found
 
 
 _VND_FORMULA_RE = re.compile(r"^=?\s*(?:_xll\.)?VND\s*\(", re.IGNORECASE)
@@ -4426,6 +4709,100 @@ def _restore_structured_formula_cells_step(
             replacements[out_path] = next_xml
 
 
+def _parse_cell_rst_full(raw: str) -> tuple[str | None, str, str]:
+    """Quét toàn bộ thuộc tính của thẻ mở ô <c ...> để đọc (r, s, t).
+
+    Dùng làm đường lùi khi thẻ ô không khớp đường nhanh (ví dụ: dùng nháy đơn, có
+    khoảng trắng lạ, thuộc tính khác, trùng tên thuộc tính, hoặc chứa thực thể XML).
+    Giữ đúng 100% ngữ nghĩa của _xml_attrs():
+      - nháy kép (\"...\") và nháy đơn ('...')
+      - trùng tên lấy lần CUỐI (lần quét sau ghi đè lần trước)
+      - giải thực thể khi có '&' (_unescape_xml)
+      - khoảng trắng quanh '=' đúng tập [ \t\r\n]
+    """
+    if not raw:
+        return None, "", ""
+    r = None
+    s = ""
+    t = ""
+    n = len(raw)
+    i = 0
+    while i < n:
+        while i < n and raw[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        start_name = i
+        while i < n and (raw[i].isalnum() or raw[i] in "_:.-"):
+            i += 1
+        if start_name == i:
+            i += 1
+            continue
+        name = raw[start_name:i]
+        while i < n and raw[i] in " \t\r\n":
+            i += 1
+        if i >= n or raw[i] != "=":
+            continue
+        i += 1
+        while i < n and raw[i] in " \t\r\n":
+            i += 1
+        if i >= n:
+            break
+        q = raw[i]
+        if q != '"' and q != "'":
+            continue
+        i += 1
+        end = raw.find(q, i)
+        if end < 0:
+            break
+        val = raw[i:end]
+        i = end + 1
+        if "&" in val:
+            val = _unescape_xml(val)
+        if name == "r":
+            r = val
+        elif name == "s":
+            s = val
+        elif name == "t":
+            t = val
+    return r, s, t
+
+
+def _cell_attrs_r_s_t(raw: str) -> tuple[str | None, str, str]:
+    """Trích xuất 3 thuộc tính (r, s, t) từ thẻ mở ô <c ...> mà không dựng dict.
+
+    Đường nhanh: 99.99% thẻ ô XLSX chuẩn có dạng ` r=\"...\" s=\"...\" [t=\"...\"]` không
+    chứa thực thể '&'. Dùng str.startswith và str.find (hoàn toàn chạy trong C, không
+    cắt chuỗi trung gian, không phân bổ dict).
+    Đường lùi: _parse_cell_rst_full xử lý mọi biến thể cú pháp XML hợp lệ.
+    """
+    if raw.startswith(' r="'):
+        q1 = raw.find('"', 4)
+        if q1 > 0:
+            n = len(raw)
+            if q1 + 1 == n:
+                r = raw[4:q1]
+                if '&' not in r:
+                    return r, "", ""
+            elif raw.startswith(' s="', q1 + 1):
+                q2 = raw.find('"', q1 + 5)
+                if q2 > 0:
+                    if q2 + 1 == n:
+                        r = raw[4:q1]
+                        s = raw[q1 + 5:q2]
+                        if '&' not in r and '&' not in s:
+                            return r, s, ""
+                    elif raw.startswith(' t="', q2 + 1):
+                        q3 = raw.find('"', q2 + 5)
+                        if q3 + 1 == n:
+                            r = raw[4:q1]
+                            s = raw[q1 + 5:q2]
+                            t = raw[q2 + 5:q3]
+                            if '&' not in r and '&' not in s and '&' not in t:
+                                return r, s, t
+    return _parse_cell_rst_full(raw)
+
+
 def _restore_formula_results_and_missing_errors_step(
     xlsx_bytes: bytes, source_xlsx_bytes: bytes, replacements: dict[str, str], copier: "_SourceXfCopier | None"
 ) -> None:
@@ -4443,7 +4820,7 @@ def _restore_formula_results_and_missing_errors_step(
         for index, item in enumerate(shared_items):
             value = "".join(
                 _unescape_xml(text.group(1))
-                for text in re.finditer(r"<t\b[^>]*>([\s\S]*?)</t>", item, re.IGNORECASE)
+                for text in _CELL_T_TEXTS_RE.finditer(item)
             )
             source_shared_texts.append(value)
             if value and ("\n" in value or "\r" in value or not value.strip() or value.endswith("'")):
@@ -4461,23 +4838,36 @@ def _restore_formula_results_and_missing_errors_step(
         source_strings: dict[tuple[int, int], str] = {}
         source_styles: dict[str, int] = {}
         source_formula_cells: set[str] = set()
+        # Vòng này chạy MỘT LẦN MỖI Ô của tệp GỐC (1,5 triệu ô với lan14) và trước đây gọi
+        # 4–6 regex chưa biên dịch mỗi ô. Dùng mẫu biên dịch sẵn ở mức module; nội dung mẫu
+        # không đổi một ký tự.
         for match in cell_re.finditer(src_xml):
-            attrs = _xml_attrs(match.group(1)); coord = (attrs.get("r") or "").upper(); body = match.group(2) or ""
-            formula = re.search(r"<f\b[^>]*>([\s\S]*?)</f>", body, re.IGNORECASE)
-            formula_attrs = re.search(r"<f\b([^>]*)>", body, re.IGNORECASE)
-            value = re.search(r"<v\b[^>]*>([\s\S]*?)</v>", body, re.IGNORECASE)
+            r_val, s_val, t_val = _cell_attrs_r_s_t(match.group(1))
+            coord = r_val.upper() if r_val else ""
+            body = match.group(2) or ""
+            formula = _CELL_F_BODY_RE.search(body)
+            formula_attrs = _CELL_F_ATTRS_RE.search(body)
+            value = _CELL_V_ANY_TEXT_RE.search(body)
             if coord and formula and value:
+                attrs: dict[str, str] = {}
+                if r_val is not None:
+                    attrs["r"] = r_val
+                if s_val:
+                    attrs["s"] = s_val
+                if t_val:
+                    attrs["t"] = t_val
                 source[coord] = (attrs, formula.group(1), value.group(1), body)
-            if coord and formula and formula_attrs and not re.search(r'\bt="', formula_attrs.group(1), re.IGNORECASE):
+            if coord and formula and formula_attrs and not _CELL_T_ATTR_OPEN_RE.search(formula_attrs.group(1)):
                 source_formulas[coord] = formula.group(1)
             if coord and formula:
                 source_formula_cells.add(coord)
-            if coord and attrs.get("s", "").isdigit():
-                source_styles[coord] = int(attrs["s"])
-            if coord and not formula and attrs.get("t", "").lower() == "e" and value:
+            s_is_digit = s_val.isdigit()
+            if coord and s_is_digit:
+                source_styles[coord] = int(s_val)
+            kind = t_val.lower()
+            if coord and not formula and kind == "e" and value:
                 literal_errors[coord] = value.group(1).strip()
             if not formula:
-                kind = attrs.get("t", "").lower()
                 is_empty = False
                 string_value = None
                 if kind == "s" and value:
@@ -4489,20 +4879,20 @@ def _restore_formula_results_and_missing_errors_step(
                     except ValueError:
                         pass
                 elif kind == "inlinestr":
-                    texts = re.findall(r"<t\b[^>]*>([\s\S]*?)</t>", body, re.IGNORECASE)
+                    texts = _CELL_T_TEXTS_RE.findall(body)
                     is_empty = not texts or all(text == "" for text in texts)
                     string_value = "".join(_unescape_xml(text) for text in texts)
                 elif kind == "str" and value:
                     string_value = _unescape_xml(value.group(1))
                 if string_value and ("\n" in string_value or "\r" in string_value or not string_value.strip() or string_value.endswith("'")):
-                    coord_match = re.match(r"([A-Z]+)(\d+)", coord)
+                    coord_match = _COORD_SPLIT_RE.match(coord)
                     if coord_match:
                         column = 0
                         for char in coord_match.group(1):
                             column = column * 26 + ord(char) - 64
                         source_strings[(int(coord_match.group(2)), column)] = string_value
                 if is_empty:
-                    empty_cells[coord] = int(attrs["s"]) if attrs.get("s", "").isdigit() else None
+                    empty_cells[coord] = int(s_val) if s_is_digit else None
         source_repairs[sheet_name] = {
             "formulas": source_formulas,
             "literal_errors": literal_errors,
@@ -4513,16 +4903,52 @@ def _restore_formula_results_and_missing_errors_step(
         }
         if not source:
             continue
-        seen: set[str] = set()
-        def fix(match: re.Match[str]) -> str:
-            attrs = _xml_attrs(match.group(1)); coord = (attrs.get("r") or "").upper(); seen.add(coord)
-            item = source.get(coord); body = match.group(2) or ""
-            formula = re.search(r"<f\b[^>]*>([\s\S]*?)</f>", body, re.IGNORECASE)
-            if not item or not formula or re.sub(r"\s+", "", _unescape_xml(formula.group(1))).upper() != re.sub(r"\s+", "", _unescape_xml(item[1])).upper():
-                return match.group(0)
-            next_body = re.sub(r"<v\b[^>]*>[\s\S]*?</v>", lambda _m: f"<v>{item[2]}</v>", body, count=1, flags=re.IGNORECASE)
-            return f"<c{match.group(1)}>{next_body}</c>"
-        out_xml = cell_re.sub(fix, out_xml)
+
+        def repair(attrs: str, body: str, item: tuple) -> str | None:
+            """Ô đầu ra giữ đúng công thức của tệp gốc → trả lại giá trị đã tính của tệp gốc.
+
+            None = không phải sửa. Dùng CHUNG cho cả đường sửa đích danh và đường quét
+            từng ô, nên hai đường không thể lệch nhau về điều kiện sửa."""
+            formula = _CELL_F_BODY_RE.search(body)
+            if not formula or _WS_RUN_RE.sub("", _unescape_xml(formula.group(1))).upper() != _WS_RUN_RE.sub("", _unescape_xml(item[1])).upper():
+                return None
+            next_body = _CELL_V_BLOCK_RE.sub(lambda _m: f"<v>{item[2]}</v>", body, count=1)
+            return f"<c{attrs}>{next_body}</c>"
+
+        locator = _OutputCellLocator(out_xml)
+        located = locator.locate(source) if locator.available else None
+        if located is None:
+            # Đường lùi: đúng lượt quét cũ, một lần gọi hàm mỗi ô.
+            seen: set[str] = set()
+            def fix(match: re.Match[str]) -> str:
+                attrs = _xml_attrs(match.group(1)); coord = (attrs.get("r") or "").upper(); seen.add(coord)
+                item = source.get(coord)
+                if not item:
+                    return match.group(0)
+                next_cell = repair(match.group(1), match.group(2) or "", item)
+                return next_cell if next_cell is not None else match.group(0)
+            out_xml = cell_re.sub(fix, out_xml)
+        else:
+            # `seen` của bản cũ là MỌI toạ độ đầu ra, nhưng nó chỉ dùng ở đúng một chỗ:
+            # `if coord in seen` cho các toạ độ NẰM TRONG `source`. Vậy chỉ cần biết toạ độ
+            # nào của `source` có mặt ở đầu ra — và lượt tìm đích danh cho biết điều đó
+            # miễn phí, KHÔNG phải quét lại sheet lần nữa (nếu không thì chỉ là đổi chỗ
+            # chi phí chứ không phải tối ưu).
+            seen = {coord for coord, _span in located}
+            pieces: list[str] = []
+            cursor = 0
+            for coord, (tag_start, open_end, body_start, body_end, cell_end) in located:
+                if body_start is None:
+                    continue  # thẻ tự đóng: không có <f> nên bản cũ cũng giữ nguyên
+                next_cell = repair(out_xml[tag_start + 2:open_end], out_xml[body_start:body_end], source[coord])
+                if next_cell is None:
+                    continue
+                pieces.append(out_xml[cursor:tag_start])
+                pieces.append(next_cell)
+                cursor = cell_end
+            if pieces:
+                pieces.append(out_xml[cursor:])
+                out_xml = "".join(pieces)
         missing: dict[str, str] = {}
         for coord, (attrs, formula, value, _body) in source.items():
             if coord in seen or attrs.get("t", "").lower() != "e":
@@ -5108,7 +5534,7 @@ def parse_auto_rows_from_fods(fods_xml: str | None) -> dict[str, set[int]]:
     result: dict[str, set[int]] = {}
     if not fods_xml:
         return result
-    for match in re.finditer(r"<table:table\b([^>]*)>", fods_xml, re.IGNORECASE):
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", fods_xml, re.IGNORECASE):
         attrs = match.group(1)
         name_match = re.search(r'table:name="([^"]*)"', attrs)
         rows_match = re.search(r'vno:auto-rows="([^"]*)"', attrs)
@@ -5433,18 +5859,19 @@ def _preserve_external_formulas(
             sheet_preserved = [0]
 
             def rebuild(match: re.Match[str]) -> str:
+                # Chạy MỘT LẦN MỖI Ô (1.495.995 lần trên lan14) — mẫu biên dịch sẵn.
                 out_cell = match.group(0)
                 out_attrs = match.group(1) or ""
-                coord_match = re.search(r'\br="([^"]*)"', out_attrs)
+                coord_match = _CELL_R_ANY_ATTR_RE.search(out_attrs)
                 if not coord_match or coord_match.group(1) not in prepared:
                     return out_cell
                 # Nếu ô output hiện tại không còn thẻ <f> (nghĩa là công thức đã bị ngắt thành giá trị tĩnh),
                 # thì giữ nguyên ô output hiện tại, không khôi phục công thức liên kết cũ.
-                if not re.search(r'<f\b[^>]*>', out_cell, re.IGNORECASE):
+                if not _CELL_F_OPEN_RE.search(out_cell):
                     return out_cell
                 sheet_preserved[0] += 1
                 src_type, src_body = prepared[coord_match.group(1)]
-                style = re.search(r'\bs="([^"]*)"', out_attrs)
+                style = _CELL_S_ATTR_RE.search(out_attrs)
                 attrs = f' r="{coord_match.group(1)}"'
                 if style:
                     attrs += f' s="{style.group(1)}"'
@@ -5460,41 +5887,412 @@ def _preserve_external_formulas(
     return source_ext_count, total_preserved
 
 
-def _apply_accounting_number_formats_from_fods(
-    xlsx_bytes: bytes,
-    source_fods: str,
-    replacements: dict[str, str],
-    *,
-    include_excel_codes: bool = False,
+_ODF_TABLE_NS = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+_ODF_OFFICE_NS = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+_VNO_SHEET_NS = "https://vnoffice.vn/ns/spreadsheet/1.0"
+
+# Thuộc tính XML có thể dùng nháy đơn hay nháy kép, và giá trị trong nháy ĐƯỢC PHÉP
+# chứa '>' (XML chỉ cấm '<'). Đoạn này khớp danh sách thuộc tính mà vẫn nhảy qua mọi
+# '>' nằm trong nháy; viết dạng không nhập nhằng để không có backtracking bùng nổ.
+_FODS_ATTRS_PART = r'[^>"\']*(?:(?:"[^"]*"|\'[^\']*\')[^>"\']*)*'
+_FODS_ROOT_TAG_RE = re.compile(r"<[^\s/>]+" + _FODS_ATTRS_PART + ">")
+# `xmlns` / `xmlns:tiền-tố` = "uri"; chặn khớp vào đuôi một tên thuộc tính khác.
+# Lookbehind làm mất tối ưu "tiền tố hằng" của module re (quét từng ký tự, ~40 MB/s),
+# nên hai mẫu này chỉ dùng kiểu .match() tại vị trí do str.find() đưa tới.
+_FODS_NS_DECL_RE = re.compile(r'(?<![\w.:-])xmlns(?::([\w.-]+))?\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+_FODS_NS_DECL_HEAD_RE = re.compile(r"(?<![\w.:-])xmlns(?::[\w.-]+)?\s*=")
+# Mọi thẻ, kèm nhánh bỏ qua chú thích/CDATA/chỉ thị xử lý (3 nhánh đầu không có nhóm,
+# nên nhóm 1/2/3 luôn là dấu đóng / tên thẻ / danh sách thuộc tính).
+_FODS_ANY_TAG_RE = re.compile(
+    r"<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<[?!][^>]*>"
+    r"|<(/?)([^\s/>]+)(" + _FODS_ATTRS_PART + r")>"
+)
+_FODS_SCAN_PATTERN_CACHE: dict[tuple, tuple | None] = {}
+
+
+def _fods_root_tag(xml: str) -> re.Match[str] | None:
+    """Thẻ MỞ của phần tử gốc, bỏ qua `<?…?>`, `<!--…-->`, `<!DOCTYPE…>` ở đầu tệp."""
+    position = 0
+    while True:
+        at = xml.find("<", position)
+        if at < 0:
+            return None
+        nxt = xml[at + 1:at + 2]
+        if nxt == "?":
+            end = xml.find("?>", at + 2)
+            if end < 0:
+                return None
+            position = end + 2
+            continue
+        if nxt == "!":
+            if xml.startswith("<!--", at):
+                end = xml.find("-->", at + 4)
+                if end < 0:
+                    return None
+                position = end + 3
+                continue
+            end = xml.find(">", at + 2)
+            if end < 0:
+                return None
+            position = end + 1
+            continue
+        return _FODS_ROOT_TAG_RE.match(xml, at)
+
+
+def _fods_markup_islands_are_harmless(xml: str, guard: int) -> bool:
+    """Mọi chú thích XML / CDATA đều kết thúc trước vị trí `guard`?
+
+    ElementTree bỏ qua nội dung chú thích/CDATA còn lượt quét thì không. FODS do app
+    sinh có đúng MỘT chú thích ở đầu tệp (`<!--vno-document-properties-hex:…-->`) nằm
+    trước mọi thẻ bảng. `guard` là vị trí thẻ cấu trúc ĐẦU TIÊN, nên nếu một chú thích
+    có chứa thẻ cấu trúc thì thẻ đó chính là thẻ đầu tiên và vùng chú thích sẽ kết thúc
+    SAU `guard` → trả False, nhường DOM.
+    """
+    for opener, closer in (("<!--", "-->"), ("<![CDATA[", "]]>")):
+        at = xml.find(opener)
+        while 0 <= at < guard:
+            closed = xml.find(closer, at + len(opener))
+            if closed < 0 or closed + len(closer) > guard:
+                return False
+            at = xml.find(opener, closed + len(closer))
+        if at >= 0:
+            return False
+    return True
+
+
+def _fods_relevant_prefixes(xml: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]] | None:
+    """Tiền tố THẬT đang gắn với 3 URI cần đọc (table / office / vno), lấy từ thẻ gốc.
+
+    KHÔNG hard-code "table:": FODS của LibreOffice dùng `table:`/`office:` nhưng tệp
+    khác có thể dùng tiền tố khác hoặc gắn URI vào namespace mặc định. Trả về None khi
+    phạm vi namespace không còn phẳng (có khai báo xmlns sâu bên trong đổi nghĩa một
+    tiền tố ta đang quét) — lúc đó chỉ cây DOM mới hiểu đúng.
+    """
+    root_tag = _fods_root_tag(xml)
+    if root_tag is None:
+        return None
+    bindings: dict[str, str] = {}
+    for decl in _FODS_NS_DECL_RE.finditer(root_tag.group(0)):
+        raw = decl.group(2) if decl.group(2) is not None else (decl.group(3) or "")
+        bindings[decl.group(1) or ""] = _unescape_xml(raw)
+    wanted = (_ODF_TABLE_NS, _ODF_OFFICE_NS, _VNO_SHEET_NS)
+    found = {uri: tuple(prefix for prefix, bound in bindings.items() if bound == uri) for uri in wanted}
+    in_use = {prefix for group in found.values() for prefix in group}
+    # Khai báo xmlns SAU thẻ gốc: FODS thật chỉ khai báo lại y nguyên vài tiền tố ở đối
+    # tượng nhúng (vô hại). Đổi nghĩa tiền tố ta quét, hay gắn URI ta cần cho tiền tố
+    # mới, thì nhường cho DOM.
+    seen = 0
+    at = xml.find("xmlns", root_tag.end())
+    while at >= 0:
+        if _FODS_NS_DECL_HEAD_RE.match(xml, at) is not None:
+            seen += 1
+            if seen > 200:
+                return None
+            decl = _FODS_NS_DECL_RE.match(xml, at)
+            if decl is None:
+                return None  # khai báo xmlns mà không đọc được giá trị → nhường DOM
+            prefix = decl.group(1) or ""
+            raw = decl.group(2) if decl.group(2) is not None else (decl.group(3) or "")
+            uri = _unescape_xml(raw)
+            if bindings.get(prefix) != uri and (uri in wanted or prefix in in_use):
+                return None
+        at = xml.find("xmlns", at + 5)
+    return found[_ODF_TABLE_NS], found[_ODF_OFFICE_NS], found[_VNO_SHEET_NS]
+
+
+def _fods_scan_patterns(
+    table_prefixes: tuple[str, ...],
+    office_prefixes: tuple[str, ...],
+    vno_prefixes: tuple[str, ...],
+) -> tuple | None:
+    """Mẫu quét cho đúng bộ tiền tố của tệp này (biên dịch một lần rồi nhớ lại)."""
+    key = (table_prefixes, office_prefixes, vno_prefixes)
+    if key in _FODS_SCAN_PATTERN_CACHE:
+        return _FODS_SCAN_PATTERN_CACHE[key]
+    _FODS_SCAN_PATTERN_CACHE[key] = result = _build_fods_scan_patterns(*key)
+    return result
+
+
+def _build_fods_scan_patterns(
+    table_prefixes: tuple[str, ...],
+    office_prefixes: tuple[str, ...],
+    vno_prefixes: tuple[str, ...],
+) -> tuple | None:
+    def qnames(prefixes: tuple[str, ...], local: str) -> list[str]:
+        # Namespace mặc định (tiền tố rỗng) CHỈ áp cho tên THẺ.
+        return [f"{prefix}:{local}" if prefix else local for prefix in prefixes]
+
+    def sole_attr(prefixes: tuple[str, ...], local: str) -> str | None:
+        # Thuộc tính KHÔNG tiền tố thì không thuộc namespace nào (quy tắc XML), nên bỏ
+        # tiền tố rỗng — ElementTree cũng không thấy nó. Nhiều tiền tố cho cùng một URI
+        # thì tên thuộc tính không còn duy nhất → None để nhường cho DOM.
+        real = [prefix for prefix in prefixes if prefix]
+        if len(real) > 1:
+            return None
+        return f"{real[0]}:{local}" if real else ""
+
+    def alternation(names: list[str]) -> str:
+        # Tên dài đứng trước: `(?![-\w])` đã chặn `<table:table` khớp `<table:table-row`,
+        # nhưng thứ tự này giúp alternation không phải lùi lại.
+        return "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+
+    row_qnames = qnames(table_prefixes, "table-row")
+    table_qnames = qnames(table_prefixes, "table")
+    cell_qnames = qnames(table_prefixes, "table-cell") + qnames(table_prefixes, "covered-table-cell")
+    name_attr = sole_attr(table_prefixes, "name")
+    repeat_rows_attr = sole_attr(table_prefixes, "number-rows-repeated")
+    repeat_cols_attr = sole_attr(table_prefixes, "number-columns-repeated")
+    value_type_attr = sole_attr(office_prefixes, "value-type")
+    number_format_attr = sole_attr(vno_prefixes, "number-format")
+    if None in (name_attr, repeat_rows_attr, repeat_cols_attr, value_type_attr, number_format_attr):
+        return None
+
+    struct_re = re.compile(
+        r"<(/?)(" + alternation(row_qnames + table_qnames) + r")(?![-\w])(" + _FODS_ATTRS_PART + r")>"
+    )
+    # Hàng có bảng/hàng lồng bên trong thì không thể đếm cột bằng cách đếm thẻ ô.
+    nested_re = re.compile(r"<(?:" + alternation(table_qnames + row_qnames) + r")(?![-\w])")
+
+    def attr_branch(attr_name: str) -> str:
+        # Thiếu tiền tố cho URI này thì thuộc tính không thể tồn tại; `(?!)` giữ nguyên
+        # số thứ tự nhóm mà không bao giờ khớp.
+        head = re.escape(attr_name) if attr_name else r"(?!)x"
+        return head + r'\s*=\s*(?:"([^"]*)"|\'([^\']*)\')'
+
+    # Một mẫu duy nhất đọc cả 3 thuộc tính của thẻ ô, bất kể thứ tự thuộc tính: vòng
+    # lặp thuộc tính chạy trong C, Python chỉ trả giá một lần lặp cho mỗi ô. Nhánh
+    # cuối nuốt mọi thuộc tính khác (giá trị trong nháy nên '>' bên trong vô hại).
+    cell_re = re.compile(
+        r"<(?:" + alternation(cell_qnames) + r")(?![-\w])(?:\s+(?:"
+        + attr_branch(number_format_attr)
+        + r"|" + attr_branch(repeat_cols_attr)
+        + r"|" + attr_branch(value_type_attr)
+        + r"|[^\s=/>]+\s*=\s*(?:\"[^\"]*\"|'[^']*')))*\s*/?>"
+    )
+    return (
+        struct_re,
+        frozenset(row_qnames),
+        cell_re,
+        nested_re,
+        tuple(f"<{name}" for name in cell_qnames),
+        frozenset(cell_qnames),
+        name_attr,
+        repeat_rows_attr,
+        repeat_cols_attr,
+        value_type_attr,
+        number_format_attr,
+    )
+
+
+def _fods_repeat_value(raw: str | None) -> int:
+    """Giống `max(1, int(node.get(attr, "1") or "1"))` của bản DOM (nhận giá trị đã giải thực thể)."""
+    if not raw:
+        return 1
+    return max(1, int(_unescape_xml(raw) or "1"))
+
+
+def _fods_record_cell(
+    records: list,
+    assignments: list[tuple[str, int]],
+    column_number: int,
+    column_repeat: int,
+    raw_format: str | None,
+    raw_value_type: str | None,
+    cache: dict[str, str],
 ) -> None:
-    """Restore exact Excel codes and synthesize new Accounting codes."""
+    """Một ô vào danh sách, đúng điều kiện `if raw_format and sheet_name` của bản DOM."""
+    if not raw_format:
+        return
+    # number-format là JSON nên luôn có `&quot;` → phải giải thực thể y như ElementTree
+    # làm. Một bảng tính chỉ có vài chục định dạng khác nhau nhưng hàng trăm nghìn ô, nên
+    # nhớ lại kết quả: giải thực thể là 5 lần str.replace, tốn ~5 µs mỗi ô nếu làm lại.
+    unescaped = cache.get(raw_format)
+    if unescaped is None:
+        unescaped = _unescape_xml(raw_format)
+        if len(cache) < 4096:
+            cache[raw_format] = unescaped
+    if not unescaped:
+        return
+    # `cell.get(office:value-type) != "string"`: thiếu thuộc tính → None != "string" → True.
+    numeric_cell = True if raw_value_type is None else _unescape_xml(raw_value_type) != "string"
+    for sheet_name, row_number in assignments:
+        records.append((sheet_name, column_number, column_repeat, row_number, unescaped, numeric_cell))
+
+
+def _fods_collect_row_cells_deep(
+    xml: str, start: int, end: int, assignments: list[tuple[str, int]], records: list,
+    patterns: tuple, cache: dict[str, str],
+) -> bool:
+    """Ô con TRỰC TIẾP của một hàng, có đếm độ sâu (dùng khi hàng chứa bảng lồng)."""
+    (_struct_re, _row_qnames, _cell_re, _nested_re, _cell_literals, cell_names,
+     _name_attr, _repeat_rows_attr, repeat_cols_attr, value_type_attr, number_format_attr) = patterns
+    column_number = 1
+    depth = 0
+    for match in _FODS_ANY_TAG_RE.finditer(xml, start, end):
+        name = match.group(2)
+        if name is None:
+            continue  # chú thích / CDATA / chỉ thị xử lý
+        if match.group(1):
+            depth -= 1
+            if depth < 0:
+                return False  # thẻ đóng không có thẻ mở → XML không cân, nhường DOM
+            continue
+        attrs = match.group(3)
+        if depth == 0 and name in cell_names:
+            column_repeat = _fods_repeat_value(_quoted_attr(attrs, repeat_cols_attr) if repeat_cols_attr else None)
+            _fods_record_cell(
+                records,
+                assignments,
+                column_number,
+                column_repeat,
+                _quoted_attr(attrs, number_format_attr) if number_format_attr else None,
+                _quoted_attr(attrs, value_type_attr) if value_type_attr else None,
+                cache,
+            )
+            column_number += column_repeat
+        if not (attrs[-1:] == "/" or attrs.rstrip()[-1:] == "/"):
+            depth += 1
+    return True
+
+
+def _fods_collect_row_cells(
+    xml: str, start: int, end: int, assignments: list[tuple[str, int]], records: list,
+    patterns: tuple, cache: dict[str, str],
+) -> bool:
+    (_struct_re, _row_qnames, cell_re, nested_re, cell_literals, _cell_names,
+     _name_attr, _repeat_rows_attr, _repeat_cols_attr, _value_type_attr, _number_format_attr) = patterns
+    # Ô chỉ vào danh sách khi có thuộc tính {vno}number-format. Tên thuộc tính XML không
+    # thể viết bằng thực thể và phần cục bộ luôn là "number-format" dù tiền tố nào, nên
+    # phép tìm này không bỏ sót hàng nào — và nó bỏ qua được gần hết các hàng.
+    if not assignments or xml.find("number-format", start, end) < 0:
+        return True
+    if nested_re.search(xml, start, end) is not None:
+        # Bảng lồng trong một ô (bảng dữ liệu của biểu đồ, kéo theo cả hàng lồng) → phải
+        # đếm độ sâu mới biết ô nào là con trực tiếp của hàng.
+        return _fods_collect_row_cells_deep(xml, start, end, assignments, records, patterns, cache)
+    mark = len(records)
+    column_number = 1
+    matched = 0
+    for match in cell_re.finditer(xml, start, end):
+        matched += 1
+        raw_format, raw_format_alt, raw_repeat, raw_repeat_alt, raw_type, raw_type_alt = match.group(1, 2, 3, 4, 5, 6)
+        column_repeat = _fods_repeat_value(raw_repeat if raw_repeat is not None else raw_repeat_alt)
+        if raw_format is None:
+            raw_format = raw_format_alt
+        if raw_format:
+            _fods_record_cell(
+                records,
+                assignments,
+                column_number,
+                column_repeat,
+                raw_format,
+                raw_type if raw_type is not None else raw_type_alt,
+                cache,
+            )
+        column_number += column_repeat
+    # Không có bảng lồng thì MỌI thẻ ô trong hàng là con trực tiếp, nên số thẻ ô đếm
+    # bằng chuỗi phải bằng số lần mẫu khớp. Lệch nghĩa là có thẻ ô mẫu không đọc được
+    # (cú pháp thuộc tính lạ) → số cột sẽ sai, bỏ kết quả và đi đường đếm độ sâu.
+    if matched != sum(xml.count(literal, start, end) for literal in cell_literals):
+        del records[mark:]
+        return _fods_collect_row_cells_deep(xml, start, end, assignments, records, patterns, cache)
+    return True
+
+
+def _fods_number_format_cells_scan(xml: str) -> list | None:
+    """Thu thập ô mang vno:number-format bằng MỘT lượt quét chuỗi, không dựng DOM.
+
+    Trả về danh sách bản ghi theo đúng thứ tự bản DOM sinh ra, hoặc None khi lượt quét
+    không dám chắc (lúc đó hàm gọi dùng lại đường DOM).
+
+    Hành vi phải giữ y nguyên của bản DOM:
+      * `root.iter(table_tag)` đi vào CẢ bảng lồng trong ô (bảng dữ liệu biểu đồ), và
+        `table.iter(row_tag)` của bảng ngoài đếm cả hàng của bảng lồng đó → ngăn xếp
+        bảng đang mở ở đây làm đúng vậy: mỗi hàng tăng số hàng của MỌI bảng đang mở và
+        được ghi nhận một lần cho từng bảng.
+      * `table.iter(row_tag)` lấy hàng ở MỌI độ sâu (kể cả trong
+        `<table:table-header-rows>` / `<table:table-row-group>`) → lượt quét không
+        giới hạn độ sâu của hàng.
+      * `for cell in list(row)` chỉ lấy con TRỰC TIẾP → xem `_fods_collect_row_cells`.
+    """
+    prefixes = _fods_relevant_prefixes(xml)
+    if prefixes is None:
+        return None
+    table_prefixes, office_prefixes, vno_prefixes = prefixes
+    if not table_prefixes or not any(vno_prefixes):
+        # Không có bảng nào, hoặc URI vno không gắn với tiền tố nào (thuộc tính không
+        # tiền tố thì không thuộc namespace nào) → ElementTree cũng không thấy ô nào.
+        return []
+    patterns = _fods_scan_patterns(table_prefixes, office_prefixes, vno_prefixes)
+    if patterns is None:
+        return None
+    struct_re, row_qnames, _cell_re, _nested_re, _cell_literals, _cell_names, name_attr, repeat_rows_attr = patterns[:8]
+    first_struct = struct_re.search(xml)
+    if first_struct is None:
+        return []  # không có thẻ bảng/hàng nào
+    if not _fods_markup_islands_are_harmless(xml, first_struct.start()):
+        return None
+
+    records: list = []
+    cache: dict[str, str] = {}       # giá trị number-format đã giải thực thể
+    tables: list[list] = []          # [tên sheet, số hàng đã đi qua] cho từng bảng đang mở
+    rows: list[tuple[int, list]] = []  # (vị trí sau thẻ mở, số hàng đã gán cho từng bảng)
+    for match in struct_re.finditer(xml):
+        is_row = match.group(2) in row_qnames
+        if match.group(1):
+            if is_row:
+                if not rows:
+                    return None  # thẻ đóng không có thẻ mở → nhường DOM
+                content_start, assignments = rows.pop()
+                if not _fods_collect_row_cells(xml, content_start, match.start(), assignments, records, patterns, cache):
+                    return None
+            else:
+                if not tables:
+                    return None
+                tables.pop()
+            continue
+        attrs = match.group(3)
+        # Thẻ tự đóng `<table:table-cell …/>` so với thẻ có nội dung: dấu '/' cuối nằm
+        # trong nhóm thuộc tính (có thể còn khoảng trắng phía sau).
+        self_closing = attrs[-1:] == "/" or attrs.rstrip()[-1:] == "/"
+        if is_row:
+            row_repeat = _fods_repeat_value(_quoted_attr(attrs, repeat_rows_attr) if repeat_rows_attr else None)
+            # Bản DOM lấy row_number TRƯỚC rồi mới `+= row_repeat`, và hàng của bảng
+            # lồng được `iter` trả về SAU hàng chứa nó → cộng ngay tại thẻ mở là đúng.
+            assignments = [(table[0], table[1]) for table in tables]
+            for table in tables:
+                table[1] += row_repeat
+            if not self_closing:
+                rows.append((match.end(), assignments))
+        elif not self_closing:
+            sheet_name = _unescape_xml(_quoted_attr(attrs, name_attr) or "") if name_attr else ""
+            if sheet_name and any(sheet_name == table[0] for table in tables):
+                # Bảng lồng trùng tên với bảng tổ tiên: bản DOM xử lý xong bảng ngoài
+                # rồi mới tới bảng trong, còn lượt quét ghi xen kẽ theo thứ tự tài liệu
+                # → khóa trùng có thể lấy giá trị khác. Nhường cho DOM.
+                return None
+            tables.append([sheet_name, 0])
+    if tables or rows:
+        return None  # thẻ mở chưa đóng → nhường DOM
+    return records
+
+
+def _fods_number_format_cells_dom(source_fods) -> list:
+    """Cách thu thập cũ bằng ElementTree — giữ làm đường lùi cho tệp lượt quét không dám chắc."""
     try:
         root = ET.fromstring(source_fods)
     except (ET.ParseError, TypeError):
-        return
-
-    table_ns = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
-    vno_ns = "https://vnoffice.vn/ns/spreadsheet/1.0"
-    office_ns = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
-    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-    rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    table_tag = f"{{{table_ns}}}table"
-    row_tag = f"{{{table_ns}}}table-row"
-    cell_tags = {f"{{{table_ns}}}table-cell", f"{{{table_ns}}}covered-table-cell"}
-    repeat_rows_attr = f"{{{table_ns}}}number-rows-repeated"
-    repeat_cols_attr = f"{{{table_ns}}}number-columns-repeated"
-    number_format_attr = f"{{{vno_ns}}}number-format"
-
-    def column_name(number: int) -> str:
-        label = ""
-        while number:
-            number, remainder = divmod(number - 1, 26)
-            label = chr(65 + remainder) + label
-        return label
-
-    target_cells: dict[str, dict] = {}
+        return []
+    table_tag = f"{{{_ODF_TABLE_NS}}}table"
+    row_tag = f"{{{_ODF_TABLE_NS}}}table-row"
+    cell_tags = {f"{{{_ODF_TABLE_NS}}}table-cell", f"{{{_ODF_TABLE_NS}}}covered-table-cell"}
+    repeat_rows_attr = f"{{{_ODF_TABLE_NS}}}number-rows-repeated"
+    repeat_cols_attr = f"{{{_ODF_TABLE_NS}}}number-columns-repeated"
+    number_format_attr = f"{{{_VNO_SHEET_NS}}}number-format"
+    value_type_attr = f"{{{_ODF_OFFICE_NS}}}value-type"
+    records: list = []
     for table in root.iter(table_tag):
-        sheet_name = table.get(f"{{{table_ns}}}name", "")
+        sheet_name = table.get(f"{{{_ODF_TABLE_NS}}}name", "")
         row_number = 0
         for row in table.iter(row_tag):
             row_repeat = max(1, int(row.get(repeat_rows_attr, "1") or "1"))
@@ -5505,27 +6303,86 @@ def _apply_accounting_number_formats_from_fods(
                 column_repeat = max(1, int(cell.get(repeat_cols_attr, "1") or "1"))
                 raw_format = cell.get(number_format_attr)
                 if raw_format and sheet_name:
-                    try:
-                        config = json.loads(raw_format)
-                    except (json.JSONDecodeError, TypeError):
-                        config = {}
-                    # Ô kiểu chữ (value-type="string") giữ General như file gốc
-                    # (LibreOffice gán N0 cho một số ô chữ → nếu ghi lại sẽ đổi General thành "0;0;0;@").
-                    numeric_cell = cell.get(f"{{{office_ns}}}value-type") != "string"
-                    # excelCodeInferred: mã do app tự suy ra từ kiểu số mặc định của LibreOffice (không có trong file gốc) → không ghi lại.
-                    code = str(config.get("excelCode") or "") if include_excel_codes and numeric_cell and not config.get("excelCodeInferred") else ""
-                    restored = bool(code)
-                    if not code and config.get("category") == "accounting" and not config.get("excelCode") and not config.get("odf"):
-                        decimals = max(0, min(30, int(config.get("decimals", 2))))
-                        number = "#,##" + "0" + ("." + "0" * decimals if decimals else "")
-                        symbol = str(config.get("currencySymbol") or "₫")
-                        currency = f"[${symbol}]" if symbol in {"₫", "$", "€", "£", "¥"} else f'"{symbol}"'
-                        code = f'_(* {number} {currency}_);_(* ({number} {currency})_);_(* "-"?? {currency}_);_(@_)'
-                    if code:
-                        for offset in range(column_repeat):
-                            target_cells[f"{sheet_name}!{column_name(column_number + offset)}{row_number + 1}"] = {"code": code, "restored": restored}
+                    records.append((
+                        sheet_name,
+                        column_number,
+                        column_repeat,
+                        row_number,
+                        raw_format,
+                        cell.get(value_type_attr) != "string",
+                    ))
                 column_number += column_repeat
             row_number += row_repeat
+    return records
+
+
+def _apply_accounting_number_formats_from_fods(
+    xlsx_bytes: bytes,
+    source_fods: str,
+    replacements: dict[str, str],
+    *,
+    include_excel_codes: bool = False,
+) -> None:
+    """Restore exact Excel codes and synthesize new Accounting codes."""
+    # Chặn sớm: ô chỉ vào `target_cells` khi có thuộc tính `{vno}number-format`, và hàm
+    # thoát ngay ở `if not target_cells`. Tên thuộc tính XML không thể viết bằng thực thể
+    # và phần cục bộ luôn là `number-format` dù tiền tố nào, nên phép tìm chuỗi này không
+    # bỏ sót trường hợp nào.
+    # Chỉ chặn với chuỗi: ET.fromstring() cũng nhận bytes, nên đầu vào khác str vẫn đi
+    # đúng đường cũ.
+    if isinstance(source_fods, str) and "number-format" not in source_fods:
+        return
+    # Bản cũ dựng cây DOM cho CẢ chuỗi FODS (321 MB của lan14: ~11 s và vài GB bộ nhớ)
+    # chỉ để đọc 5 thuộc tính trên 3 loại thẻ. `_fods_number_format_cells_scan()` làm
+    # đúng việc đó bằng một lượt quét chuỗi; nó trả None khi gặp tệp không dám chắc
+    # (xem phần ghi chú của nó) và lúc đó ta dùng lại đúng đường DOM cũ.
+    records = None
+    if isinstance(source_fods, str):
+        try:
+            records = _fods_number_format_cells_scan(source_fods)
+        except ValueError:
+            # `int()` trên số lặp không phải số: bản DOM cũng vỡ y như vậy ở cùng chỗ,
+            # nên để đường DOM phát lại đúng lỗi đó thay vì đoán.
+            records = None
+    if records is None:
+        records = _fods_number_format_cells_dom(source_fods)
+
+    def column_name(number: int) -> str:
+        label = ""
+        while number:
+            number, remainder = divmod(number - 1, 26)
+            label = chr(65 + remainder) + label
+        return label
+
+    target_cells: dict[str, dict] = {}
+    # Một bảng tính chỉ có vài chục định dạng số khác nhau nhưng hàng trăm nghìn ô mang
+    # định dạng (lan14: 220.843 bản ghi, ~30 chuỗi JSON khác nhau). Nhớ lại kết quả phân
+    # tích theo chuỗi thô; `config` chỉ được ĐỌC bằng .get() nên dùng chung là an toàn.
+    configs: dict[str, dict] = {}
+    for sheet_name, column_number, column_repeat, row_number, raw_format, numeric_cell in records:
+        if raw_format in configs:
+            config = configs[raw_format]
+        else:
+            try:
+                config = json.loads(raw_format)
+            except (json.JSONDecodeError, TypeError):
+                config = {}
+            if len(configs) < 4096:
+                configs[raw_format] = config
+        # Ô kiểu chữ (value-type="string") giữ General như file gốc
+        # (LibreOffice gán N0 cho một số ô chữ → nếu ghi lại sẽ đổi General thành "0;0;0;@").
+        # excelCodeInferred: mã do app tự suy ra từ kiểu số mặc định của LibreOffice (không có trong file gốc) → không ghi lại.
+        code = str(config.get("excelCode") or "") if include_excel_codes and numeric_cell and not config.get("excelCodeInferred") else ""
+        restored = bool(code)
+        if not code and config.get("category") == "accounting" and not config.get("excelCode") and not config.get("odf"):
+            decimals = max(0, min(30, int(config.get("decimals", 2))))
+            number = "#,##" + "0" + ("." + "0" * decimals if decimals else "")
+            symbol = str(config.get("currencySymbol") or "₫")
+            currency = f"[${symbol}]" if symbol in {"₫", "$", "€", "£", "¥"} else f'"{symbol}"'
+            code = f'_(* {number} {currency}_);_(* ({number} {currency})_);_(* "-"?? {currency}_);_(@_)'
+        if code:
+            for offset in range(column_repeat):
+                target_cells[f"{sheet_name}!{column_name(column_number + offset)}{row_number + 1}"] = {"code": code, "restored": restored}
 
     if not target_cells:
         return
@@ -5955,8 +6812,15 @@ def _clear_print_areas_from_fods(
     xlsx_bytes: bytes, source_fods: str | None, replacements: dict[str, str]
 ) -> None:
     """Remove source Print_Area names explicitly cleared in the VN Sheet UI."""
+    # Chặn sớm: cả hàm chỉ sinh thay đổi khi `cleared` khác rỗng, mà `cleared` chỉ lớn lên
+    # từ thuộc tính `vno:clear-print-area`. Tên thuộc tính XML phân biệt chữ hoa/thường và
+    # phép tra `attrs.get("vno:clear-print-area")` bên dưới cũng đúng-chữ, nên một lần
+    # `str.find` đúng-chữ KHÔNG hẹp hơn vòng lặp cũ — chỉ bỏ công quét vô ích (lan14: FODS
+    # 321 MB không có dấu hiệu này, vòng lặp cũ vẫn chạy hết file).
+    if not source_fods or "vno:clear-print-area" not in source_fods:
+        return
     cleared = set()
-    for match in re.finditer(r"<table:table\b([^>]*)>", source_fods or "", re.IGNORECASE):
+    for match in re.finditer(r"<table:table(?![-\w])([^>]*)>", source_fods or "", re.IGNORECASE):
         attrs = _xml_attrs(match.group(1))
         if attrs.get("vno:clear-print-area", "").lower() == "true" and attrs.get("table:name"):
             cleared.add(_unescape_xml(attrs["table:name"]))
@@ -6135,6 +6999,27 @@ def _fods_pivot_charts(source_fods: str | None) -> dict[str, list[str]]:
     return result
 
 
+# Sheet lớn: ElementTree cả worksheet (lan06 sheet3 = 76 MB) chỉ để lấy r:id của <drawing> mất ~3 s.
+# Dưới ngưỡng này vẫn parse như cũ để các bài test nhỏ đếm đúng một lần fromstring.
+_DRAWING_INDEX_REGEX_MIN_BYTES = 512 * 1024
+_DRAWING_TAG_RE = re.compile(br"<(?:[\w.-]+:)?drawing\b([^>]*)>", re.IGNORECASE)
+_DRAWING_ID_RE = re.compile(
+    br"(?:^|[\s])(?:[\w.-]+:)?id\s*=\s*([\"'])([^\"']*)\1",
+    re.IGNORECASE,
+)
+
+
+def _drawing_rid_from_sheet_bytes(data: bytes) -> str:
+    """r:id của thẻ drawing đầu tiên. Cùng thẻ mà ElementTree gặp trước khi vào sheetData."""
+    match = _DRAWING_TAG_RE.search(data)
+    if not match:
+        return ""
+    found = _DRAWING_ID_RE.search(match.group(1))
+    if not found:
+        return ""
+    return found.group(2).decode("utf-8", errors="replace")
+
+
 def _xlsx_sheet_drawing_rids(xlsx_bytes: bytes) -> dict[str, tuple[str, str]] | None:
     """Cache worksheet drawing relationship IDs unless the shared path is disabled."""
     if os.environ.get("VNO_XLSX_SHARED_DRAWING_INDEX") == "0":
@@ -6144,20 +7029,25 @@ def _xlsx_sheet_drawing_rids(xlsx_bytes: bytes) -> dict[str, tuple[str, str]] | 
         return cached
     result: dict[str, tuple[str, str]] = {}
     try:
-        with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as package:
-            for sheet_name, sheet_part in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
+        for sheet_name, sheet_part in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
+            data = read_zip_entry(xlsx_bytes, sheet_part)
+            if not data:
+                continue
+            if len(data) >= _DRAWING_INDEX_REGEX_MIN_BYTES:
+                drawing_rid = _drawing_rid_from_sheet_bytes(data)
+            else:
                 try:
-                    sheet_root = ET.fromstring(package.read(sheet_part))
-                except (KeyError, ET.ParseError):
+                    sheet_root = ET.fromstring(data)
+                except ET.ParseError:
                     result = None
                     break
                 drawing_rid = next((
                     value for node in sheet_root.iter() if node.tag.rsplit("}", 1)[-1] == "drawing"
                     for key, value in node.attrib.items() if key.rsplit("}", 1)[-1] == "id"
                 ), "")
-                if drawing_rid:
-                    result[sheet_name] = (sheet_part, drawing_rid)
-    except (OSError, zipfile.BadZipFile):
+            if drawing_rid:
+                result[sheet_name] = (sheet_part, drawing_rid)
+    except (OSError, zipfile.BadZipFile, ValueError):
         result = None
     _index_memo_put("sheet_drawing_rids", xlsx_bytes, result)
     return result
@@ -6589,6 +7479,13 @@ def _normalize_scatter_chart_markers(xlsx_bytes: bytes, replacements: dict[str, 
 
 
 def _apply_sheet_chart_features_from_fods(xlsx_bytes: bytes, source_fods: str | None, replacements: dict[str, str]) -> None:
+    # Chặn sớm: `_fods_chart_features()` chỉ trả về dữ liệu cho các khung <draw:frame>
+    # có biểu đồ bên trong, nhưng mở đầu bằng ET.fromstring() dựng cây DOM cho CẢ chuỗi
+    # FODS (lan14 321 MB ~ 11 s) rồi trả về rỗng. Tên phần tử XML không thể viết bằng
+    # thực thể (&...;) nên FODS không chứa chuỗi "frame" thì chắc chắn không có khung nào.
+    # Chỉ chặn với chuỗi: ET.fromstring() cũng nhận bytes, đầu vào khác str đi đường cũ.
+    if not source_fods or (isinstance(source_fods, str) and "frame" not in source_fods):
+        return
     features_by_sheet = _fods_chart_features(source_fods)
     if not features_by_sheet:
         return
@@ -6845,10 +7742,7 @@ def overlay_sheet_xlsx_print_options(xlsx_bytes: bytes, fods_xml: str | None) ->
     xml = fods_xml or ""
     by_sheet: dict[str, dict] = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        options = parse_print_options_from_sheet_xml(entry_bytes.decode("utf-8", errors="replace"))
+        options = parse_print_options_from_sheet_xml(_worksheet_shell(xlsx_bytes, entry_path))
         if options:
             by_sheet[sheet_name] = options
     return apply_print_options_to_fods(xml, by_sheet)
@@ -6982,9 +7876,9 @@ def apply_page_setup_metadata_to_fods(fods_xml: str, metadata_by_sheet: dict[str
 def overlay_sheet_xlsx_page_setup(xlsx_bytes: bytes, fods_xml: str | None) -> str:
     metadata = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        raw = read_zip_entry(xlsx_bytes, entry_path)
-        if raw:
-            parsed = parse_page_setup_metadata_from_sheet_xml(raw.decode("utf-8", errors="replace"))
+        shell = _worksheet_shell(xlsx_bytes, entry_path)
+        if shell:
+            parsed = parse_page_setup_metadata_from_sheet_xml(shell)
             if parsed:
                 metadata[sheet_name] = parsed
     return apply_page_setup_metadata_to_fods(fods_xml or "", metadata)
@@ -7285,6 +8179,15 @@ def _apply_pivot_chart_links_from_fods(
 ) -> None:
     """Bind exported PivotCharts to LibreOffice's existing PivotTable parts."""
     if not workbook_filename:
+        return
+    # Chặn sớm: hàm chỉ làm việc khi có ít nhất một pivot-id khác rỗng, và pivot-id chỉ
+    # được ghi nhận cho khung có `chart-kind="pivot"` (xem `_fods_pivot_charts()`). Vậy
+    # thiếu chuỗi "chart-kind" là chắc chắn trả về ngay ở điều kiện dưới — nhưng
+    # `_fods_pivot_charts()` lại ET.fromstring() cả FODS trước khi biết điều đó
+    # (lan14: thêm ~11 s cho 0 byte thay đổi). Tên thuộc tính XML không viết bằng
+    # thực thể nên phép tìm chuỗi này không bỏ sót trường hợp nào.
+    # Chỉ chặn với chuỗi: ET.fromstring() cũng nhận bytes, đầu vào khác str đi đường cũ.
+    if not source_fods or (isinstance(source_fods, str) and "chart-kind" not in source_fods):
         return
     charts_by_sheet = _fods_pivot_charts(source_fods)
     if not any(any(pivot_id for pivot_id in ids) for ids in charts_by_sheet.values()):
@@ -8953,9 +9856,38 @@ def postprocess_sheet_xlsx(
     return patch_ooxml_zip(xlsx_bytes, replacements)
 
 
+# Một lần mở XLSX đọc đi đọc lại cùng một sheet (lan06: sheet3 ~76 MB, hơn mười helper).
+# Cache theo đúng đối tượng bytes đang mở; đổi file là bỏ. Không giữ sau khi overlay trả về.
+_ZIP_ENTRY_CACHE_LOCK = threading.Lock()
+_ZIP_ENTRY_CACHE_BLOB: bytes | None = None
+_ZIP_ENTRY_CACHE: dict[str, bytes] = {}
+# Vỏ worksheet: bỏ phần thân sheetData. Lề, pane, page setup, autofilter, scenarios,
+# tab color, conditional formatting nằm ngoài sheetData. Giải nén 76 MB một lần thay vì mười lần.
+_ZIP_SHELL_CACHE: dict[str, str] = {}
+
+
+def _clear_zip_entry_cache() -> None:
+    global _ZIP_ENTRY_CACHE_BLOB, _ZIP_ENTRY_CACHE, _ZIP_SHELL_CACHE
+    with _ZIP_ENTRY_CACHE_LOCK:
+        _ZIP_ENTRY_CACHE_BLOB = None
+        _ZIP_ENTRY_CACHE = {}
+        _ZIP_SHELL_CACHE = {}
+
+
 def _read_zip_entry(zip_bytes: bytes, entry_name: str) -> bytes:
+    global _ZIP_ENTRY_CACHE_BLOB, _ZIP_ENTRY_CACHE, _ZIP_SHELL_CACHE
+    with _ZIP_ENTRY_CACHE_LOCK:
+        if _ZIP_ENTRY_CACHE_BLOB is zip_bytes and entry_name in _ZIP_ENTRY_CACHE:
+            return _ZIP_ENTRY_CACHE[entry_name]
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as package:
-        return package.read(entry_name)
+        data = package.read(entry_name)
+    with _ZIP_ENTRY_CACHE_LOCK:
+        if _ZIP_ENTRY_CACHE_BLOB is not zip_bytes:
+            _ZIP_ENTRY_CACHE_BLOB = zip_bytes
+            _ZIP_ENTRY_CACHE = {}
+            _ZIP_SHELL_CACHE = {}
+        _ZIP_ENTRY_CACHE[entry_name] = data
+    return data
 
 
 def read_zip_entry(zip_bytes: bytes, entry_name: str) -> bytes | None:
@@ -8964,6 +9896,38 @@ def read_zip_entry(zip_bytes: bytes, entry_name: str) -> bytes | None:
         return _read_zip_entry(zip_bytes, entry_name)
     except (KeyError, zipfile.BadZipFile, OSError, ValueError):
         return None
+
+
+def _strip_sheet_data_body(xml: str) -> str:
+    """Bỏ thân `<sheetData>` nhưng giữ thẻ mở/đóng và mọi thẻ anh em."""
+    start = xml.find("<sheetData")
+    if start < 0:
+        return xml
+    open_end = xml.find(">", start)
+    if open_end < 0 or xml[open_end - 1] == "/":
+        return xml
+    close = xml.find("</sheetData", open_end + 1)
+    if close < 0:
+        return xml
+    return xml[: open_end + 1] + xml[close:]
+
+
+def _worksheet_shell(xlsx_bytes: bytes, entry_name: str) -> str:
+    """Worksheet đã giải mã, không còn ô. Cùng các thẻ ngoài sheetData với bản đầy đủ.
+
+    Ô lưu `<` thành `&lt;`, nên pageMargins / drawing / conditionalFormatting không nằm trong thân.
+    """
+    global _ZIP_SHELL_CACHE
+    with _ZIP_ENTRY_CACHE_LOCK:
+        if _ZIP_ENTRY_CACHE_BLOB is xlsx_bytes and entry_name in _ZIP_SHELL_CACHE:
+            return _ZIP_SHELL_CACHE[entry_name]
+    data = read_zip_entry(xlsx_bytes, entry_name) or b""
+    text = data.decode("utf-8", errors="replace") if data else ""
+    shell = _strip_sheet_data_body(text)
+    with _ZIP_ENTRY_CACHE_LOCK:
+        if _ZIP_ENTRY_CACHE_BLOB is xlsx_bytes:
+            _ZIP_SHELL_CACHE[entry_name] = shell
+    return shell
 
 
 def docx_theme_fonts(docx_bytes: bytes) -> dict:
@@ -11461,6 +12425,8 @@ def _restore_source_masters_unsafe(pptx_bytes: bytes, source_pptx: bytes, page_l
         if "Extension" in attrs and "ContentType" in attrs:
             src_defaults[attrs["Extension"].lower()] = attrs["ContentType"]
     additions: list[str] = []
+    # Mỗi phần mở rộng chỉ được có MỘT <Default> (OPC): PowerPoint từ chối mở gói khi trùng (P15: bản cái có ảnh nền/logo).
+    known_extensions = {ext.lower() for ext in re.findall(r'<Default\b[^>]*\bExtension="([^"]+)"', ct, re.IGNORECASE)}
     for part in order:
         target_name = renamed(part)
         override = src_overrides.get("/" + part)
@@ -11468,7 +12434,8 @@ def _restore_source_masters_unsafe(pptx_bytes: bytes, source_pptx: bytes, page_l
             additions.append(f'<Override PartName="/{target_name}" ContentType="{override}"/>')
         else:
             extension = posixpath.splitext(part)[1].lstrip(".").lower()
-            if extension and extension != "rels" and f'Extension="{extension}"' not in ct.lower() and extension in src_defaults:
+            if extension and extension != "rels" and extension not in known_extensions and extension in src_defaults:
+                known_extensions.add(extension)
                 additions.append(f'<Default Extension="{extension}" ContentType="{src_defaults[extension]}"/>')
     ct = re.sub(r"</Types\s*>", "".join(additions) + "</Types>", ct)
     new_parts["[Content_Types].xml"] = ct.encode("utf-8")
@@ -12760,6 +13727,190 @@ def _apply_slides_paragraph_levels(pptx_bytes: bytes, source_fodp: str | None) -
     return replacements
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# P15 (21/11/2026, đo bằng PowerPoint COM ẩn trên slide ĐÃ SỬA): soffice xuất khung giữ chỗ (tiêu đề/nội dung/phụ đề)
+# với tên «PlaceHolder N» thay cho tên gốc (Title 1, Content Placeholder 2...) và lấy kiểu presentation (prTitle/prBody)
+# thay cho kiểu đồ họa của khung, nên lề chữ thành 0/0/0/0 (gốc 7,2/3,6 pt), neo chữ thành giữa và hộp tự giãn theo chữ.
+# Tên sai còn làm các bước khôi phục theo tên phía sau (siêu liên kết, phông cuối đoạn) bỏ qua khung đó.
+# Trước mọi bước khác: trả lại tên, lề, neo, tự khớp theo khung tương ứng trong FODP (theo thứ tự trên trang).
+# ---------------------------------------------------------------------------------------------------------------------
+_PH_CLASS_BY_TYPE = {"title": "title", "ctrtitle": "title", "subtitle": "subtitle", "": "outline", "body": "outline", "obj": "outline"}
+_ODF_ANCHOR_TO_DML = {"top": "t", "middle": "ctr", "bottom": "b"}
+
+
+def _odf_length_to_emu(value: str | None) -> int | None:
+    pt = _odf_length_to_pt(value or "")
+    return None if pt is None else int(round(pt * 12700))
+
+
+def _slides_placeholder_frames_from_fodp(source_fodp: str | None) -> list[list[dict]]:
+    xml = str(source_fodp or "")
+    if "<draw:page" not in xml:
+        return []
+    graphic: dict[str, str] = {}
+    for match in re.finditer(r'<style:style\b([^>]*)>\s*<style:graphic-properties\b([^>]*)/?>', xml, re.IGNORECASE):
+        attrs = match.group(1)
+        if 'style:family="graphic"' not in attrs:
+            continue
+        name = re.search(r'style:name="([^"]+)"', attrs)
+        if name:
+            graphic[name.group(1)] = match.group(2)
+    pages: list[list[dict]] = []
+    for start, end in _flat_xml_blocks(xml, ("draw:page",)):
+        block = re.sub(r"<presentation:notes\b[\s\S]*?</presentation:notes\s*>", "", xml[start:end])
+        frames: list[dict] = []
+        for frame in re.finditer(r"<draw:frame\b([^>]*)>", block, re.IGNORECASE):
+            attrs = frame.group(1)
+            cls = re.search(r'presentation:class="([^"]+)"', attrs)
+            if not cls or cls.group(1) not in ("title", "subtitle", "outline"):
+                continue
+            name = re.search(r'draw:name="([^"]*)"', attrs)
+            style = re.search(r'draw:style-name="([^"]+)"', attrs)
+            props = graphic.get(style.group(1), "") if style else ""
+            prop = lambda key: (re.search(rf'{key}="([^"]*)"', props) or [None, None])[1]
+            frames.append({
+                "cls": cls.group(1),
+                "name": html.unescape(name.group(1)) if name else "",
+                "insets": [_odf_length_to_emu(prop(f"fo:padding-{side}")) for side in ("left", "top", "right", "bottom")],
+                "anchor": _ODF_ANCHOR_TO_DML.get((prop("draw:textarea-vertical-align") or "").lower()),
+                "shrink": prop("style:shrink-to-fit"),
+                "grow": prop("draw:auto-grow-height"),
+            })
+        pages.append(frames)
+    return pages
+
+
+def _patch_placeholder_body_pr(sp_xml: str, frame: dict) -> str:
+    body = re.search(r"<a:bodyPr\b[^>]*?(/?)>", sp_xml, re.IGNORECASE)
+    if not body:
+        return sp_xml
+    tag = body.group(0)
+    new_tag = tag
+    insets = frame.get("insets") or []
+    lo_zero = all(re.search(rf'\b{attr}="0"', tag) for attr in ("lIns", "tIns", "rIns", "bIns"))
+    if lo_zero and len(insets) == 4 and all(v is not None for v in insets) and any(insets):
+        for attr, value in zip(("lIns", "tIns", "rIns", "bIns"), insets):
+            new_tag = re.sub(rf'\b{attr}="0"', f'{attr}="{value}"', new_tag, count=1)
+    if frame.get("anchor"):
+        if re.search(r'\banchor="[^"]*"', new_tag):
+            new_tag = re.sub(r'\banchor="[^"]*"', f'anchor="{frame["anchor"]}"', new_tag, count=1)
+        else:
+            new_tag = re.sub(r"(<a:bodyPr\b)", rf'\1 anchor="{frame["anchor"]}"', new_tag, count=1)
+    out = sp_xml[:body.start()] + new_tag + sp_xml[body.end():]
+    autofit = None
+    if str(frame.get("shrink") or "").lower() == "true":
+        autofit = "<a:normAutofit/>"
+    elif str(frame.get("grow") or "").lower() == "false":
+        autofit = "<a:noAutofit/>"
+    elif str(frame.get("grow") or "").lower() == "true":
+        autofit = "<a:spAutoFit/>"
+    if not autofit:
+        return out
+    after = body.start() + len(new_tag)
+    if tag.endswith("/>"):
+        # <a:bodyPr .../> -> mở thành cặp thẻ để chứa phần tử tự khớp
+        open_tag = new_tag[:-2].rstrip() + ">"
+        return out[:body.start()] + open_tag + autofit + "</a:bodyPr>" + out[after:]
+    close = out.find("</a:bodyPr>", after)
+    if close < 0:
+        return out
+    inner = out[after:close]
+    existing = re.search(r"<a:(noAutofit|spAutoFit|normAutofit)\b[^>]*/>", inner)
+    if existing and f"<a:{existing.group(1)}" == autofit[:-2]:
+        return out  # đã đúng loại (giữ fontScale của normAutofit nếu có)
+    inner = re.sub(r"<a:(?:noAutofit|spAutoFit|normAutofit)\b[^>]*/>", "", inner)
+    # CT_TextBodyProperties: prstTxWarp đứng trước phần tử tự khớp
+    warp = re.match(r"\s*<a:prstTxWarp\b[\s\S]*?(?:/>|</a:prstTxWarp\s*>)", inner)
+    cut = warp.end() if warp else 0
+    inner = inner[:cut] + autofit + inner[cut:]
+    return out[:after] + inner + out[close:]
+
+
+def _restore_slides_placeholder_frames(pptx_bytes: bytes, source_fodp: str | None) -> bytes:
+    """Lưu PPTX: tên/lề/neo/tự khớp của khung giữ chỗ theo FODP (xem chú thích khối P15 ở trên)."""
+    pages = _slides_placeholder_frames_from_fodp(source_fodp)
+    if not any(pages):
+        return pptx_bytes
+    try:
+        entries = _resolve_pptx_slide_entries(pptx_bytes)
+    except Exception:
+        return pptx_bytes
+    replacements: dict[str, str] = {}
+    for index, entry in enumerate(entries):
+        frames = pages[index] if index < len(pages) else []
+        raw = read_zip_entry(pptx_bytes, entry)
+        if not frames or not raw:
+            continue
+        xml = raw.decode("utf-8", errors="replace")
+        spans = [m for m in re.finditer(r"<p:sp\b[\s\S]*?</p:sp\s*>", xml) if "<p:ph" in m.group(0)]
+        if len(spans) != len(frames):
+            continue
+        compatible = True
+        for span, frame in zip(spans, frames):
+            ph = re.search(r"<p:ph\b([^>]*)/?>", span.group(0))
+            ph_type = (re.search(r'\btype="([^"]*)"', ph.group(1)) or [None, ""])[1].lower() if ph else None
+            name = re.search(r'<p:cNvPr\b[^>]*\bname="([^"]*)"', span.group(0))
+            if ph_type is None or _PH_CLASS_BY_TYPE.get(ph_type) != frame["cls"] or not name or not re.fullmatch(r"PlaceHolder \d+", name.group(1)):
+                compatible = False
+                break
+        if not compatible:
+            continue
+        pieces: list[str] = []
+        cursor = 0
+        for span, frame in zip(spans, frames):
+            sp = span.group(0)
+            if frame["name"] and not re.match(r"PlaceHolder\b", frame["name"], re.IGNORECASE):
+                sp = re.sub(r'(<p:cNvPr\b[^>]*\bname=")PlaceHolder \d+(")', lambda m: m.group(1) + _escape_xml(frame["name"]) + m.group(2), sp, count=1)
+            sp = _patch_placeholder_body_pr(sp, frame)
+            pieces.append(xml[cursor:span.start()])
+            pieces.append(sp)
+            cursor = span.end()
+        pieces.append(xml[cursor:])
+        updated = "".join(pieces)
+        if updated != xml:
+            replacements[entry] = updated
+    return patch_ooxml_zip(pptx_bytes, replacements) if replacements else pptx_bytes
+
+
+def _align_slides_end_paragraph_fonts(pptx_bytes: bytes) -> bytes:
+    """P15: soffice ghi dấu cuối đoạn (a:endParaRPr) luôn Arial/đen/18pt, khác chữ trong đoạn -> PowerPoint báo phông
+    «trống» (hỗn hợp) cho cả khung và chữ gõ thêm cuối đoạn ra Arial. Đặt endParaRPr = định dạng của lượt chữ cuối."""
+    try:
+        entries = _resolve_pptx_slide_entries(pptx_bytes)
+    except Exception:
+        return pptx_bytes
+    run_rpr_re = re.compile(r"<a:rPr\b([^>]*?)(?:/>|>([\s\S]*?)</a:rPr\s*>)")
+    replacements: dict[str, str] = {}
+
+    def fix_paragraph(match: re.Match[str]) -> str:
+        para = match.group(0)
+        end = re.search(r"<a:endParaRPr\b[^>]*?(?:/>|>[\s\S]*?</a:endParaRPr\s*>)", para)
+        runs = re.findall(r"<a:r>[\s\S]*?</a:r\s*>|<a:r\b[^>]*>[\s\S]*?</a:r\s*>", para)
+        if not end or not runs:
+            return para
+        rpr = run_rpr_re.search(runs[-1])
+        if not rpr:
+            return para
+        # Chỉ sửa đúng lỗi đo được: dấu cuối đoạn mang phông latin KHÁC lượt chữ cuối (soffice ghi Arial).
+        end_face = re.search(r'<a:latin\b[^>]*\btypeface="([^"]*)"', end.group(0))
+        run_face = re.search(r'<a:latin\b[^>]*\btypeface="([^"]*)"', rpr.group(0))
+        if not end_face or not run_face or end_face.group(1) == run_face.group(1):
+            return para
+        inner = re.sub(r"<a:hlink(?:Click|MouseOver)\b[^>]*?(?:/>|>[\s\S]*?</a:hlink(?:Click|MouseOver)\s*>)", "", rpr.group(2) or "")
+        new_end = f"<a:endParaRPr{rpr.group(1)}>{inner}</a:endParaRPr>" if inner else f"<a:endParaRPr{rpr.group(1).rstrip()}/>"
+        return para[:end.start()] + new_end + para[end.end():]
+
+    for entry in entries:
+        raw = read_zip_entry(pptx_bytes, entry)
+        if not raw:
+            continue
+        xml = raw.decode("utf-8", errors="replace")
+        updated = re.sub(r"<a:p>[\s\S]*?</a:p\s*>|<a:p\b[^>]*[^/]>[\s\S]*?</a:p\s*>", fix_paragraph, xml)
+        if updated != xml:
+            replacements[entry] = updated
+    return patch_ooxml_zip(pptx_bytes, replacements) if replacements else pptx_bytes
+
+
 def _slides_text_shadow_ranges_from_fodp(source_fodp: str | None) -> list[dict[str, list[list[tuple[int, int]]]]]:
     """Per FODP page: {paragraph text: [[(start, end), ...], ...]} for runs styled with fo:text-shadow.
 
@@ -13867,11 +15018,13 @@ def _apply_slides_native_text_formatting(
                 r_id = re.search(r'\bId=["\']([^"\']*)["\']', r_attrs, re.IGNORECASE)
                 r_target = re.search(r'\bTarget=["\']([^"\']*)["\']', r_attrs, re.IGNORECASE)
                 r_type = re.search(r'\bType=["\']([^"\']*)["\']', r_attrs, re.IGNORECASE)
+                r_mode = re.search(r'\bTargetMode=["\']([^"\']*)["\']', r_attrs, re.IGNORECASE)
                 if r_id and r_target and r_type:
                     src_rels[r_id.group(1)] = {
                         "id": r_id.group(1),
                         "target": r_target.group(1),
                         "type": r_type.group(1),
+                        "mode": r_mode.group(1) if r_mode else "",
                     }
 
         # Parse shapes from src_xml
@@ -13965,7 +15118,9 @@ def _apply_slides_native_text_formatting(
                                 else:
                                     t_rid = alloc_rid(old_rid_m.group(1))
                                     rel_target_to_id[s_rel["target"]] = t_rid
-                                    new_rel_tag = f'<Relationship Id="{t_rid}" Type="{s_rel["type"]}" Target="{s_rel["target"]}"/>'
+                                    # URL web phải giữ TargetMode="External", nếu không PowerPoint coi là phần nội bộ và từ chối mở tệp (P15).
+                                    mode_attr = f' TargetMode="{s_rel["mode"]}"' if s_rel.get("mode") else ""
+                                    new_rel_tag = f'<Relationship Id="{t_rid}" Type="{s_rel["type"]}" Target="{s_rel["target"]}"{mode_attr}/>'
                                     if "</Relationships>" in target_rels_xml:
                                         target_rels_xml = target_rels_xml.replace("</Relationships>", f"{new_rel_tag}</Relationships>")
                                         changed_rels = True
@@ -14380,6 +15535,12 @@ def postprocess_slides_pptx(
     if enabled is False:
         return pptx_bytes
     pptx_bytes = _restore_slides_embedded_fonts(pptx_bytes, source_pptx)
+    # P15: trước các bước khôi phục theo tên hình — trả tên/lề/neo khung giữ chỗ, phông dấu cuối đoạn.
+    for step in (lambda data: _restore_slides_placeholder_frames(data, source_fodp), _align_slides_end_paragraph_fonts):
+        try:
+            pptx_bytes = step(pptx_bytes)
+        except Exception:
+            pass  # bước phụ trợ: lỗi bất ngờ giữ nguyên gói của soffice (không chặn việc lưu)
     logo = {"logoText": "", "accentColor": accent_color or "", "fontFamily": font_family or ""}
     if logo_text and _normalize_logo_text(logo_text):
         logo["logoText"] = _normalize_logo_text(logo_text)
@@ -14437,12 +15598,15 @@ def postprocess_slides_pptx(
     animation_replacements = _normalize_slides_animation_timing(pptx_bytes)
     paragraph_level_replacements = _apply_slides_paragraph_levels(pptx_bytes, source_fodp)
     header_footer_replacements = _postprocess_slides_header_footer(pptx_bytes, source_fodp)
-    transition_replacements = _apply_slides_transition_effects(pptx_bytes, source_fodp, animation_replacements)
+    # P15: các bước sau phải dựng trên bản đã gắn cấp đoạn/đầu-chân trang, nếu không slide có chuyển trang bị ghi đè
+    # bằng XML chưa có lvl (đo 21/11: danh sách nhiều cấp về cấp 1 trên mọi slide có chuyển trang).
+    text_prior = {**animation_replacements, **paragraph_level_replacements, **header_footer_replacements}
+    transition_replacements = _apply_slides_transition_effects(pptx_bytes, source_fodp, text_prior)
     wordart_replacements = _apply_slides_native_wordart(
-        pptx_bytes, source_fodp, {**animation_replacements, **transition_replacements}
+        pptx_bytes, source_fodp, {**text_prior, **transition_replacements}
     )
     layout_replacements = _apply_slides_native_layout_types(
-        pptx_bytes, source_fodp, {**animation_replacements, **transition_replacements, **wordart_replacements}
+        pptx_bytes, source_fodp, {**text_prior, **transition_replacements, **wordart_replacements}
     )
     native_timing_replacements = _apply_slides_native_animation_timing(
         pptx_bytes, source_fodp,
@@ -15473,6 +16637,20 @@ def overlay_sheet_xlsx_fods_p1(
     skip_initial_xf: bool = False,
 ) -> str:
     """P1 equivalent of :func:`overlay_sheet_xlsx_fods` with a faster metadata pass."""
+    try:
+        return _overlay_sheet_xlsx_fods_p1_run(
+            xlsx_bytes, fods_xml, skip_initial_xf=skip_initial_xf
+        )
+    finally:
+        _clear_zip_entry_cache()
+
+
+def _overlay_sheet_xlsx_fods_p1_run(
+    xlsx_bytes: bytes,
+    fods_xml: str | None,
+    *,
+    skip_initial_xf: bool = False,
+) -> str:
     profile = os.environ.get("VNO_PERF_DEBUG") == "1"
 
     def timed(name, callback, *args, **kwargs):
@@ -15632,42 +16810,67 @@ def _insert_xml_tag_attribute(tag: str, attribute: str) -> str:
     return tag
 
 
+# Các mẫu dùng trong vòng lặp TỪNG Ô của đường lưu. Biên dịch sẵn ở mức module vì
+# `re.search(chuỗi_mẫu, …)` vẫn phải tra bảng nhớ đệm mỗi lần gọi: cProfile trên `lan14`
+# đếm được **15.654.865 lần** vào `re._compile` (19,41 s cộng dồn) và **11.799.194 lần**
+# vào `enum.__get__` (5,92 s) — toàn bộ chỉ là phí gọi hàm, không làm gì cho kết quả.
+# (`enum.__get__` là do `re._compile` phải đọc `.value` của cờ `re.IGNORECASE`.)
+_XML_ATTRS_RE = re.compile(r"([\w:.\-]+)[ \t\r\n]*=[ \t\r\n]*(\"[^\"]*\"|'[^']*')")
+_WS_RUN_RE = re.compile(r"\s+")
+_CELL_F_BODY_RE = re.compile(r"<f\b[^>]*>([\s\S]*?)</f>", re.IGNORECASE)
+_CELL_F_SPLIT_RE = re.compile(r"<f\b([^>]*)>([\s\S]*?)</f>", re.IGNORECASE)
+_CELL_V_BLOCK_RE = re.compile(r"<v\b[^>]*>[\s\S]*?</v>", re.IGNORECASE)
+_CELL_V_TEXT_RE = re.compile(r"<v>([\s\S]*?)</v>", re.IGNORECASE)
+_CELL_V_INT_RE = re.compile(r"<v>\s*(\d+)\s*</v>")
+_CELL_R_ATTR_RE = re.compile(r'\br="([A-Z]+\d+)"', re.IGNORECASE)
+_CELL_T_ERROR_ATTR_RE = re.compile(r'\bt="e"', re.IGNORECASE)
+_CELL_T_ATTR_OPEN_RE = re.compile(r'\bt="', re.IGNORECASE)
+_TRUE_FALSE_CALL_RE = re.compile(r"\b(TRUE|FALSE)\(\)", re.IGNORECASE)
+_CELL_T_TEXTS_RE = re.compile(r"<t\b[^>]*>([\s\S]*?)</t>", re.IGNORECASE)
+_CELL_HAS_VALUE_RE = re.compile(r"<v\b|<f\b|<is\b", re.IGNORECASE)
+_COL_LETTERS_HEAD_RE = re.compile(r"[A-Z]+")
+_CELL_R_ANY_ATTR_RE = re.compile(r'\br="([^"]*)"')
+_CELL_S_ATTR_RE = re.compile(r'\bs="([^"]*)"')
+_CELL_F_OPEN_RE = re.compile(r"<f\b[^>]*>", re.IGNORECASE)
+_CELL_F_ATTRS_RE = re.compile(r"<f\b([^>]*)>", re.IGNORECASE)
+_CELL_V_ANY_TEXT_RE = re.compile(r"<v\b[^>]*>([\s\S]*?)</v>", re.IGNORECASE)
+_COORD_SPLIT_RE = re.compile(r"([A-Z]+)(\d+)")
+
+
 def _xml_attrs(raw: str) -> dict[str, str]:
-    """Thuộc tính XML. Cùng kết quả finditer `([\\w:.-]+)\\s*=\\s*(quote)…\\2`, không biên dịch regex mỗi ô."""
+    """Thuộc tính XML, bằng MỘT regex đã biên dịch sẵn ở mức module.
+
+    Trước đây hàm này quét từng ký tự bằng Python với lý do "khỏi biên dịch regex mỗi ô".
+    Đo thật bằng cProfile trên tệp khách `lan14` cho thấy đó lại là chỗ đắt nhất của cả
+    đường lưu: `_xml_attrs` bị gọi **4.342.585 lần** (40,35 s cộng dồn / 18,78 s của chính
+    nó) và kéo theo `_is_xml_name_char` **33.503.560 lần** (17,79 s). Vòng lặp ký tự trong
+    Python chậm hơn nhiều một regex đã biên dịch chạy trong C — mà biên dịch chỉ xảy ra MỘT
+    lần ở mức module, không phải mỗi ô.
+
+    `_XML_ATTRS_RE` được viết để tương đương TỪNG BƯỚC với vòng lặp cũ:
+      - tên: đúng tập ký tự của `_is_xml_name_char` (`[\\w:.-]`, vì trong Python `\\w` nghĩa
+        là `str.isalnum()` hoặc `_`);
+      - khoảng trắng quanh `=`: đúng `[ \\t\\r\\n]*` của bản cũ (KHÔNG dùng `\\s`, vì `\\s`
+        còn khớp `\\v`, `\\f` và khoảng trắng Unicode — rộng hơn bản cũ);
+      - giá trị: `"[^"]*"` / `'[^']*'` tương đương `raw.find(quote, i)`;
+      - tên không theo sau bởi `=`: finditer bỏ qua đúng như nhánh `continue` cũ (đã dò lại
+        từng trường hợp, kể cả `a=b="1"` và `abc def="1"`);
+      - trùng tên: lần sau ghi đè lần trước, giống bản cũ.
+
+    MỘT khác biệt duy nhất, ghi rõ ra đây: bản cũ `break` (bỏ hết phần còn lại) khi gặp dấu
+    nháy KHÔNG ĐÓNG, còn finditer vẫn quét tiếp. Chỉ khác kết quả với XML hỏng kiểu
+    `a="1 b='2'` (một `"` lẻ rồi mới tới thuộc tính nháy đơn) — không thể xảy ra với XML
+    hợp lệ do LibreOffice/Excel sinh. Đã nghiệm thu bằng so SHA-256 từng thành viên ZIP trên
+    tệp khách thật. `_is_xml_name_char` vẫn được `_quoted_attr` dùng nên giữ nguyên.
+    """
     if not raw:
         return {}
     result: dict[str, str] = {}
-    n = len(raw)
-    i = 0
-    while i < n:
-        while i < n and not _is_xml_name_char(raw[i]):
-            i += 1
-        if i >= n:
-            break
-        start = i
-        i += 1
-        while i < n and _is_xml_name_char(raw[i]):
-            i += 1
-        name = raw[start:i]
-        while i < n and raw[i] in " \t\r\n":
-            i += 1
-        if i >= n or raw[i] != "=":
-            continue
-        i += 1
-        while i < n and raw[i] in " \t\r\n":
-            i += 1
-        if i >= n or raw[i] not in "\"'":
-            continue
-        quote = raw[i]
-        i += 1
-        end = raw.find(quote, i)
-        if end < 0:
-            break
-        value = raw[i:end]
+    for match in _XML_ATTRS_RE.finditer(raw):
+        value = match.group(2)[1:-1]
         if "&" in value:
             value = _unescape_xml(value)
-        result[name] = value
-        i = end + 1
+        result[match.group(1)] = value
     return result
 
 
@@ -15873,6 +17076,14 @@ def _native_format_cells_from_xf_indices(
     xlsx_bytes: bytes,
     cells_by_sheet: dict[str, dict[tuple[int, int], int]],
 ) -> dict[str, dict[tuple[int, int], dict]]:
+    """Map every styled cell to its native format. Memoized: prefetch fills it, overlay reuses it.
+
+    The map is fully determined by the workbook bytes (styles + the cached xf index). Callers pass
+    that same xf index; a different index for the same bytes is not used.
+    """
+    cached = _index_memo_get("native_format_cells", xlsx_bytes)
+    if cached is not _INDEX_MISS:
+        return cached
     configs_by_xf = _xlsx_native_formats_by_xf(xlsx_bytes)
     targets_by_sheet: dict[str, dict[tuple[int, int], dict]] = {}
     for sheet_name, cells in cells_by_sheet.items():
@@ -15883,6 +17094,7 @@ def _native_format_cells_from_xf_indices(
         }
         if targets:
             targets_by_sheet[sheet_name] = targets
+    _index_memo_put("native_format_cells", xlsx_bytes, targets_by_sheet)
     return targets_by_sheet
 
 
@@ -16417,6 +17629,27 @@ _P1_COL_REPEAT_WITH_WS_RE = re.compile(
 _P1_PARALLEL_FODS_CHARS = 20 * 1024 * 1024
 # Inside a big document, tables from this size on are split across the pool too (the smaller ones used to run serially in the parent).
 _P1_TABLE_PARALLEL_MIN_CHARS = int(os.environ.get("VNO_P1_TABLE_MIN_CHARS", "").strip() or 0) or 2 * 1024 * 1024
+# Gom cac cot lien tiep co metadata giong het nhau thanh mot o lap thay vi bung ra
+# tung o mot (xem _p1_apply_metadata_row). Dat VNO_XLSX_GROUP_METADATA_RUNS=0 de quay
+# ve hanh vi cu neu can doi chung.
+_P1_GROUP_METADATA_RUNS = os.environ.get("VNO_XLSX_GROUP_METADATA_RUNS") != "0"
+# Do dai toi da cua mot doan gom. Phai <= max_style_only_col_repeat cua
+# optimize_fods_streaming (mac dinh 64): o chi-co-dinh-dang voi repeat LON HON nguong
+# do kich hoat nhanh "giu them" trong bo toi uu, lam ket qua cuoi khac ban khong gom.
+# Gioi han 64 giu ket qua y het ban cu ma van giam so the XML hang tram lan.
+_P1_GROUP_METADATA_MAX_RUN = 64
+# Cột giữ ô chỉ-có-định-dạng khi bỏ đuôi XLSX: khớp max_style_only_col_repeat mặc định
+# của optimize_fods_streaming. FODS còn style tới cột 64 nên overlay phải còn xf tương
+# ứng; ngoài cửa sổ đó optimize cắt, không còn là ô logic.
+_XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS = 64
+# Chieu cao hang Excel (_excel_row_height_from_cells) chi la phep max tren danh sach
+# `explicit`, nen hai o co cung (xf, descent cot) dong gop y het nhau. Vung o rong
+# chi-co-dinh-dang trai het 16383 cot (lan01 sheet "Nguon le phi": 2.738.367 o) vi the
+# tao ra hang trieu phan tu trung lap. Bo trung ngay trong vong quet o giu nguyen ket
+# qua ma cat phan lon cong viec. Dat VNO_XLSX_DEDUPE_ROW_EXTENTS=0 de quay ve ban cu.
+_XLSX_DEDUPE_ROW_EXTENTS = os.environ.get("VNO_XLSX_DEDUPE_ROW_EXTENTS") != "0"
+
+
 def _p1_default_workers() -> int:
     """Pool size: VNO_P1_WORKERS if set; otherwise 6 on machines with >= 8 logical CPUs (measured on 8: lan14
     chain 34.0 -> 32.0 s, 8 workers 31.1 s), else 4 as before."""
@@ -16554,8 +17787,230 @@ def _p1_coordinate_key(coordinate: str) -> tuple[int, int] | None:
     return int(row_text), column
 
 
-def _iter_xlsx_cell_parts_p1(sheet_xml: str, *, body_as_span: bool = False):
-    """Yield XLSX cell attributes and either body text or body offsets."""
+def xlsx_overlay_skip_style_only_enabled() -> bool:
+    """Mặc định bật. VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY=0 duyệt đủ mọi ô XLSX."""
+    return os.environ.get("VNO_XLSX_OVERLAY_SKIP_STYLE_ONLY", "1").strip() != "0"
+
+
+def _p1_cell_r_column(attrs_text: str) -> int | None:
+    """Cột từ r=\"A1\" trong chuỗi thuộc tính ô (sau `<c`). None nếu thiếu r."""
+    idx = attrs_text.find('r="')
+    quote = '"'
+    if idx < 0:
+        idx = attrs_text.find("r='")
+        quote = "'"
+        if idx < 0:
+            return None
+    if idx > 0 and _is_xml_name_char(attrs_text[idx - 1]):
+        idx = 0
+        length = len(attrs_text)
+        while True:
+            found = attrs_text.find("r=", idx)
+            if found < 0:
+                return None
+            if found > 0 and _is_xml_name_char(attrs_text[found - 1]):
+                idx = found + 1
+                continue
+            k = found + 2
+            while k < length and attrs_text[k] in " \t":
+                k += 1
+            if k >= length or attrs_text[k] not in "\"'":
+                idx = found + 1
+                continue
+            quote = attrs_text[k]
+            start = k + 1
+            end = attrs_text.find(quote, start)
+            if end < 0:
+                return None
+            key = _p1_coordinate_key(attrs_text[start:end])
+            return None if key is None else key[1]
+    start = idx + 3
+    end = attrs_text.find(quote, start)
+    if end < 0:
+        return None
+    key = _p1_coordinate_key(attrs_text[start:end])
+    return None if key is None else key[1]
+
+
+def _xlsx_dimension_last_column(sheet_xml: str) -> int | None:
+    """Cột phải của `<dimension ref>` trước sheetData. None nếu không có."""
+    data_at = sheet_xml.find("<sheetData")
+    head = sheet_xml if data_at < 0 else sheet_xml[:data_at]
+    match = re.search(r'<dimension\b[^>]*\bref="([^"]+)"', head, re.IGNORECASE)
+    if not match:
+        return None
+    key = _p1_coordinate_key(match.group(1).split(":")[-1])
+    return None if key is None else key[1]
+
+
+_CONTENT_CHILD_NEXT = frozenset(" \t\r\n/>")
+
+
+def _xlsx_cell_open_containing(sheet_xml: str, inner_pos: int) -> int:
+    """Vị trí `<c` của ô chứa inner_pos, hoặc -1."""
+    search = inner_pos
+    length = len(sheet_xml)
+    while search > 0:
+        start = sheet_xml.rfind("<c", 0, search)
+        if start < 0:
+            return -1
+        boundary = start + 2
+        if boundary < length and sheet_xml[boundary] in " \t\r\n>/":
+            opening_end = sheet_xml.find(">", boundary)
+            if 0 <= opening_end < inner_pos:
+                attrs_end = opening_end
+                while attrs_end > boundary and sheet_xml[attrs_end - 1] in " \t\r\n":
+                    attrs_end -= 1
+                if not (attrs_end > boundary and sheet_xml[attrs_end - 1] == "/"):
+                    close = sheet_xml.find("</c>", opening_end + 1)
+                    if close >= inner_pos:
+                        return start
+        search = start
+    return -1
+
+
+def _xlsx_last_content_column(sheet_xml: str) -> tuple[int, bool]:
+    """Cột nội dung cuối (ô có phần tử con `<v>`/`<f>`/`<is>`). fallback=True khi ô nội dung thiếu r.
+
+    `<c r="…" s="…"/>` và `<c …></c>` là chỉ-có-định-dạng, không tính. Một lượt find
+    từng kim, không dựng DOM, không đi qua từng ô tự đóng.
+    """
+    last_col = 0
+    fallback = False
+    length = len(sheet_xml)
+    for needle in ("<v", "<f", "<is"):
+        pos = 0
+        nlen = len(needle)
+        while True:
+            hit = sheet_xml.find(needle, pos)
+            if hit < 0:
+                break
+            pos = hit + nlen
+            if pos >= length or sheet_xml[pos] not in _CONTENT_CHILD_NEXT:
+                continue
+            start = _xlsx_cell_open_containing(sheet_xml, hit)
+            if start < 0:
+                continue
+            opening_end = sheet_xml.find(">", start + 2)
+            if opening_end < 0:
+                continue
+            col = _p1_cell_r_column(sheet_xml[start + 2 : opening_end])
+            if col is None:
+                fallback = True
+                continue
+            if col > last_col:
+                last_col = col
+    return last_col, fallback
+
+
+#: Ô chỉ-có-định-dạng `<c r="BZ1" s="7"/>` chỉ chứa chữ HOA, số, dấu nháy và `r`/`s`
+#: — không có chữ thường `v`/`f`/`i` nào. Nên một lượt quét ba chữ đó mà không thấy
+#: gì là bằng chứng ĐỦ rằng đoạn không có `<v>`/`<f>`/`<is>`. Thấy thì mới xét kỹ
+#: (thuộc tính `vm=` của ô cũng khớp, nhưng hiếm, và đoán sai phía an toàn = không cắt).
+_CONTENT_CHAR_HINT = re.compile("[vfi]")
+
+
+def _xlsx_span_has_content_cell(text: str, start: int, end: int) -> bool:
+    """True nếu đoạn [start, end) còn ô CÓ NỘI DUNG (`<v>`/`<f>`/`<is>`).
+
+    Vì sao cần: bản cắt nhảy thẳng tới `</row>` khi gặp ô vượt cột cắt, nên nếu
+    một hàng ghi LỘN THỨ TỰ cột (ô cột lớn đứng trước ô nội dung cột nhỏ) thì
+    phần còn lại của hàng bị bỏ -> MẤT Ô. Excel luôn ghi tăng dần nên tệp Excel
+    không chạm phải, nhưng POI/PHPExcel/xuất từ Google Sheets thì không bảo đảm.
+
+    Rẻ hơn hẳn việc lặp từng ô ở tầng Python qua hàng triệu ô chỉ-có-định-dạng,
+    nên vẫn giữ được phần lãi tốc độ. Một lượt quét `[vfi]` loại xong trường hợp
+    thường (đuôi toàn ô chỉ-có-định-dạng); ba lượt chính xác chỉ chạy khi lượt
+    đầu thấy nghi. Quét 3 lượt trên MỌI hàng tốn 3,1 s riêng lan06 — đã đo.
+    """
+    if _CONTENT_CHAR_HINT.search(text, start, end) is None:
+        return False
+    for needle in ("<v", "<f", "<is"):
+        nlen = len(needle)
+        pos = text.find(needle, start, end)
+        while pos >= 0:
+            after = pos + nlen
+            if after < end and text[after] in _CONTENT_CHILD_NEXT:
+                return True
+            pos = text.find(needle, after, end)
+    return False
+
+
+def _xlsx_style_only_clip_column(sheet_xml: str) -> int | None:
+    """Cột cắt đuôi chỉ-có-định-dạng, hoặc None = duyệt đủ.
+
+    Chỉ cắt khi dimension trải rộng hơn cửa sổ giữ (64) — lưới dày như lan14
+    (AW = 49) không bị quét thêm. Ô nội dung thiếu r -> đường đầy đủ, không đoán cột.
+    """
+    if not xlsx_overlay_skip_style_only_enabled():
+        return None
+    dim_col = _xlsx_dimension_last_column(sheet_xml)
+    if dim_col is None or dim_col <= _XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS:
+        return None
+    last_content, fallback = _xlsx_last_content_column(sheet_xml)
+    if fallback:
+        return None
+    return max(last_content, _XLSX_OVERLAY_STYLE_ONLY_KEEP_COLS)
+
+
+def _xlsx_clip_row_body_style_only_tail(body: str, clip_col: int) -> str:
+    """Bỏ đuôi chỉ-có-định-dạng sau clip_col. Excel ghi ô trái-sang-phải nên cắt tại ô đầu tiên vượt cửa sổ.
+
+    Hàng ghi lộn thứ tự cột thì KHÔNG cắt (trả nguyên), xem
+    `_xlsx_span_has_content_cell`: cắt ở đó sẽ mất ô có nội dung.
+    """
+    if not body:
+        return body
+    pos = 0
+    length = len(body)
+    while pos < length:
+        start = body.find("<c", pos)
+        if start < 0:
+            return body
+        boundary = start + 2
+        if boundary < length and body[boundary] not in " \t\r\n>/":
+            pos = boundary
+            continue
+        opening_end = body.find(">", boundary)
+        if opening_end < 0:
+            return body
+        attrs_end = opening_end
+        while attrs_end > boundary and body[attrs_end - 1] in " \t\r\n":
+            attrs_end -= 1
+        self_close = attrs_end > boundary and body[attrs_end - 1] == "/"
+        attrs = body[boundary : attrs_end - 1] if self_close else body[boundary:opening_end]
+        col = _p1_cell_r_column(attrs)
+        if col is not None and col > clip_col:
+            # Hàng lộn thứ tự: phần sắp bỏ vẫn còn ô nội dung -> không cắt hàng này.
+            if _xlsx_span_has_content_cell(body, start, length):
+                return body
+            if self_close:
+                return body[:start]
+            close = body.find("</c>", opening_end + 1)
+            if close < 0:
+                return body[:start]
+            if "<" not in body[opening_end + 1 : close]:
+                return body[:start]
+            pos = close + 4
+            continue
+        if self_close:
+            pos = opening_end + 1
+            continue
+        close = body.find("</c>", opening_end + 1)
+        if close < 0:
+            return body
+        pos = close + 4
+    return body
+
+
+def _iter_xlsx_cell_parts_p1(
+    sheet_xml: str, *, body_as_span: bool = False, clip_col: int | None = None
+):
+    """Yield XLSX cell attributes and either body text or body offsets.
+
+    clip_col: bỏ ô chỉ-có-định-dạng sau cột này (nhảy tới `</row>`). Ô thiếu r
+    không nhảy — không đoán cột.
+    """
     cursor = 0
     length = len(sheet_xml)
     while cursor < length:
@@ -16572,26 +18027,50 @@ def _iter_xlsx_cell_parts_p1(sheet_xml: str, *, body_as_span: bool = False):
         attrs_end = opening_end
         while attrs_end > boundary and sheet_xml[attrs_end - 1] in " \t\r\n":
             attrs_end -= 1
-        if attrs_end > boundary and sheet_xml[attrs_end - 1] == "/":
+        self_close = attrs_end > boundary and sheet_xml[attrs_end - 1] == "/"
+        if self_close:
+            attrs = sheet_xml[boundary : attrs_end - 1]
+            if clip_col is not None:
+                col = _p1_cell_r_column(attrs)
+                if col is not None and col > clip_col:
+                    row_close = sheet_xml.find("</row>", opening_end)
+                    if row_close < 0:
+                        return
+                    # Hàng lộn thứ tự: còn ô nội dung phía sau -> không nhảy, duyệt tiếp
+                    # bình thường (trả cả ô chỉ-có-định-dạng này, đúng như khi không cắt).
+                    if not _xlsx_span_has_content_cell(sheet_xml, opening_end, row_close):
+                        cursor = row_close + 6
+                        continue
             if body_as_span:
-                yield sheet_xml[boundary : attrs_end - 1], opening_end + 1, opening_end + 1
+                yield attrs, opening_end + 1, opening_end + 1
             else:
-                yield sheet_xml[boundary : attrs_end - 1], ""
+                yield attrs, ""
             cursor = opening_end + 1
             continue
         close = sheet_xml.find("</c>", opening_end + 1)
         if close < 0:
             return
+        attrs = sheet_xml[boundary:opening_end]
+        if clip_col is not None:
+            col = _p1_cell_r_column(attrs)
+            if col is not None and col > clip_col and "<" not in sheet_xml[opening_end + 1 : close]:
+                row_close = sheet_xml.find("</row>", close)
+                if row_close < 0:
+                    return
+                # Hàng lộn thứ tự: xem ghi chú ở nhánh ô tự đóng phía trên.
+                if not _xlsx_span_has_content_cell(sheet_xml, close, row_close):
+                    cursor = row_close + 6
+                    continue
         if body_as_span:
-            yield sheet_xml[boundary:opening_end], opening_end + 1, close
+            yield attrs, opening_end + 1, close
         else:
-            yield sheet_xml[boundary:opening_end], sheet_xml[opening_end + 1 : close]
+            yield attrs, sheet_xml[opening_end + 1 : close]
         cursor = close + 4
 
 
-def _iter_xlsx_cell_spans_p1(sheet_xml: str):
+def _iter_xlsx_cell_spans_p1(sheet_xml: str, clip_col: int | None = None):
     """Yield cell attribute text plus source offsets without copying cell bodies."""
-    yield from _iter_xlsx_cell_parts_p1(sheet_xml, body_as_span=True)
+    yield from _iter_xlsx_cell_parts_p1(sheet_xml, body_as_span=True, clip_col=clip_col)
 
 
 def _p1_split_xlsx_cell_chunks(sheet_xml: str, count: int) -> list[str]:
@@ -16621,16 +18100,19 @@ def _p1_split_xlsx_cell_chunks(sheet_xml: str, count: int) -> list[str]:
 
 
 def _p1_parse_metadata_chunk(args):
-    sheet_xml, format_by_xf, include_xf = args
+    sheet_xml, format_by_xf, include_xf, clip_col = args
     formats: dict[tuple[int, int], str] = {}
     shared_refs: dict[tuple[int, int], int] = {}
     direct_strings: dict[tuple[int, int], str] = {}
     xfs: dict[tuple[int, int], int] = {}
     lazy_body = os.environ.get("VNO_XLSX_LAZY_METADATA_CELL_BODY") != "0"
     cell_parts = (
-        _iter_xlsx_cell_spans_p1(sheet_xml)
+        _iter_xlsx_cell_spans_p1(sheet_xml, clip_col=clip_col)
         if lazy_body
-        else ((attrs, body, None) for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml))
+        else (
+            (attrs, body, None)
+            for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml, clip_col=clip_col)
+        )
     )
     for attrs_text, body_start, body_end in cell_parts:
         body = None if lazy_body else body_start
@@ -16673,9 +18155,15 @@ def _p1_stamp_cell_metadata(
     original_string: str | None,
     xf_index: int | None,
     native_cell_format: dict | None = None,
+    fast_attributes: bool | None = None,
 ) -> str:
-    """Apply repeat and metadata while scanning the opening tag only once."""
-    fast_attributes = os.environ.get("VNO_XLSX_FAST_METADATA_ATTRIBUTES") != "0"
+    """Apply repeat and metadata while scanning the opening tag only once.
+
+    ``fast_attributes`` lets a caller that stamps many cells read the env switch once (the per-cell
+    os.environ lookup was ~8% of the lan14 metadata overlay); None reads it here as before.
+    """
+    if fast_attributes is None:
+        fast_attributes = os.environ.get("VNO_XLSX_FAST_METADATA_ATTRIBUTES") != "0"
     opening_end = cell_xml.find(">")
     if opening_end < 0:
         return cell_xml
@@ -16740,24 +18228,48 @@ def _p1_apply_metadata_row(
     xf_targets: dict[int, int],
     native_format_targets: dict[int, dict] | None = None,
 ) -> str:
-    columns = {}
-    for source, kind in (
+    sources = (
         (format_targets, "format"),
         (string_targets, "string"),
         (xf_targets, "xf"),
         (native_format_targets or {}, "native_format"),
+    )
+    columns = {}
+    fast_attributes = os.environ.get("VNO_XLSX_FAST_METADATA_ATTRIBUTES") != "0"
+    # One scan of the row's cells (slice + repeat count), reused for the span and for stamping: the old code walked
+    # the row twice whenever a source map was huge.
+    cells = []
+    for cell_start, cell_end in _sheet_open_xml_blocks(
+        row_xml, ("table:table-cell", "table:covered-table-cell")
     ):
-        for col, value in source.items():
-            columns.setdefault(col, {})[kind] = value
+        cell = row_xml[cell_start:cell_end]
+        cells.append((cell_start, cell_end, cell, _repeat_count(cell, "table:number-columns-repeated")))
+    # xlsx ghi style tới cột 16384 dù FODS đã cắt còn vài chục ô. Gộp cả map đó
+    # mỗi hàng là phần lớn của overlay_cell_metadata trên lan06 (~1,4 s).
+    huge = any(len(source) > 4096 for source, _kind in sources)
+    if huge:
+        span = 0
+        for _cell in cells:
+            span += _cell[3]
+        for source, kind in sources:
+            if span > 0 and len(source) > span * 4:
+                for col in range(1, span + 1):
+                    value = source.get(col)
+                    if value is not None:
+                        columns.setdefault(col, {})[kind] = value
+            else:
+                for col, value in source.items():
+                    if col <= span:
+                        columns.setdefault(col, {})[kind] = value
+    else:
+        for source, kind in sources:
+            for col, value in source.items():
+                columns.setdefault(col, {})[kind] = value
     pieces, cursor, column = [], 0, 1
     sorted_columns = sorted(columns)
     target_index = 0
-    for start, end in _sheet_open_xml_blocks(
-        row_xml, ("table:table-cell", "table:covered-table-cell")
-    ):
+    for start, end, cell, repeat in cells:
         pieces.append(row_xml[cursor:start])
-        cell = row_xml[start:end]
-        repeat = _repeat_count(cell, "table:number-columns-repeated")
         while target_index < len(sorted_columns) and sorted_columns[target_index] < column:
             target_index += 1
         hit_end = target_index
@@ -16769,27 +18281,50 @@ def _p1_apply_metadata_row(
             pieces.append(cell)
         else:
             at = column
-            for col in hits:
+            index = 0
+            while index < len(hits):
+                col = hits[index]
                 meta = columns[col]
+                # Gom cac cot LIEN TIEP co metadata GIONG HET nhau thanh MOT o lap.
+                # Khong gom thi mot hang o rong nhung co dinh dang trai het chieu
+                # ngang (xlsx that ghi chi so style cho ca 16383 cot) bi bung thanh
+                # 16383 the <table:table-cell> rieng le: chuoi FODS cua lan01.xlsx
+                # phinh 6,1 -> 222 trieu ky tu roi bi _optimize_fods_for_sheet cat
+                # bo ngay sau do. Gom lai cho ket qua tuong duong ve ngu nghia ODF
+                # (cell lap k lan == k cell giong het nhau) ma khong dung chuoi rac.
+                run_end = index + 1
+                if _P1_GROUP_METADATA_RUNS:
+                    limit = index + _P1_GROUP_METADATA_MAX_RUN
+                    while (
+                        run_end < len(hits)
+                        and run_end < limit
+                        and hits[run_end] == hits[run_end - 1] + 1
+                        and columns[hits[run_end]] == meta
+                    ):
+                        run_end += 1
                 if col > at:
                     pieces.append(
-                        _p1_stamp_cell_metadata(cell, col - at, None, None, None)
+                        _p1_stamp_cell_metadata(
+                            cell, col - at, None, None, None, fast_attributes=fast_attributes
+                        )
                     )
                 pieces.append(
                     _p1_stamp_cell_metadata(
                         cell,
-                        1,
+                        run_end - index,
                         meta.get("format"),
                         meta.get("string"),
                         meta.get("xf"),
                         meta.get("native_format"),
+                        fast_attributes=fast_attributes,
                     )
                 )
-                at = col + 1
+                at = hits[run_end - 1] + 1
+                index = run_end
             if at < column + repeat:
                 pieces.append(
                     _p1_stamp_cell_metadata(
-                        cell, column + repeat - at, None, None, None
+                        cell, column + repeat - at, None, None, None, fast_attributes=fast_attributes
                     )
                 )
         cursor, column = end, column + repeat
@@ -16911,11 +18446,12 @@ def _xlsx_cells_with_metadata_p1(
             continue
         sheet_formats, sheet_strings, sheet_xfs = {}, {}, {}
         sheet_xml = entry.decode("utf-8", errors="replace")
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         chunks = _p1_split_xlsx_cell_chunks(
             sheet_xml,
             _P1_MAX_WORKERS if parallel and len(sheet_xml) > _P1_PARALLEL_FODS_CHARS else 1,
         )
-        tasks = [(chunk, format_by_xf, include_xf) for chunk in chunks]
+        tasks = [(chunk, format_by_xf, include_xf, clip_col) for chunk in chunks]
         if len(tasks) > 1:
             parsed_chunks = _p1_process_pool().map(_p1_parse_metadata_chunk, tasks)
             for parsed_formats, shared_refs, direct_strings, parsed_xfs in parsed_chunks:
@@ -16967,11 +18503,15 @@ def _xlsx_cells_with_xf_indices_p1(
             continue
         cells = {}
         sheet_xml = entry.decode("utf-8", errors="replace")
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         lazy_body = os.environ.get("VNO_XLSX_LAZY_METADATA_CELL_BODY") != "0"
         cell_parts = (
-            _iter_xlsx_cell_spans_p1(sheet_xml)
+            _iter_xlsx_cell_spans_p1(sheet_xml, clip_col=clip_col)
             if lazy_body
-            else ((attrs, body, None) for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml))
+            else (
+                (attrs, body, None)
+                for attrs, body in _iter_xlsx_cell_parts_p1(sheet_xml, clip_col=clip_col)
+            )
         )
         for attrs_text, _body_start, _body_end in cell_parts:
             coordinate_text, style_index, _kind = _p1_cell_attributes(attrs_text)
@@ -17013,7 +18553,8 @@ def prefetch_sheet_open_metadata(xlsx_bytes: bytes | None, *, include_xf: bool =
             except Exception:
                 layout_future = None
         formats, strings, xfs = _xlsx_cells_with_metadata_p1(xlsx_bytes, include_xf=include_xf, parallel=large)
-        _xlsx_metadata_row_maps(xlsx_bytes, include_xf, formats, strings, xfs)
+        native = _native_format_cells_from_xf_indices(xlsx_bytes, xfs) if include_xf else None
+        _xlsx_metadata_row_maps(xlsx_bytes, include_xf, formats, strings, xfs, native)
         if layout_future is not None:
             try:
                 _index_memo_put("layouts", xlsx_bytes, layout_future.result())
@@ -17022,6 +18563,8 @@ def prefetch_sheet_open_metadata(xlsx_bytes: bytes | None, *, include_xf: bool =
         return True
     except Exception:
         return False
+    finally:
+        _clear_zip_entry_cache()
 
 
 def _xlsx_metadata_row_maps(
@@ -17040,11 +18583,29 @@ def _xlsx_metadata_row_maps(
     cached = _index_memo_get(name, xlsx_bytes)
     if cached is not _INDEX_MISS:
         return cached
+    # Prefetch already grouped formats/strings/xfs. Reuse those three maps and only walk native cells.
+    base = (
+        _index_memo_get("metadata_rows", xlsx_bytes)
+        if native_formats is not None and include_xf
+        else _INDEX_MISS
+    )
+    if base is not _INDEX_MISS:
+        result = {
+            sheet_name: [maps[0], maps[1], maps[2], {}]
+            for sheet_name, maps in base.items()
+        }
+        for sheet_name, cells in native_formats.items():
+            rows: dict[int, dict] = {}
+            for (row, col), value in cells.items():
+                rows.setdefault(row, {})[col] = value
+            result.setdefault(sheet_name, [{}, {}, {}, {}])[3] = rows
+        _index_memo_put(name, xlsx_bytes, result)
+        return result
     result: dict[str, list[dict]] = {}
     mappings = (formats, strings, xfs, native_formats or {})
     for index, mapping in enumerate(mappings):
         for sheet_name, cells in mapping.items():
-            rows: dict[int, dict] = {}
+            rows = {}
             for (row, col), value in cells.items():
                 rows.setdefault(row, {})[col] = value
             result.setdefault(sheet_name, [{}, {}, {}, {}])[index] = rows
@@ -18581,6 +20142,15 @@ def _column_index(name: str) -> int:
     return number
 
 
+def _column_name_from_index(index: int) -> str:
+    """Nghich dao cua _column_index: 1 -> "A", 27 -> "AA"."""
+    name = ""
+    while index > 0:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
 _COLUMN_INDEX_CACHE: dict[str, int] = {}
 _XLSX_CELL_RE = re.compile(r"<c\b([^>]*?)(?:/>|>(.*?)</c>)", re.S | re.IGNORECASE)
 _XLSX_CELL_S_RE = re.compile(r'\bs="(\d+)"')
@@ -18651,6 +20221,7 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
         if not entry:
             continue
         sheet_xml = _unprefix_spreadsheetml(entry.decode("utf-8", errors="replace"))
+        clip_col = _xlsx_style_only_clip_column(sheet_xml)
         columns: dict[str, float] = {}
         column_excel_px: dict[str, float] = {}
         rows: dict[str, float] = {}
@@ -18725,8 +20296,38 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
                 columns[name] = float(width.group(1)) * digit_width
                 # px Excel thật (S30c): trunc(((256·w + trunc(128/MDW))/256)·MDW) — dùng cho bề rộng khả dụng bọc chữ
                 column_excel_px[name] = float(math.floor(((256 * float(width.group(1)) + math.floor(128 / (digit_width or 7.0))) / 256) * (digit_width or 7.0) + 1e-6))
+        # `explicit_cols` chi duoc dung de bo qua cac doan `<col style>` NGAN (< 64 cot) da
+        # co du o tuong minh. Vi vay chi can theo doi cac cot NAM TRONG nhung doan do, va theo
+        # TEN cot nhu trong XML -> khong phai doi ten->so cho tung o (sheet 16383 cot: 2,78
+        # trieu lan doi). `short_span_names[i]` = None khi doan i dai >= 64 cot.
+        short_span_names: list[frozenset | None] = []
+        watch_names: set[str] = set()
+        for _lo, _hi, _cf in column_style_fonts:
+            if _hi - _lo < 64:
+                _names = frozenset(_column_name_from_index(c) for c in range(_lo, _hi + 1))
+                short_span_names.append(_names)
+                watch_names |= _names
+            else:
+                short_span_names.append(None)
+        descent_by_name: dict[str, float] = {}
+
+        def column_own_descent(index: int) -> float:
+            """Descent cua style cot (`<col style>`) phu cot `index`, nho trong cache theo cot."""
+            own = column_descent_cache.get(index)
+            if own is None:
+                own = 0.0
+                for lo, hi, cfont in column_style_fonts:
+                    if lo <= index <= hi:
+                        cmetrics = _excel_font_metrics(cfont["name"], float(cfont["size"]), bool(cfont.get("bold")), bool(cfont.get("italic")))
+                        own = cmetrics[1] if cmetrics else 0.0
+                        break
+                column_descent_cache[index] = own
+            return own
+
         for match in re.finditer(r"<row\b([^>]*?)(?:/>|>(.*?)</row>)", sheet_xml, re.IGNORECASE | re.S):
             attrs, body = match.group(1), match.group(2) or ""
+            if clip_col is not None:
+                body = _xlsx_clip_row_body_style_only_tail(body, clip_col)
             row = re.search(r'\br="(\d+)"', attrs)
             height = re.search(r'\bht="([\d.]+)"', attrs)
             if not row:
@@ -18742,7 +20343,7 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
             # ht=60 không customHeight + ô 1 dòng/ô rỗng/không ô -> 20px = Normal; lan11 s3 hàng 51 ht 172.8 -> 220 = 10 dòng).
             # S31h: mọi cột đều có ô — ô không ghi trong <row> lấy style hàng (customFormat) hoặc style cột (<col style>)
             # hoặc Normal; cao hàng = max(phần trên) + max(descent) của các ô đó (_excel_row_height_from_cells).
-            explicit_cols: set[int] = set()
+            explicit_cols: set[str] = set()
             extents: list[tuple] = []
             implicit: list[tuple[float, float]] = []
             border_top = border_bottom = 0
@@ -18750,24 +20351,42 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
             row_custom_format = bool(row_style and re.search(r'\bcustomFormat="(?:1|true)"', attrs, re.IGNORECASE))
             candidates: list[dict] = []
             plain_cells: list[tuple] = []
+            # Khoa bo trung cua o thuong: dong gop cua no chi phu thuoc (xf, descent cot).
+            plain_seen: set = set()
             # lan06: 3,5 triệu ô — regex biên dịch sẵn, ô rỗng/không bọc chữ chỉ cần (xf, cột)
             for cell_match in _XLSX_CELL_RE.finditer(body):
-                cell_attrs, cell_body = cell_match.group(1) or "", cell_match.group(2) or ""
+                cell_attrs = cell_match.group(1) or ""
                 style = _XLSX_CELL_S_RE.search(cell_attrs)
                 coord = _XLSX_CELL_R_RE.search(cell_attrs)
                 col_name = coord.group(1) if coord else ""
-                if coord:
-                    explicit_cols.add(_column_index_fast(col_name))
+                if col_name in watch_names:
+                    explicit_cols.add(col_name)
                 xf_index = int(style.group(1)) if style else 0
                 info = xf_info.get(xf_index)
                 if info is None:
                     info = xf_info[xf_index] = _xf_row_info(xfs, fonts, normal_font, xf_index)
+                # Than o chi can khi o bọc chữ; doc tre de khoi dung chuoi cho hang trieu o rong.
+                cell_body = (cell_match.group(2) or "") if info["wrap"] else ""
                 if not info["wrap"] or "<" not in cell_body:
                     # ô không bọc chữ hoặc rỗng: chỉ cần metrics font + viền (không tạo dict)
-                    coord_text = coord.group(0)[3:-1] if coord else ""
-                    if coord_text and coord_text in merge_multi_row:
+                    if merge_multi_row and coord and coord.group(0)[3:-1] in merge_multi_row:
                         continue
                     if info["metrics"]:
+                        if _XLSX_DEDUPE_ROW_EXTENTS:
+                            # row_custom_format -> cell_reference la hang so cua ca hang,
+                            # khong thi no chi phu thuoc descent style cot cua chinh cot nay.
+                            if row_custom_format:
+                                key = (xf_index, None)
+                            else:
+                                own = descent_by_name.get(col_name)
+                                if own is None:
+                                    own = descent_by_name[col_name] = column_own_descent(
+                                        _column_index_fast(col_name) if col_name else 0
+                                    )
+                                key = (xf_index, own)
+                            if key in plain_seen:
+                                continue
+                            plain_seen.add(key)
                         border_top = max(border_top, info["borderTop"])
                         border_bottom = max(border_bottom, info["borderBottom"])
                         plain_cells.append((info["metrics"][0], info["metrics"][1], info["bottom"], col_name))
@@ -18787,8 +20406,9 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
                 if metrics:
                     implicit.append(metrics)
             else:
-                for lo, hi, cfont in column_style_fonts:
-                    if hi - lo < 64 and all(c in explicit_cols for c in range(lo, hi + 1)):
+                for span_index, (lo, hi, cfont) in enumerate(column_style_fonts):
+                    span_names = short_span_names[span_index]
+                    if span_names is not None and span_names <= explicit_cols:
                         continue
                     metrics = _excel_font_metrics(cfont["name"], float(cfont["size"]), bool(cfont.get("bold")), bool(cfont.get("italic")))
                     if metrics:
@@ -18799,16 +20419,7 @@ def _compute_xlsx_sheet_layouts(xlsx_bytes: bytes) -> dict:
                 """D riêng của ô: descent style hàng (customFormat) hoặc style cột của chính cột đó, và Normal nếu còn cột trống."""
                 if row_custom_format:
                     return implicit[0][1] if implicit else None
-                index = _column_index_fast(col_name) if col_name else 0
-                own = column_descent_cache.get(index)
-                if own is None:
-                    own = 0.0
-                    for lo, hi, cfont in column_style_fonts:
-                        if lo <= index <= hi:
-                            cmetrics = _excel_font_metrics(cfont["name"], float(cfont["size"]), bool(cfont.get("bold")), bool(cfont.get("italic")))
-                            own = cmetrics[1] if cmetrics else 0.0
-                            break
-                    column_descent_cache[index] = own
+                own = column_own_descent(_column_index_fast(col_name) if col_name else 0)
                 return max(own, normal_metrics[1] if (columns_uncovered and normal_metrics) else 0.0)
 
             for total_l, descent_d, bottom_flag, col_name in plain_cells:
@@ -18908,10 +20519,9 @@ def parse_tab_colors_from_xlsx(xlsx_bytes: bytes) -> dict[str, str]:
     if not sheet_entries:
         return result
     for sheet_name, entry_path in sheet_entries.items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
+        sheet_xml = _worksheet_shell(xlsx_bytes, entry_path)
+        if not sheet_xml:
             continue
-        sheet_xml = entry_bytes.decode("utf-8", errors="replace")
         # <sheetPr><tabColor rgb="FFRRGGBB"/></sheetPr>
         match = re.search(r'<tabColor\b([^>]*)\/?>', sheet_xml, re.IGNORECASE)
         if match:
@@ -19074,10 +20684,7 @@ def _overlay_autofilter_from_xlsx(xlsx_bytes: bytes, fods_xml: str) -> str:
     table_refs = {sheet: {table["ref"] for table in tables} for sheet, tables in tables_by_sheet.items()}
     autofilter_by_sheet: dict[str, str] = {}
     for sheet_name, entry_path in sheet_entries.items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        ref = parse_autofilter_from_worksheet(entry_bytes.decode("utf-8", errors="replace"))
+        ref = parse_autofilter_from_worksheet(_worksheet_shell(xlsx_bytes, entry_path))
         if ref and ref not in table_refs.get(sheet_name, set()):
             autofilter_by_sheet[sheet_name] = ref
     xml = apply_autofilter_to_fods(fods_xml, autofilter_by_sheet)
@@ -19111,10 +20718,9 @@ def _parse_xlsx_tables(xlsx_bytes: bytes, sheet_entries: dict[str, str] | None =
     sheet_entries = sheet_entries or _resolve_xlsx_sheet_entries(xlsx_bytes)
     result: dict[str, list[dict]] = {}
     for sheet_name, sheet_path in sheet_entries.items():
-        sheet_xml_raw = read_zip_entry(xlsx_bytes, sheet_path)
-        if not sheet_xml_raw:
+        sheet_xml = _worksheet_shell(xlsx_bytes, sheet_path)
+        if not sheet_xml:
             continue
-        sheet_xml = sheet_xml_raw.decode("utf-8", errors="replace")
         table_rids = re.findall(r'<tablePart\b[^>]*\br:id="([^"]+)"', sheet_xml)
         if not table_rids:
             continue
@@ -19173,10 +20779,7 @@ def overlay_sheet_xlsx_freeze_panes(xlsx_bytes: bytes, fods_xml: str | None) -> 
         return xml
     freeze_by_sheet: dict[str, dict[str, int]] = {}
     for sheet_name, entry_path in sheet_entries.items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        freeze = parse_freeze_pane_from_sheet_xml(entry_bytes.decode("utf-8", errors="replace"))
+        freeze = parse_freeze_pane_from_sheet_xml(_worksheet_shell(xlsx_bytes, entry_path))
         if freeze:
             freeze_by_sheet[sheet_name] = freeze
     return apply_freeze_panes_to_fods(xml, freeze_by_sheet)
@@ -19187,10 +20790,7 @@ def overlay_sheet_xlsx_split_panes(xlsx_bytes: bytes, fods_xml: str | None) -> s
     xml = fods_xml or ""
     split_by_sheet: dict[str, dict[str, float | int]] = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
-        entry_bytes = read_zip_entry(xlsx_bytes, entry_path)
-        if not entry_bytes:
-            continue
-        split = parse_split_pane_from_sheet_xml(entry_bytes.decode("utf-8", errors="replace"))
+        split = parse_split_pane_from_sheet_xml(_worksheet_shell(xlsx_bytes, entry_path))
         if split:
             split_by_sheet[sheet_name] = split
     return apply_split_panes_to_fods(xml, split_by_sheet)
@@ -20046,6 +21646,9 @@ def _paragraph_plain_text(paragraph_xml: str) -> str:
     parts = re.findall(r"<w:t\b[^>]*>([\s\S]*?)</w:t\s*>|(<w:tab\b[^>]*/>)", paragraph_xml, re.IGNORECASE)
     text = "".join(part[0] if part[0] else " " for part in parts)
     text = re.sub(r"<[^>]+>", "", text)
+    # P14 (d02/d04/d09…: đoạn chưa sửa có dấu " không được ghép với nguồn nên mất cách đoạn/kiểu gốc): Word ghi
+    # dấu " thô trong <w:t>, LibreOffice ghi &quot; — so chữ đã giải thực thể để hai bên cùng một khoá.
+    text = _unescape_xml(text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -20157,6 +21760,173 @@ def _writer_unique_marked_texts(xml: str) -> set[str]:
     }
 
 
+def restore_writer_missing_empty_paragraphs_by_source_markers(
+    source_xml: str, converted_xml: str, source_html: str,
+) -> str:
+    """Restore empty source paragraphs only when untouched indexes prove their slots.
+
+    Writer adds a unique ``vno-untouched-N`` bookmark to each unchanged editor
+    paragraph before LibreOffice imports the export HTML. Every non-empty source
+    paragraph must keep its matching bookmark and exact text, and the HTML must
+    carry the complete source index set. Empty paragraphs dropped by the HTML
+    filter can then be reinserted at their indexed position without a text guess.
+    """
+    if not source_xml or not converted_xml or not source_html:
+        return converted_xml
+    source_ranges = _document_paragraph_ranges(source_xml)
+    converted_ranges = _document_paragraph_ranges(converted_xml)
+    if not source_ranges or not converted_ranges:
+        return converted_xml
+    source_paragraphs = [source_xml[start:end] for start, end in source_ranges]
+    converted_paragraphs = [converted_xml[start:end] for start, end in converted_ranges]
+    count = len(source_paragraphs)
+    html_markers = {
+        int(value) for value in re.findall(
+            r"(?:\bid|\bname)=[\"']vno-untouched-(\d+)[\"']", source_html, re.IGNORECASE,
+        )
+    }
+    if html_markers != set(range(count)):
+        return converted_xml
+
+    source_texts = [_paragraph_plain_text(paragraph).strip() for paragraph in source_paragraphs]
+    marker_to_target: dict[int, int] = {}
+    target_markers: list[tuple[int, int]] = []
+    for target_index, paragraph in enumerate(converted_paragraphs):
+        names = re.findall(
+            r"<w:bookmarkStart\b[^>]*\bw:name=[\"']vno-untouched-(\d+)[\"'][^>]*/?>",
+            paragraph, re.IGNORECASE,
+        )
+        for value in names:
+            marker = int(value)
+            if marker >= count or marker in marker_to_target:
+                return converted_xml
+            marker_to_target[marker] = target_index
+            target_markers.append((marker, target_index))
+    if any(left[0] >= right[0] or left[1] > right[1]
+           for left, right in zip(target_markers, target_markers[1:])):
+        return converted_xml
+    for source_index, text in enumerate(source_texts):
+        if not text:
+            continue
+        target_index = marker_to_target.get(source_index)
+        if target_index is None or _paragraph_plain_text(converted_paragraphs[target_index]).strip() != text:
+            return converted_xml
+
+    def is_recoverable_blank(paragraph: str) -> bool:
+        # A tab plus spaces has no visible text but still owns a Word paragraph.
+        # Keep it eligible by exact source XML; drawings, breaks and fields are
+        # content carriers and remain outside this narrowly scoped repair.
+        return not _paragraph_plain_text(paragraph).strip() and not re.search(
+            r"<w:(?:drawing|pict|object|br|fldChar|fldSimple|instrText|sym|sectPr)\b"
+            r"|<mc:AlternateContent\b|<w:bookmarkStart\b",
+            paragraph, re.IGNORECASE,
+        )
+
+    # LibreOffice can keep both source bookmarks while collapsing consecutive
+    # empty paragraphs into one target paragraph. Split that carrier only when
+    # its complete, consecutive source marker group contains at most one text
+    # paragraph and that text still matches exactly.
+    grouped: dict[int, list[int]] = {}
+    for marker, target_index in target_markers:
+        grouped.setdefault(target_index, []).append(marker)
+    collapsed_replacements: list[tuple[int, int, str, set[int]]] = []
+    for target_index, markers in grouped.items():
+        if len(markers) < 2:
+            continue
+        source_indexes = sorted(markers)
+        if source_indexes != list(range(source_indexes[0], source_indexes[-1] + 1)):
+            continue
+        nonempty = [index for index in source_indexes if source_texts[index]]
+        target_paragraph = converted_paragraphs[target_index]
+        target_text = _paragraph_plain_text(target_paragraph).strip()
+        if len(nonempty) > 1:
+            continue
+        if nonempty:
+            text_index = nonempty[0]
+            if target_text != source_texts[text_index]:
+                continue
+            if any(not is_recoverable_blank(source_paragraphs[index]) for index in source_indexes if index != text_index):
+                continue
+            replacement = "".join(source_paragraphs[index] for index in source_indexes if index < text_index)
+            replacement += target_paragraph
+            replacement += "".join(source_paragraphs[index] for index in source_indexes if index > text_index)
+        else:
+            if target_text or any(not is_recoverable_blank(source_paragraphs[index]) for index in source_indexes):
+                continue
+            replacement = "".join(source_paragraphs[index] for index in source_indexes)
+        start, end = converted_ranges[target_index]
+        collapsed_replacements.append((start, end, replacement, set(source_indexes)))
+
+    restored_indexes: set[int] = set()
+    result = converted_xml
+    for start, end, replacement, indexes in sorted(collapsed_replacements, reverse=True):
+        result = result[:start] + replacement + result[end:]
+        restored_indexes.update(indexes)
+    if collapsed_replacements:
+        converted_ranges = _document_paragraph_ranges(result)
+        converted_paragraphs = [result[start:end] for start, end in converted_ranges]
+        marker_to_target = {}
+        for target_index, paragraph in enumerate(converted_paragraphs):
+            for value in re.findall(
+                r"<w:bookmarkStart\b[^>]*\bw:name=[\"']vno-untouched-(\d+)[\"'][^>]*/?>",
+                paragraph, re.IGNORECASE,
+            ):
+                marker_to_target[int(value)] = target_index
+
+    def owner(cells: list[tuple[int, int]], position: int) -> int | None:
+        for cell_index, (start, end) in enumerate(cells):
+            if start < position < end:
+                return cell_index
+        return None
+
+    source_cells = _xml_element_ranges(source_xml, "w:tc")
+    target_cells = _xml_element_ranges(result, "w:tc")
+
+    missing = [
+        index for index, paragraph in enumerate(source_paragraphs)
+        if index not in marker_to_target and index not in restored_indexes
+        and not source_texts[index] and is_recoverable_blank(paragraph)
+    ]
+    if not missing:
+        return result
+
+    insertions: dict[int, list[tuple[int, str]]] = {}
+    for source_index in missing:
+        source_position = source_ranges[source_index][0]
+        source_owner = owner(source_cells, source_position)
+        next_marked = next(
+            ((index, target_index) for index, target_index in sorted(marker_to_target.items())
+             if index > source_index),
+            None,
+        )
+        if next_marked:
+            next_source_index, target_index = next_marked
+            target_position = converted_ranges[target_index][0]
+            if owner(source_cells, source_ranges[next_source_index][0]) != source_owner:
+                continue
+            if owner(target_cells, target_position) != source_owner:
+                continue
+            position = target_position
+        elif source_owner is None:
+            body_end = re.search(r"</w:body\s*>", converted_xml, re.IGNORECASE)
+            if not body_end:
+                continue
+            position = body_end.start()
+        else:
+            if source_owner >= len(target_cells):
+                continue
+            cell_start, cell_end = target_cells[source_owner]
+            if not re.search(r"</w:tc\s*>", converted_xml[cell_start:cell_end], re.IGNORECASE):
+                continue
+            position = re.search(r"</w:tc\s*>", converted_xml[cell_start:cell_end], re.IGNORECASE).start() + cell_start
+        insertions.setdefault(position, []).append((source_index, source_paragraphs[source_index]))
+
+    for position in sorted(insertions, reverse=True):
+        paragraphs = "".join(paragraph for _index, paragraph in sorted(insertions[position]))
+        result = result[:position] + paragraphs + result[position:]
+    return result
+
+
 def _restore_writer_matched_formatting(
     converted_xml: str, original_xml: str,
     trusted_untouched_texts: set[str] | None = None,
@@ -20209,6 +21979,12 @@ def _restore_writer_matched_formatting(
         for name in (_writer_anchor_name(anchor) for anchor in _writer_paragraph_drawings(paragraph))
         if name
     }
+    source_carrier_counts: dict[str, int] = {}
+    for paragraph in original:
+        for anchor in _writer_paragraph_drawings(paragraph):
+            name = _writer_anchor_name(anchor)
+            if name:
+                source_carrier_counts[name] = source_carrier_counts.get(name, 0) + 1
     # Empty paragraphs are too ambiguous to overlay safely.
     rows, cols = len(original), len(converted)
     dp = [[0] * (cols + 1) for _ in range(rows + 1)]
@@ -20282,6 +22058,18 @@ def _restore_writer_matched_formatting(
             # The passthrough relocation pass has already rebuilt this empty
             # paragraph from its source pPr. A second, text-only LCS can pair
             # another equally empty carrier here and put its spacing back.
+            # P14 (d04: ảnh nổi trong ô bảng): relocation chỉ dựng lại đoạn neo
+            # ngoài bảng; đoạn neo trong ô còn pPr LibreOffice (Table Contents,
+            # cách sau 14,1pt). Khi cặp đoạn được chứng minh bằng đúng bộ tên
+            # hình (mỗi tên chỉ có một lần trong nguồn), lấy lại pPr nguồn.
+            if (source_carriers and None not in source_carriers
+                    and source_carriers == target_carriers
+                    and all(source_carrier_counts.get(name) == 1 for name in source_carriers)
+                    and "<w:sectPr" not in source_p and "<w:sectPr" not in target_p
+                    and _writer_direct_property(target_p, "pPr") != _writer_direct_property(source_p, "pPr")
+                    and re.search(r"<w:pStyle\b[^>]*w:val=[\"'](?:TableContents|BodyText|TextBody)[\"']",
+                                  _writer_direct_property(target_p, "pPr"), re.IGNORECASE)):
+                replacements[converted_index] = _writer_restore_selected_ppr(target_p, source_p)
             continue
         has_marker = bool(re.search(
             r'<w:bookmarkStart\b[^>]*\bw:name=["\']vno-untouched-\d+["\'][^>]*/?>',
@@ -20701,6 +22489,91 @@ def _writer_patch_edited_paragraphs(converted_xml: str, original_xml: str) -> st
         cursor = end
     pieces.append(converted_xml[cursor:])
     return "".join(pieces)
+
+
+def _writer_ppr_same_edited_indexes(source_html: str | None) -> set[str]:
+    """Chỉ số N của các đoạn `vno-edited-N` mà Writer đánh dấu `data-vno-ppr-same` (chỉ sửa chữ, không đổi đoạn)."""
+    indexes: set[str] = set()
+    if not source_html or "data-vno-ppr-same" not in source_html:
+        return indexes
+    for match in re.finditer(r"<(?:p|h[1-6])\b([^>]*)>(\s*<a\b[^>]*>)?", source_html, re.IGNORECASE):
+        attrs = match.group(1)
+        if not re.search(r"\bdata-vno-ppr-same\s*=\s*([\"'])1\1", attrs, re.IGNORECASE):
+            continue
+        found = re.search(r"\bid\s*=\s*[\"']vno-edited-(\d+)[\"']", attrs, re.IGNORECASE)
+        if not found and match.group(2):
+            found = re.search(r"\bname\s*=\s*[\"']vno-edited-(\d+)[\"']", match.group(2), re.IGNORECASE)
+        if found:
+            indexes.add(found.group(1))
+    return indexes
+
+
+def _writer_restore_edited_paragraph_ppr(converted_xml: str, original_xml: str, source_html: str | None) -> str:
+    """P14 (đo 21/11, kịch bản gõ vào mọi đoạn: đoạn đã sửa chữ mang pPr do LibreOffice dựng từ HTML — kiểu
+    "Body Text"/"Table Contents", cách sau 14,1pt, thụt lề làm tròn theo cm): với đoạn Writer báo chỉ sửa chữ
+    (data-vno-ppr-same), ghép với đoạn nguồn cùng vị trí trong khối thay thế dài bằng nhau (chữ giống ≥ 50%) rồi
+    lấy lại pPr nguồn như đoạn chưa sửa. Run (định dạng ký tự người dùng có thể đã đổi) giữ nguyên bản chuyển đổi."""
+    import difflib
+
+    wanted = _writer_ppr_same_edited_indexes(source_html)
+    if not wanted:
+        return converted_xml
+    converted_ranges = _document_paragraph_ranges(converted_xml)
+    original_ranges = _document_paragraph_ranges(original_xml)
+    converted = [converted_xml[start:end] for start, end in converted_ranges]
+    original = [original_xml[start:end] for start, end in original_ranges]
+    marker_re = re.compile(
+        r'<w:bookmarkStart\b[^>]*\bw:name=["\']vno-edited-(\d+)["\'][^>]*/?>', re.IGNORECASE,
+    )
+    original_keys = [_paragraph_plain_text(p) for p in original]
+    converted_keys = [_paragraph_plain_text(p) for p in converted]
+
+    def table_style_at(xml: str, tables: list[tuple[int, int]], position: int) -> str | None:
+        """tblStyle của bảng chứa vị trí (bảng trong cùng); None = không nằm trong bảng."""
+        enclosing = [(s, e) for s, e in tables if s < position < e]
+        if not enclosing:
+            return None
+        start, end = max(enclosing, key=lambda item: item[0])
+        tbl_pr = re.search(r"<w:tblPr\b[\s\S]*?</w:tblPr\s*>", xml[start:end], re.IGNORECASE)
+        style = re.search(r'<w:tblStyle\b[^>]*w:val=["\']([^"\']*)["\']', tbl_pr.group(0) if tbl_pr else "", re.IGNORECASE)
+        return style.group(1) if style else ""
+
+    converted_tables = _xml_element_ranges(converted_xml, "w:tbl")
+    original_tables = _xml_element_ranges(original_xml, "w:tbl")
+    replacements: dict[int, str] = {}
+    matcher = difflib.SequenceMatcher(None, original_keys, converted_keys, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "replace" or (i2 - i1) != (j2 - j1):
+            continue
+        for source_index, target_index in zip(range(i1, i2), range(j1, j2)):
+            target_p = converted[target_index]
+            markers = set(marker_re.findall(target_p))
+            if not markers or not markers & wanted:
+                continue
+            # Đoạn trong ô bảng kế thừa pPr của kiểu bảng (TableGrid: giãn dòng đơn…). Khi bảng của bản lưu chưa
+            # được lấy lại kiểu bảng nguồn (d13: sửa mọi ô → khoá chữ bảng đổi), pPr LibreOffice ghi rõ giãn dòng
+            # đang thay cho kiểu bảng ấy → giữ nguyên, không lấy pPr nguồn.
+            if table_style_at(converted_xml, converted_tables, converted_ranges[target_index][0]) != table_style_at(
+                    original_xml, original_tables, original_ranges[source_index][0]):
+                continue
+            source_p = original[source_index]
+            source_key, target_key = original_keys[source_index], converted_keys[target_index]
+            if not source_key or not target_key:
+                continue
+            if "<w:sectPr" in source_p or "<w:sectPr" in target_p:
+                continue
+            if difflib.SequenceMatcher(None, source_key, target_key, autojunk=False).ratio() < 0.5:
+                continue
+            restored = _writer_restore_selected_ppr(target_p, source_p)
+            if restored != target_p:
+                replacements[target_index] = restored
+    if not replacements:
+        return converted_xml
+    result = converted_xml
+    for index in sorted(replacements, reverse=True):
+        start, end = converted_ranges[index]
+        result = result[:start] + replacements[index] + result[end:]
+    return result
 
 
 def _remove_writer_untouched_bookmarks(xml: str) -> str:
@@ -22906,15 +24779,105 @@ def _writer_view_mode_from_html(source_html: str | None) -> str | None:
     return view_map.get(mode_val)
 
 
+# CT_Settings elements that follow w:compat, in schema order (ECMA-376 Part 1 wml.xsd).
+_SETTINGS_AFTER_COMPAT_ORDER = (
+    "docVars", "rsids", "mathPr", "attachedSchema", "themeFontLang", "clrSchemeMapping",
+    "doNotIncludeSubdocsInStats", "doNotAutoCompressPictures", "forceUpgrade", "captions",
+    "readModeInkLockDown", "smartTagType", "schemaLibrary", "shapeDefaults", "doNotEmbedSmartTags",
+    "decimalSymbol", "listSeparator",
+)
+
+
+def _writer_copy_source_late_settings(settings_xml: str, source_settings_xml: str) -> str:
+    """P14 (d07: 379 đoạn đổi phông Times New Roman → Calibri Light khi mở bằng Word): phông chủ đề
+    (asciiTheme="majorHAnsi"…) được Word chọn theo <w:themeFontLang> — với vi-VN, theme1.xml cho chữ Việt dùng
+    Times New Roman. LibreOffice bỏ phần tử này (và clrSchemeMapping, decimalSymbol, listSeparator) khi ghi
+    settings.xml. Lấy lại từ nguồn khi bản lưu không có, chèn đúng vị trí theo schema."""
+    result = settings_xml
+    for tag in ("themeFontLang", "clrSchemeMapping", "decimalSymbol", "listSeparator"):
+        source_element = re.search(rf"<w:{tag}\b[^>]*/>", source_settings_xml or "")
+        if not source_element or re.search(rf"<w:{tag}\b", result):
+            continue
+        followers = _SETTINGS_AFTER_COMPAT_ORDER[_SETTINGS_AFTER_COMPAT_ORDER.index(tag) + 1:]
+        positions = [
+            match.start()
+            for name in followers
+            for match in [re.search(rf"<w:{name}\b", result)]
+            if match
+        ]
+        extension = re.search(r"<w1[45]:\w+\b", result)
+        if extension:
+            positions.append(extension.start())
+        if positions:
+            at = min(positions)
+        else:
+            closing = result.rfind("</w:settings>")
+            if closing < 0:
+                continue
+            at = closing
+        result = result[:at] + source_element.group(0) + result[at:]
+    return result
+
+
 def _writer_apply_view_mode_to_settings(settings_xml: str, source_html: str | None) -> str:
     """WORD-W2: Sync view mode (Outline / Draft / Web / Print) into word/settings.xml."""
     target_view = _writer_view_mode_from_html(source_html)
     if not target_view:
-        return settings_xml
+        # P14 (đo 21/11: 19/19 tệp LAN sửa-rồi-lưu đều mở trong Word ở chế độ Bố cục Web): bộ nhập HTML của
+        # LibreOffice gắn <w:view w:val="web"/>. Không có dấu chế độ xem nghĩa là người dùng đang ở Bố cục in
+        # (mặc định của Word khi không có w:view) → bỏ dấu web do LibreOffice thêm.
+        return re.sub(r'<w:view\b[^>]*\bw:val=["\']web["\'][^>]*/>', "", settings_xml, flags=re.IGNORECASE)
     if re.search(r"<w:view\b[^>]*/>", settings_xml, re.IGNORECASE):
         return re.sub(r"<w:view\b[^>]*/>", f'<w:view w:val="{target_view}"/>', settings_xml, count=1, flags=re.IGNORECASE)
     elif "</w:settings>" in settings_xml:
         return re.sub(r"(<w:settings\b[^>]*>)", rf'\1<w:view w:val="{target_view}"/>', settings_xml, count=1, flags=re.IGNORECASE)
+    return settings_xml
+
+
+# CT_Settings children that come before w:evenAndOddHeaders (ECMA-376 Part 1, wml.xsd). The sequence is strict:
+# Word and validators reject the flag anywhere else. Anything not listed, extensions included, comes after it.
+_SETTINGS_BEFORE_EVEN_AND_ODD_HEADERS = frozenset(
+    "w:" + name for name in (
+        "writeProtection", "view", "zoom", "removePersonalInformation", "removeDateAndTime",
+        "doNotDisplayPageBoundaries", "displayBackgroundShape", "printPostScriptOverText",
+        "printFractionalCharacterWidth", "printFormsData", "embedTrueTypeFonts", "embedSystemFonts",
+        "saveSubsetFonts", "saveFormsData", "mirrorMargins", "alignBordersAndEdges", "bordersDoNotSurroundHeader",
+        "bordersDoNotSurroundFooter", "gutterAtTop", "hideSpellingErrors", "hideGrammaticalErrors",
+        "activeWritingStyle", "proofState", "formsDesign", "attachedTemplate", "linkStyles",
+        "stylePaneFormatFilter", "stylePaneSortMethod", "documentType", "mailMerge", "revisionView",
+        "trackRevisions", "doNotTrackMoves", "doNotTrackFormatting", "documentProtection", "autoFormatOverride",
+        "styleLockTheme", "styleLockQFSet", "defaultTabStop", "autoHyphenation", "consecutiveHyphenLimit",
+        "hyphenationZone", "doNotHyphenateCaps", "showEnvelope", "summaryLength", "clickAndTypeStyle",
+        "defaultTableStyle",
+    )
+)
+_SETTINGS_XML_TOKEN = re.compile(
+    r"""<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(/?)([A-Za-z_][\w:.\-]*)(?:[^>"'/]|"[^"]*"|'[^']*'|/(?!>))*(/?)>"""
+)
+
+
+def _insert_even_and_odd_headers(settings_xml: str, element: str = "<w:evenAndOddHeaders/>") -> str:
+    """Insert the flag at its schema position in word/settings.xml. Unusable XML is returned unchanged."""
+    depth = 0
+    for token in _SETTINGS_XML_TOKEN.finditer(settings_xml):
+        name = token.group(2)
+        if name is None:
+            continue  # Comment or processing instruction.
+        closing, self_closing = bool(token.group(1)), bool(token.group(3))
+        if depth == 0:
+            if name != "w:settings" or closing or self_closing:
+                return settings_xml
+            depth = 1
+            continue
+        if closing:
+            depth -= 1
+            if depth == 0:
+                return settings_xml[:token.start()] + element + settings_xml[token.start():]
+            continue
+        if depth == 1 and name not in _SETTINGS_BEFORE_EVEN_AND_ODD_HEADERS:
+            return settings_xml[:token.start()] + element + settings_xml[token.start():]
+        if not self_closing:
+            depth += 1
     return settings_xml
 
 
@@ -23153,7 +25116,11 @@ def postprocess_writer_docx(
             new_xml, original_xml, trusted_untouched_texts=untouched_texts,
             table_paragraphs_only=True,
         )
+    new_xml = restore_writer_missing_empty_paragraphs_by_source_markers(
+        original_xml, new_xml, source_html or "",
+    )
     new_xml = _writer_patch_edited_paragraphs(new_xml, original_xml)
+    new_xml = _writer_restore_edited_paragraph_ppr(new_xml, original_xml, source_html)
     new_xml = _restore_untouched_writer_equations(new_xml, original_xml)
     new_xml = _remove_writer_untouched_bookmarks(new_xml)
     new_xml = _writer_unique_docpr_ids(new_xml)
@@ -23181,7 +25148,7 @@ def postprocess_writer_docx(
         )
     )
     if source_html and ("data-vno-outline" in source_html or "<h" in source_html.lower() or "data-vno-collapsed" in source_html):
-        new_xml = _writer_restore_created_paragraph_css(new_xml, source_html)
+        new_xml = _writer_restore_created_paragraph_css(new_xml, source_html, original_xml)
     # CSS restoration can reintroduce pageBreakBefore on an empty paragraph
     # immediately before a source manual break, so collapse only after that pass.
     new_xml = _writer_collapse_consecutive_page_breaks(new_xml, original_xml)
@@ -23240,9 +25207,13 @@ def postprocess_writer_docx(
                 if dst_re.search(new_settings):
                     new_settings = dst_re.sub(lambda _m, v=src_tag.group(0): v, new_settings, count=1)
                 elif "<w:compat>" in new_settings:
-                    new_settings = new_settings.replace("<w:compat>", src_tag.group(0) + "<w:compat>", 1)
+                    if tag == "evenAndOddHeaders":
+                        new_settings = _insert_even_and_odd_headers(new_settings, src_tag.group(0))
+                    else:
+                        new_settings = new_settings.replace("<w:compat>", src_tag.group(0) + "<w:compat>", 1)
             elif tag in ("autoHyphenation", "evenAndOddHeaders", "mirrorMargins"):
                 new_settings = dst_re.sub("", new_settings)
+        new_settings = _writer_copy_source_late_settings(new_settings, source_settings_xml)
         if new_settings != settings_xml:
             replacements["word/settings.xml"] = new_settings.encode("utf-8")
 
@@ -24199,7 +26170,7 @@ def _writer_tabs_xml(value: str) -> str:
     return "<w:tabs>" + "".join(xml for _, xml in items) + "</w:tabs>" if items else ""
 
 
-def _writer_restore_created_paragraph_css(document_xml: str, source_html: str) -> str:
+def _writer_restore_created_paragraph_css(document_xml: str, source_html: str, original_xml: str | None = None) -> str:
     """Restore basic paragraph properties that LibreOffice's HTML filter drops."""
     by_text: dict[str, dict[str, str]] = {}
 
@@ -24222,6 +26193,10 @@ def _writer_restore_created_paragraph_css(document_xml: str, source_html: str) -
         h_match = re.match(r"^h([1-6])$", tag_name)
         if not style_match and not tabs_match and not outline_match and not collapsed_match and not h_match:
             continue
+        # P14 (d09: 33 đoạn chưa sửa mất cách đoạn sau 10pt, thụt 990 → 992): đoạn nhập từ DOCX mà người dùng chưa
+        # sửa (hoặc chỉ sửa chữ) thường đã được lấy lại pPr NGUỒN ở bước trước; CSS của nó chỉ là bản LibreOffice
+        # dựng lại (lề làm tròn theo cm, margin 0 thay cho kế thừa kiểu) nên không được ghi đè lên đoạn đã khôi phục.
+        protected = bool(re.search(r"\bdata-vno-(?:untouched|ppr-same)\s*=\s*([\"'])1\1", attrs, re.IGNORECASE))
         text = re.sub(r"\s+", " ", _writer_html_plain(inner)).strip()
         if not text:
             continue
@@ -24276,7 +26251,23 @@ def _writer_restore_created_paragraph_css(document_xml: str, source_html: str) -
             if twips is not None:
                 properties["right_indent_twips"] = twips
         if properties:
+            if protected:
+                properties["_protected"] = "1"
             by_text[text] = properties
+
+    css_children = ("pStyle", "jc", "tabs", "outlineLvl", "ind", "spacing")
+
+    def css_signature(paragraph: str) -> tuple[str, ...]:
+        ppr = _writer_direct_property(paragraph, "pPr")
+        return tuple(_writer_direct_property(ppr, child) for child in css_children)
+
+    source_ppr_by_text: dict[str, set[tuple[str, ...]]] = {}
+    if original_xml:
+        for start, end in _document_paragraph_ranges(original_xml):
+            source_p = original_xml[start:end]
+            key = re.sub(r"\s+", " ", _paragraph_plain_text(source_p)).strip()
+            if key:
+                source_ppr_by_text.setdefault(key, set()).add(css_signature(source_p))
 
     def patch_paragraph(match: re.Match) -> str:
         paragraph = match.group(0)
@@ -24284,6 +26275,8 @@ def _writer_restore_created_paragraph_css(document_xml: str, source_html: str) -
         props = by_text.get(text)
         if not props:
             return paragraph
+        if props.get("_protected") and css_signature(paragraph) in source_ppr_by_text.get(text, ()):
+            return paragraph  # pPr đã là pPr nguồn của đúng đoạn chữ này
         if props.get("alignment"):
             paragraph = _writer_upsert_ppr_empty(paragraph, "jc", f'<w:jc w:val="{props["alignment"]}"/>')
         if props.get("tabs_xml"):
@@ -26681,9 +28674,7 @@ def postprocess_writer_section_metadata(
         )
         flag = re.search(r"<w:evenAndOddHeaders\b[^>]*/>", settings_xml, re.IGNORECASE)
         if different_odd_even and not flag:
-            settings_xml = settings_xml.replace(
-                "</w:settings>", "<w:evenAndOddHeaders/></w:settings>", 1
-            )
+            settings_xml = _insert_even_and_odd_headers(settings_xml)
         elif not different_odd_even and flag:
             settings_xml = re.sub(
                 r"<w:evenAndOddHeaders\b[^>]*/>", "", settings_xml, flags=re.IGNORECASE
@@ -27591,7 +29582,7 @@ def postprocess_created_writer_docx(docx_bytes: bytes, *, source_html: str | Non
                     if re.search(r'\bw:val=["\'](?:0|false|off)["\']', flag_xml, re.IGNORECASE):
                         settings_xml = settings_xml[:flag.start()] + "<w:evenAndOddHeaders/>" + settings_xml[flag.end():]
                 elif "</w:settings>" in settings_xml:
-                    settings_xml = settings_xml.replace("</w:settings>", "<w:evenAndOddHeaders/></w:settings>", 1)
+                    settings_xml = _insert_even_and_odd_headers(settings_xml)
             else:
                 settings_xml = re.sub(r"<w:evenAndOddHeaders\b[^>]*/>", "", settings_xml, flags=re.IGNORECASE)
             replacements["word/settings.xml"] = settings_xml.encode("utf-8")
@@ -30491,10 +32482,10 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-_FODS_TABLE_OPEN_RE = re.compile(r"<table:table\b([^>]*)>")
+_FODS_TABLE_OPEN_RE = re.compile(r"<table:table(?![-\w])([^>]*)>")
 _FODS_TABLE_CLOSE_RE = re.compile(r"</table:table\s*>")
-_FODS_TABLE_RE = re.compile(r"(<table:table\b[^>]*>)([\s\S]*?)(</table:table\s*>)", re.IGNORECASE)
-_FODS_TABLE_OPEN_RE = re.compile(r"<table:table\b[^>]*>", re.IGNORECASE)
+_FODS_TABLE_RE = re.compile(r"(<table:table(?![-\w])[^>]*>)([\s\S]*?)(</table:table\s*>)", re.IGNORECASE)
+_FODS_TABLE_OPEN_RE = re.compile(r"<table:table(?![-\w])[^>]*>", re.IGNORECASE)
 _FODS_TABLE_ODD_CLOSE_RE = re.compile(r"</table:table[ \t\r\n]")
 
 
@@ -31067,6 +33058,37 @@ def _p1_optimize_rows_chunk(args) -> str:
         cursor = row_end
     pieces.append(table_body[cursor:])
     return "".join(pieces)
+
+
+# Chỉ cắt trước khi đắp nếu FODS phình vì ô chỉ-có-định-dạng (lan06: ~3000 ô/hàng).
+# lan14 ~21 ô/hàng là nội dung thật: thêm một lượt optimize đầy đủ làm chậm quá 5%.
+_TRIM_BEFORE_OVERLAY_MIN_CHARS = 20 * 1024 * 1024
+_TRIM_BEFORE_OVERLAY_MIN_CELLS = 100_000
+_TRIM_BEFORE_OVERLAY_MIN_CELLS_PER_ROW = 80
+
+
+def xlsx_trim_before_overlay_enabled() -> bool:
+    """Mặc định bật. VNO_XLSX_TRIM_BEFORE_OVERLAY=0 quay về đắp rồi mới cắt."""
+    return os.environ.get("VNO_XLSX_TRIM_BEFORE_OVERLAY", "1").strip() != "0"
+
+
+def fods_has_wide_style_tail(fods_xml: str | None) -> bool:
+    """True khi phần lớn ô là đuôi định dạng trải ngang, không phải lưới dữ liệu dày."""
+    if not fods_xml or len(fods_xml) < _TRIM_BEFORE_OVERLAY_MIN_CHARS:
+        return False
+    cells = fods_xml.count("<table:table-cell")
+    if cells < _TRIM_BEFORE_OVERLAY_MIN_CELLS:
+        return False
+    rows = fods_xml.count("<table:table-row")
+    if rows <= 0:
+        return False
+    return cells // rows >= _TRIM_BEFORE_OVERLAY_MIN_CELLS_PER_ROW
+
+
+def should_trim_fods_before_overlay(fods_xml: str | None) -> bool:
+    if not xlsx_trim_before_overlay_enabled():
+        return False
+    return fods_has_wide_style_tail(fods_xml)
 
 
 def optimize_fods_streaming(fods_xml: str, max_style_only_col_repeat: int = 64) -> str:

@@ -128,6 +128,19 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("UPPER(A1)", data), s("10"))
     }
 
+    func testTextVietnameseLocale() {
+        // 45658 = 01/01/2025 (thứ tư).
+        XCTAssertEqual(calc("TEXT(45658,\"[$-vi-VN]dd/mm/yyyy\")"), s("01/01/2025"), "ngày kiểu Việt")
+        XCTAssertEqual(calc("TEXT(45658,\"[$-vi-VN]dddd\")"), s("thứ tư"), "tên thứ tiếng Việt")
+        XCTAssertEqual(calc("TEXT(45658,\"[$-vi-VN]dd mmmm yyyy\")"), s("01 tháng 1 2025"), "tháng tiếng Việt")
+        XCTAssertEqual(calc("TEXT(45658,\"[$-042A]dd/mm/yyyy\")"), s("01/01/2025"), "thẻ LCID 042A = vi")
+        XCTAssertEqual(calc("TEXT(1234567.891,\"[$-vi-VN]#,##0.00\")"), s("1.234.567,89"), "nghìn chấm, thập phân phẩy")
+        XCTAssertEqual(calc("TEXT(0.5,\"[$-vi-VN]0.0%\")"), s("50,0%"), "phần trăm kiểu Việt")
+        XCTAssertEqual(calc("TEXT(1234.5,\"[$₫-vi-VN]#,##0\")"), s("₫1.235"), "ký hiệu tiền tệ trong thẻ locale")
+        XCTAssertEqual(calc("TEXT(45658,\"mmmm\")"), s("January"), "không thẻ locale: giữ mặc định tiếng Anh")
+        XCTAssertEqual(calc("TEXT(1234567.891,\"#,##0.00\")"), s("1,234,567.89"), "không thẻ locale: giữ ngăn cách Mỹ")
+    }
+
     func testTextErrors() {
         XCTAssertEqual(calc("LEFT(\"abc\",-1)"), err("#VALUE!"))
         XCTAssertEqual(calc("RIGHT(\"abc\",-1)"), err("#VALUE!"))
@@ -472,7 +485,9 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
 
     func testUnknownStillNameError() {
         XCTAssertEqual(calc("FOO(1)"), err("#NAME?"))
-        XCTAssertEqual(calc("XLOOKUP(1,A1:A2,B1:B2)", data), err("#NAME?"))
+        // LAMBDA đã triển khai ở M7 lát 28: LAMBDA(1) là hàm không tham số, thân là hằng 1;
+        // hàm trần trong ô → #VALUE! theo Excel, không còn #NAME?.
+        XCTAssertEqual(calc("LAMBDA(1)", data), err("#VALUE!"))
     }
 
     // MARK: Engine: phụ thuộc, lan lỗi, chéo sheet
@@ -528,5 +543,18 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(e.value(sheet: "S", at: "B1"), n(45337))
         XCTAssertEqual(e.value(sheet: "S", at: "C1"), s("15/02/2024"))
         XCTAssertEqual(e.value(sheet: "S", at: "D1"), n(31))
+    }
+
+    /// E-3: định dạng số nâng cao của TEXT (giá trị khớp LibreOffice 24.2 trong bộ oracle, Excel cùng kết quả).
+    func testTextAdvancedNumberFormats() {
+        XCTAssertEqual(calc("TEXT(1234567,\"#,##0,\")"), s("1,235"), "dấu phẩy cuối chia 1000")
+        XCTAssertEqual(calc("TEXT(1234567,\"0.0,,\")"), s("1.2"), "hai dấu phẩy cuối chia 10^6")
+        XCTAssertEqual(calc("TEXT(12345.6789,\"0.00E+00\")"), s("1.23E+04"))
+        XCTAssertEqual(calc("TEXT(0.000123,\"0.0E+0\")"), s("1.2E-4"))
+        XCTAssertEqual(calc("TEXT(99999,\"0.0E+0\")"), s("1.0E+5"), "làm tròn đẩy định trị lên 10")
+        XCTAssertEqual(calc("TEXT(0.5,\"# ?/?\")"), s(" 1/2"))
+        XCTAssertEqual(calc("TEXT(1.25,\"# ?/4\")"), s("1 1/4"))
+        XCTAssertEqual(calc("TEXT(1.5,\"[h]:mm\")"), s("36:00"), "giờ tích lũy vượt 24")
+        XCTAssertEqual(calc("TEXT(2,\"[h]:mm\")"), s("48:00"))
     }
 }

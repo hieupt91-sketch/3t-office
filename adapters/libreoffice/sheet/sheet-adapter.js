@@ -4,6 +4,8 @@
  */
 
 import { globalUnoBridge } from "../common/uno-bridge.js";
+import { saveInPlaceCheckingExternalChange } from "../common/save-conflict.js";
+import { documentFontStack } from "../../../platform/fonts/font-stack.js";
 import { showAlertDialog, showPromptDialog, showFindReplaceDialog, showHyperlinkDialog, showSymbolPicker } from "../../../platform/ui-kit/dialogs.js";
 import { globalCommandBus } from "../../../platform/commands/command-bus.js";
 import { withLazyFeatureProgress } from "../../../platform/startup/lazy-feature.js";
@@ -30,6 +32,36 @@ import {
   documentPropertiesMarker,
   showDocumentPropertiesDialog
 } from "../../../apps/sheet/document-properties.js";
+
+/**
+ * LibreOffice giữ bộ đệm giá trị của tham chiếu sổ làm việc NGOÀI dưới dạng các bảng
+ * "liên kết" tên `'file:///…/B.xlsx'#Sheet1` (ODF table:table-source). Excel không có các
+ * trang này: chúng không được hiện thành tab, không vào hộp chọn trang/gợi ý công thức và
+ * không được ghi lại thành trang thật khi lưu (công thức ngoài giữ dạng ODF gốc, phần
+ * externalLink của xlsx được khôi phục từ tệp nguồn khi lưu). Tên trang thật của Excel và
+ * LibreOffice không thể bắt đầu bằng dấu nháy đơn, nên mẫu này không trùng trang người dùng.
+ */
+export function isExternalLinkCacheSheetName(name) {
+  return /^'[^']+'#./.test(String(name || ""));
+}
+
+/** Bỏ các trang đệm liên kết ngoài khỏi mô hình sổ vừa phân tích (giữ nguyên nếu chỉ còn chúng). */
+export function dropExternalLinkCacheSheets(workbook) {
+  const sheets = Array.isArray(workbook?.sheets) ? workbook.sheets : [];
+  const kept = sheets.filter(name => !isExternalLinkCacheSheetName(name));
+  if (kept.length === sheets.length || kept.length === 0) return [];
+  const dropped = sheets.filter(isExternalLinkCacheSheetName);
+  workbook.sheets = kept;
+  for (const key of Object.keys(workbook)) {
+    const map = workbook[key];
+    if (!map || typeof map !== "object" || Array.isArray(map) || map instanceof Map || map instanceof Set) continue;
+    for (const name of dropped) {
+      if (Object.prototype.hasOwnProperty.call(map, name)) delete map[name];
+    }
+  }
+  if (!kept.includes(workbook.activeSheet)) workbook.activeSheet = kept[0];
+  return dropped;
+}
 
 // MS-XLSX 2.2.3 marks these names as future functions. Keep only functions
 // present in the Excel 2016 catalog; newer names must not be advertised as
@@ -1452,6 +1484,10 @@ export class SheetAdapter {
     while ((frameMatch = frameRegex.exec(shapesXml)) !== null) {
       const frameAttrs = frameMatch[1];
       const frameBody = frameMatch[2];
+      // LibreOffice writes an image preview beside the live chart object in the same frame.
+      // The Sheet chart renderer replaces that preview; importing it as a regular image leaves
+      // a broken-image outline over the chart when the preview payload is not browser-decodable.
+      if (/<chart:chart\b/i.test(frameBody)) continue;
       const imageMatch = frameBody.match(/<draw:image\b([^>]*)>([\s\S]*?)<\/draw:image>/i);
       if (!imageMatch) continue;
       const binaryMatch = imageMatch[2].match(/<office:binary-data\b[^>]*>([\s\S]*?)<\/office:binary-data>/i);
@@ -1631,10 +1667,12 @@ export class SheetAdapter {
         width = Number(colWidths.get(col)) || defaultColWidth;
       }
       const style = item.style || {};
+      // FIX-D6-2510: đo bằng cùng chuỗi phông ô lưới vẽ (tên gốc + phông cùng kích thước + họ chung).
+      const family = documentFontStack(style.fontFamily) || "Calibri, Carlito, Arial, sans-serif";
       const cellFont = {
-        css: `${style.fontStyle || "normal"} ${style.fontWeight || "normal"} ${style.fontSize || "14.67px"} ${style.fontFamily || "Calibri, Carlito, Arial, sans-serif"}`,
+        css: `${style.fontStyle || "normal"} ${style.fontWeight || "normal"} ${style.fontSize || "14.67px"} ${family}`,
         px: parseFloat(style.fontSize) || 14.67,
-        family: style.fontFamily || "Calibri, Carlito, Arial, sans-serif",
+        family,
         heights: heights.map(Number)
       };
       const runs = richRuns
@@ -5004,7 +5042,12 @@ ${pristineXlsxMarker}${docPropsMarker}
    * leaks a fake worksheet. Strip embedded objects before cell parsing.
    */
   _xmlWithoutEmbeddedObjects(xmlText) {
-    return String(xmlText || "").replace(/<draw:object\b([^>]*)>([\s\S]*?)<\/draw:object>/gi, "<draw:object$1/>");
+    const withoutChartPreviews = String(xmlText || "").replace(/<draw:frame\b([^>]*)>([\s\S]*?)<\/draw:frame>/gi, (frame, attrs, body) => {
+      if (!/<chart:chart\b/i.test(body) || !/<draw:image\b/i.test(body)) return frame;
+      const cleanBody = body.replace(/<draw:image\b[^>]*\/\s*>|<draw:image\b[^>]*>[\s\S]*?<\/draw:image>/gi, "");
+      return `<draw:frame${attrs}>${cleanBody}</draw:frame>`;
+    });
+    return withoutChartPreviews.replace(/<draw:object\b([^>]*)>([\s\S]*?)<\/draw:object>/gi, "<draw:object$1/>");
   }
 
   _mapOdfChartClass(value) {
@@ -5095,6 +5138,11 @@ ${pristineXlsxMarker}${docPropsMarker}
           workbook.sheets[0]
         );
         if (values) ranges.push(values);
+        const label = this._parseOdfTargetRange(
+          attrs.match(/chart:label-cell-address=["']([^"']+)["']/i)?.[1] || "",
+          workbook.sheets[0]
+        );
+        if (label) ranges.push(label);
       }
       const categories = this._parseOdfTargetRange(
         categoryAttrs.match(/table:cell-range-address=["']([^"']+)["']/i)?.[1] || "",
@@ -6122,6 +6170,7 @@ ${pristineXlsxMarker}${docPropsMarker}
 
   _commitWorkbook(workbook, perfStart, perfName) {
     const perfEnabled = typeof window !== "undefined" && window.__vnoPerfDebug === true;
+    dropExternalLinkCacheSheets(workbook);
     const gridSnapshot = this._snapshotGridForOpen();
     const previousExternalLinkCells = this.externalLinkCells;
     try {
@@ -6288,7 +6337,8 @@ ${pristineXlsxMarker}${docPropsMarker}
       }
     }
     this.grid.rowCount = Math.max(200, _maxRowInFile + 50);
-    this._invalidateRowTopsCache?.();
+    // Bộ đệm vị trí hàng nằm ở grid (adapter không có hàm này — lời gọi cũ là no-op).
+    this.grid._invalidateRowTopsCache?.(null);
     // LibreOffice recalculates add-in functions it does not have (e.g. the Vietnamese
     // VND() "amount in words" XLL) to #ADDIN?/#NAME? on import and drops the cached
     // text. When 3T Sheet implements the function, compute the value once on open.
@@ -6645,13 +6695,15 @@ ${pristineXlsxMarker}${docPropsMarker}
     }
 
     const fodsContent = this.serializeToFods();
-    const result = await globalUnoBridge.saveRealFileInPlace(
+    const result = await saveInPlaceCheckingExternalChange(
       "sheet",
       fodsContent,
       this.sourceFilePath,
-      this.sourceFilePath
+      this.sourceFilePath,
+      () => this.saveAs()
     );
 
+    if (result.status === "saved_copy") return true;
     if (result.status === "ok") {
       this.isDirty = false;
       const savedPath = result.path || this.sourceFilePath;
@@ -6830,8 +6882,23 @@ ${pristineXlsxMarker}${docPropsMarker}
         return false;
       }
       if (result?.status !== "ok") throw new Error("Phản hồi mở tệp không hợp lệ.");
+      // Ảnh chụp để LÙI LẠI nếu việc mở thất bại.
+      //
+      // Trước đây dòng này gọi `this.serializeToFods()`: mỗi lần mở tệp, app tuần tự hóa
+      // CẢ sổ ĐANG MỞ ra chuỗi FODS ngay trên luồng giao diện. Với sổ lớn (lan14: 1,65
+      // triệu ô, chuỗi 321 MB) đó là hàng chục giây đến vài phút app đứng im — đúng loại
+      // "đơ" mà người dùng báo, chỉ khác lối vào. Mà đường THÀNH CÔNG không bao giờ dùng
+      // tới ảnh chụp đó.
+      //
+      // Dùng đúng cơ chế mà `_commitWorkbook()` đã tin: `_snapshotGridForOpen()` chụp
+      // THEO THAM CHIẾU mọi khóa của `grid` (vài chục khóa, gần như miễn phí), và
+      // `_restoreGridAfterFailedOpen()` đặt lại. Nó đủ vì giai đoạn dựng mô hình luôn GÁN
+      // đối tượng MỚI cho `grid.sheets` / `grid.sheetsData` / … chứ không sửa tại chỗ, nên
+      // các đối tượng cũ còn nguyên. `_commitWorkbook()` vốn đã tự lùi lại bằng cách này
+      // cho toàn bộ giai đoạn nguy hiểm nhất; ở đây chỉ dùng lại cùng cơ chế cho các bước
+      // sau đó (đọc thuộc tính tài liệu, dựng lại thanh tiêu đề).
       previous = {
-        content: this.serializeToFods(),
+        gridSnapshot: this._snapshotGridForOpen(),
         sourceFileName: this.sourceFileName,
         sourceFilePath: this.sourceFilePath,
         isDirty: this.isDirty
@@ -6921,7 +6988,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       return true;
     } catch {
       try {
-        if (previous?.content) this.loadFromFods(previous.content);
+        if (previous?.gridSnapshot) this._restoreGridAfterFailedOpen(previous.gridSnapshot);
       } catch (restoreError) {
         console.error("[SheetAdapter] Không khôi phục được bảng tính sau khi mở tệp lỗi:", restoreError);
       }

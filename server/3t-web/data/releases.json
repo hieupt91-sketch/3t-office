@@ -1,16 +1,16 @@
 {
   "product": "3T Office",
-  "current_version": "0.9.11",
+  "current_version": "0.9.13",
   "version_family": "0.9.x",
   "channel": "pilot",
-  "release_date": "2026-10-13",
+  "release_date": "2026-11-21",
   "download": {
-    "file_name": "VNOffice-Setup-0.9.11.exe",
-    "alias_file_name": "Setup-0.9.11.exe",
-    "file_size_bytes": 401718681,
-    "file_size_formatted": "383 MB",
-    "sha256": "41CC7DB664203D8A15A2E9F030F50A6F28E09F17B6DE139C194B9114D7A274BE",
-    "url": "https://office.3tcomputer.com/downloads/VNOffice-Setup-0.9.11.exe",
+    "file_name": "VNOffice-Setup-0.9.13.exe",
+    "alias_file_name": "Setup-0.9.13.exe",
+    "file_size_bytes": 411472552,
+    "file_size_formatted": "392 MB",
+    "sha256": "44E9D6BA107F1449813D97507CB31AE7949E73E2480A6F19596A6B878E6D1674",
+    "url": "https://office.3tcomputer.com/downloads/VNOffice-Setup-0.9.13.exe",
     "status": "ready",
     "public_download_status": "Sẵn sàng tải về từ hạ tầng phân phối máy chủ 3T Cloud",
     "requirements": {
@@ -21,6 +21,32 @@
     }
   },
   "releases": [
+    {
+      "version": "0.9.13",
+      "channel": "pilot",
+      "date": "2026-11-21",
+      "summary": "Bảng tính lớn nhanh hơn rõ rệt, lưu tệp an toàn hơn, hoàn tác theo cụm từ trong văn bản",
+      "highlights": [
+        "Sheet: Gõ vào một ô trên sổ lớn nhanh gấp 3 (chỉ tính lại ô liên quan); cuộn trang mượt hơn khoảng 3 lần trên bảng tính nhiều định dạng có điều kiện.",
+        "Sheet: Mở và lưu tệp .xlsx lớn nhanh hơn, tệp có trang ẩn mở gần như tức thì bước chuẩn bị; hàng mới thêm được ghi đúng thứ tự.",
+        "Sheet: Xem nhanh hiển thị đúng màu nền, phông, căn lề, ngày/số, ô gộp và độ rộng cột; chữ tràn ô căn lề đúng.",
+        "Chung: Hỏi trước khi ghi đè tệp đã bị thay đổi bên ngoài, tự giữ một bản trước đó, ghi chắc xuống đĩa trước khi thay tệp cũ.",
+        "Doc: Hoàn tác theo từng cụm từ, gõ nhanh hơn; số trang ở đầu/chân trang luôn đúng; đánh số đầu dòng và đoạn ngắt trang không còn lệch."
+      ]
+    },
+    {
+      "version": "0.9.12",
+      "channel": "pilot",
+      "date": "2026-11-03",
+      "summary": "Mở và lưu không còn treo khi máy in mạng tắt, sửa hiển thị văn bản cũ, biểu đồ và trình chiếu",
+      "highlights": [
+        "Chung: Mở, lưu và xem trước khi in không còn chậm hoặc treo khi máy in mặc định là máy in mạng đang tắt; lệnh In vẫn dùng máy in bạn chọn.",
+        "Doc: Tài liệu .doc cũ không tràn chữ ra ngoài trang, giữ đoạn trống của bản gốc; tiêu đề trang bìa không đè logo; chế độ tối đọc rõ chữ.",
+        "Doc: Giữ đúng trường ở chân trang, viền và độ rộng bảng; phông thay thế đi kèm hiển thị đúng dấu tiếng Việt.",
+        "Sheet: Biểu đồ giữ đúng vị trí và tiêu đề chuỗi khi mở lại; chế độ tối đọc rõ nội dung ô; tên trang tính dài không tràn.",
+        "Slide: Mở lại giữ màu nhấn chủ đề, chữ trong hình căn giữa, mũi tên và dấu đầu dòng hiển thị đúng; ghi chú diễn giả được lưu đúng."
+      ]
+    },
     {
       "version": "0.9.10",
       "channel": "pilot",

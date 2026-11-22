@@ -95,6 +95,7 @@ export class WriterViewController {
     this.viewport?.addEventListener?.("scroll", this._scrollHandler, { passive: true });
     this.viewport?.addEventListener?.("wheel", this._wheelHandler, { passive: false });
     this._zoomUnsubscribe = this.shell?.subscribeZoom?.((level) => {
+      if (this._zoomSyncing) return;
       this.zoomLevel = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(level) / 100));
       this._applyViewState();
     }) || null;
@@ -539,12 +540,20 @@ export class WriterViewController {
   setZoom(level, { pageWidth = false } = {}) {
     const numeric = Number(level);
     if (!Number.isFinite(numeric)) return false;
+    // AppShell.setZoomLevel → setZoom → onZoomChange gọi ngược lại đây. Không chặn thì vòng đệ quy chạy tới
+    // "Maximum call stack size exceeded", mỗi vòng dựng lại bố cục: kéo thanh trượt thu phóng mất nhiều giây.
+    if (this._zoomSyncing) return this.zoomLevel;
     this.zoomLevel = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(numeric * 100) / 100));
     this.container?.classList.toggle("vno-writer-page-width", pageWidth);
     this._applyViewState();
     const rounded = Math.round(this.zoomLevel * 100);
-    this.shell?.setZoomLevel?.(rounded);
-    this.shell?.setZoomDisplay?.(rounded);
+    this._zoomSyncing = true;
+    try {
+      this.shell?.setZoomLevel?.(rounded);
+      this.shell?.setZoomDisplay?.(rounded);
+    } finally {
+      this._zoomSyncing = false;
+    }
     // AppShell echoes the new percentage through onZoomChange. That callback
     // updates the local zoom with pageWidth=false, so restore the fit marker
     // after the synchronous echo; the resize listener uses it to refit later.

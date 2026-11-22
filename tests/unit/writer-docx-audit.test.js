@@ -38,6 +38,29 @@ export async function runWriterDocxAuditTests() {
     ...(pass ? {} : { error: paragraphs.map((p) => p.innerHTML).join(" | ") }),
   });
 
+  // P14: đoạn chỉ sửa chữ được báo data-vno-ppr-same (bước lưu lấy lại pPr nguồn); đoạn đổi thuộc tính cấp đoạn thì không.
+  class AttributedParagraph extends ParagraphElement {
+    get attributes() { return Array.from(this.attrs, ([name, value]) => ({ name, value })); }
+  }
+  const textOnly = new AttributedParagraph("Điều 1");
+  const aligned = new AttributedParagraph("Điều 2");
+  const untouched = new AttributedParagraph("Điều 3");
+  const pprRoot = { children: [textOnly, aligned, untouched] };
+  adapter._markImportedParagraphsUntouched(pprRoot);
+  textOnly.innerHTML = "Điều 1 ZQ";
+  aligned.setAttribute("style", "text-align: right");
+  adapter._markCurrentUntouchedParagraphs(pprRoot);
+  const pprPass = textOnly.getAttribute("data-vno-ppr-same") === "1"
+    && aligned.getAttribute("data-vno-ppr-same") === null
+    && aligned.getAttribute("id") === "vno-edited-1"
+    && untouched.getAttribute("data-vno-ppr-same") === null
+    && untouched.getAttribute("id") === "vno-untouched-2";
+  results.push({
+    name: "Writer untouched guard: text-only edits are flagged data-vno-ppr-same, paragraph-format edits are not",
+    pass: pprPass,
+    ...(pprPass ? {} : { error: [textOnly, aligned, untouched].map((p) => JSON.stringify([...p.attrs])).join(" | ") }),
+  });
+
   const nested = new ParagraphElement("Đoạn lồng trong khung neo");
   const nestedRoot = {
     children: [{}],

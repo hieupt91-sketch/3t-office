@@ -1,0 +1,25 @@
+{
+  "app": "writer",
+  "input": "d03.docx",
+  "output": "d03.roundtrip.docx",
+  "loaded": true,
+  "saved": true,
+  "cdpPort": 54822,
+  "profilePath": "C:\\Users\\3TCOMP~1\\AppData\\Local\\Temp\\vno-cdp-writer-UnNDeb\\localappdata",
+  "timings": {
+    "loadMs": 14057,
+    "serializeMs": 8,
+    "sentContentWriteMs": 688,
+    "editSerializeAndWriteMs": 688,
+    "saveMs": 5371
+  },
+  "sheetStateAfterLoad": null,
+  "sheetStateBeforeSave": null,
+  "edit": {
+    "pass": true,
+    "detail": "Bold shortcut and ZZ inserted via CDP."
+  },
+  "inputContentBytes": 19831,
+  "outputBytes": 14282,
+  "sourcePath": "E:\\VN OFice\\file test\\landocx\\d03.docx"
+}

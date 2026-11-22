@@ -33,9 +33,15 @@ public final class OPCPackage {
     private var pendingData: [PartName: Data] = [:]
     private var removed: Set<PartName> = []
     private var sourceValidationIssues: Set<String>?
+    /// Baseline kiểm chứng NHẸ cho đường lưu truyền phát (tính muộn như baseline thường).
+    private var lightSourceIssuesCache: Set<String>?
     /// Gói mở bằng `deferValidation`: baseline kiểm tra tính khi cần (lúc `save(to:)`), không tốn lúc mở.
     private var baselineDeferred = false
     public var compression: ZipCompression = .deflate
+    /// Phần bị ghi lại có kích thước thô từ ngưỡng này trở lên được nén ở mức NHANH thay cho mức mặc định
+    /// (chỉ áp dụng khi `compression` đang là mức mặc định). Sheet 23 MB: nén 0,5 giây thay vì 1,3 giây, tệp
+    /// lớn hơn khoảng 3,5%. Đặt `nil` để luôn dùng đúng `compression`.
+    public var fastCompressionThreshold: Int? = 4 << 20
 
     /// Số phần XML đã parse thành DOM (để kiểm chứng/benchmark tính lười).
     public var loadedXMLPartCount: Int { xmlCache.count }
@@ -143,6 +149,9 @@ public final class OPCPackage {
         xmlCache[part] = doc
         return doc
     }
+
+    /// Phần này đã được parse thành DOM và đang nằm trong bộ đệm.
+    public func isXMLLoaded(_ part: PartName) -> Bool { xmlCache[part] != nil }
 
     public func markModified(_ part: PartName) {
         modifiedXML.insert(part)
@@ -329,6 +338,14 @@ public final class OPCPackage {
 
     /// Áp các thay đổi vào ZIP và trả về byte của gói mới.
     public func save() throws -> Data {
+        flushChanges()
+        return archive.serialize()
+    }
+
+    /// Đẩy mọi thay đổi đang chờ (quan hệ đã sửa, phần XML đã sửa, dữ liệu
+    /// chờ, phần đã xóa, [Content_Types].xml) vào trạng thái `archive` —
+    /// bước dùng chung của `save()` và `saveStreaming(to:)`.
+    private func flushChanges() {
         for (source, rels) in relsCache where rels.isModified {
             let part = source.relationshipsPart
             if removed.contains(part) { continue }
@@ -357,7 +374,6 @@ public final class OPCPackage {
         modifiedXML.removeAll()
         pendingData.removeAll()
         removed.removeAll()
-        return archive.serialize()
     }
 
     private func writeEntry(_ part: PartName, _ data: Data) {
@@ -367,7 +383,11 @@ public final class OPCPackage {
            e.crc32 == CRC32.checksum(data), (try? archive.contents(of: e)) == data {
             return
         }
-        archive.setContents(data, for: name, compression: compression)
+        var effective = compression
+        if case .deflate(.default) = compression, let limit = fastCompressionThreshold, data.count >= limit {
+            effective = .deflate(.fast)
+        }
+        archive.setContents(data, for: name, compression: effective)
         zipNameByKey[OPCPackage.key(part)] = name
     }
 
@@ -385,5 +405,99 @@ public final class OPCPackage {
             guard issues.isEmpty else { throw PackageError.validationFailed(issues) }
         }
         try data.write(to: url, options: .atomic)
+    }
+
+    /// Vấn đề sẵn có của nguồn theo bộ kiểm chứng NHẸ (cho `saveStreaming`).
+    /// Gói đã có baseline đầy đủ lúc mở thì dùng luôn baseline đó (tập cha).
+    private func lightSourceIssues() -> Set<String> {
+        if let s = sourceValidationIssues { return s }
+        if let s = lightSourceIssuesCache { return s }
+        var result: Set<String> = []
+        if baselineDeferred, !archive.sourceData.isEmpty,
+           let src = try? OPCPackage(archive: ZipArchive(data: archive.sourceData, limits: archive.limits), deferValidation: true) {
+            result = Set(PackageValidator.validateLight(src))
+        }
+        lightSourceIssuesCache = result
+        return result
+    }
+
+    /// Lưu TRUYỀN PHÁT (opt-in, gói L9 — issue #10): ghi từng mục ZIP thẳng
+    /// xuống tệp tạm, không dựng toàn bộ byte của gói trong RAM và không
+    /// parse lại DOM của các phần XML lớn khi kiểm chứng (xem
+    /// `PackageValidator.validateLight`). Đỉnh RAM khi lưu tệp lớn thấp hơn
+    /// hẳn `save(to:)`; nội dung tệp ra khớp từng byte với đường thường ở
+    /// cùng một trạng thái gói. Hợp đồng an toàn giữ nguyên: tệp tạm →
+    /// kiểm chứng → thay nguyên tử; kiểm chứng hỏng thì tệp gốc nguyên vẹn.
+    /// Mặc định KHÔNG đổi: caller phải gọi tường minh hàm này.
+    public func saveStreaming(to url: URL, verify: Bool = true) throws {
+        // Baseline lỗi sẵn có của NGUỒN chỉ cần khi kết quả có lỗi cần lọc; kiểm gói nguồn giải nén toàn bộ các phần
+        // (tệp 38 MB: ~0,9 s) nên tính LƯỜI. Chụp trước các thứ cần để tính sau (flush sửa archive).
+        let cachedBaseline: Set<String>? = verify ? (sourceValidationIssues ?? lightSourceIssuesCache) : []
+        let snapshot = (verify && cachedBaseline == nil && baselineDeferred) ? archive.sourceData : Data()
+        let snapshotLimits = archive.limits
+        flushChanges()
+        let fm = FileManager.default
+        let tmp = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).streaming-\(UUID().uuidString).tmp")
+        do {
+            guard fm.createFile(atPath: tmp.path, contents: nil) else {
+                throw PackageError.validationFailed(["Không tạo được tệp tạm để lưu truyền phát: \(tmp.lastPathComponent)"])
+            }
+            let handle = try FileHandle(forWritingTo: tmp)
+            let writer = ZipStreamingWriter(handle: handle)
+            for e in archive.entries {
+                try writer.writeEntry(e, compressed: archive.rawCompressedData(of: e))
+            }
+            try writer.finish(comment: archive.comment)
+            try handle.close()
+        } catch {
+            try? fm.removeItem(at: tmp)
+            throw error
+        }
+        if verify {
+            let issues: [String]
+            do {
+                let check = try OPCPackage(contentsOf: tmp, deferValidation: true)
+                let found = PackageValidator.validateLight(check)
+                if found.isEmpty {
+                    issues = []
+                } else {
+                    let known: Set<String>
+                    if let cachedBaseline {
+                        known = cachedBaseline
+                    } else if !snapshot.isEmpty,
+                              let src = try? OPCPackage(archive: ZipArchive(data: snapshot, limits: snapshotLimits), deferValidation: true) {
+                        known = Set(PackageValidator.validateLight(src))
+                    } else {
+                        known = []
+                    }
+                    issues = found.filter { !known.contains($0) }
+                }
+            } catch {
+                issues = ["Không mở được gói sau khi lưu: \(error)"]
+            }
+            guard issues.isEmpty else {
+                try? fm.removeItem(at: tmp)
+                throw PackageError.validationFailed(issues)
+            }
+        }
+        // Thay nguyên tử bằng hoán đổi tên trong cùng thư mục (mỗi bước là
+        // một rename): đích cũ được giữ làm bản dự phòng cho tới khi tệp mới
+        // đã vào đúng chỗ, hỏng giữa chừng thì khôi phục lại.
+        if fm.fileExists(atPath: url.path) {
+            let backup = url.deletingLastPathComponent()
+                .appendingPathComponent(".\(url.lastPathComponent).backup-\(UUID().uuidString).tmp")
+            try fm.moveItem(at: url, to: backup)
+            do {
+                try fm.moveItem(at: tmp, to: url)
+            } catch {
+                try? fm.moveItem(at: backup, to: url)
+                try? fm.removeItem(at: tmp)
+                throw error
+            }
+            try? fm.removeItem(at: backup)
+        } else {
+            try fm.moveItem(at: tmp, to: url)
+        }
     }
 }

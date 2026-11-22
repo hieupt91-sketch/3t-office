@@ -10,5 +10,6 @@
   },
   "keywords": ["office", "libreoffice", "vietnam", "writer", "calc", "impress"],
   "author": "VN Office Engineering Team",
-  "license": "MPL-2.0"
+  "private": true,
+  "license": "UNLICENSED"
 }

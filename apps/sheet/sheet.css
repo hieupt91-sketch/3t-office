@@ -1616,6 +1616,16 @@ tr.is-filtered-out {
   color: var(--vno-sheet-primary);
   font-weight: 600;
 }
+/* Q84: chế độ tối, mục đang chọn (xanh trên nền xanh đậm 2.32:1) và mẫu số âm màu đỏ
+   (#C00000 trên nền tối 2.36:1) phải đủ tương phản. */
+[data-theme="dark"] .vno-fc-neg-item.is-selected,
+[data-theme="dark"] .vno-fc-date-item.is-selected,
+[data-theme="dark"] .vno-fc-pattern-item.is-selected {
+  color: #86efac;
+}
+[data-theme="dark"] .vno-fc-neg-item span[style*="color"] {
+  color: #ff8a80 !important;
+}
 
 .vno-fc-close-btn,
 .vno-fc-cancel-btn,
@@ -2105,30 +2115,13 @@ tr.is-filtered-out {
   color: var(--vno-text-primary, #0f172a);
 }
 
-/* --- Visual QA: Ribbon Custom Sort Button Polish --- */
-.vno-ribbon-group[data-group-id="sortFilter"] button[data-command-id="sheet.data.customSort"] {
-  width: 28px;
-  height: 28px;
-  padding: 3px;
-  border: 1px solid var(--vno-border-default, #cbd5e1);
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--vno-bg-surface, #ffffff);
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-}
-
-.vno-ribbon-group[data-group-id="sortFilter"] button[data-command-id="sheet.data.customSort"]:hover {
-  background: var(--vno-bg-hover, #f1f5f9);
-  border-color: var(--vno-sheet-green, #0f6d38);
-}
+/* Q84: nút "Sắp xếp tùy chỉnh" là nút nhỏ có nhãn chữ như các nút cùng cột (Xóa bộ lọc, Áp dụng lại),
+   không ép khung biểu tượng vuông cố định nữa: khung đó cắt nhãn và làm chữ tràn ra ngoài nút. */
 
 [data-theme="dark"] .vno-consolidate-ref-row .vno-btn,
 [data-theme="dark"] .vno-consolidate-list-actions .vno-btn,
 [data-theme="dark"] .vno-cs-add-level,
-[data-theme="dark"] .vno-cs-remove-level,
-[data-theme="dark"] .vno-ribbon-group[data-group-id="sortFilter"] button[data-command-id="sheet.data.customSort"] {
+[data-theme="dark"] .vno-cs-remove-level {
   background: var(--vno-bg-surface, #2d2d30);
   border-color: var(--vno-border-default, #3e3e42);
   color: var(--vno-text-primary, #f1f5f9);
@@ -2136,8 +2129,7 @@ tr.is-filtered-out {
 
 [data-theme="dark"] .vno-consolidate-ref-row .vno-btn:hover,
 [data-theme="dark"] .vno-consolidate-list-actions .vno-btn:hover,
-[data-theme="dark"] .vno-cs-add-level:hover:not(:disabled),
-[data-theme="dark"] .vno-ribbon-group[data-group-id="sortFilter"] button[data-command-id="sheet.data.customSort"]:hover {
+[data-theme="dark"] .vno-cs-add-level:hover:not(:disabled) {
   background: var(--vno-bg-hover, #3e3e42);
   border-color: var(--vno-border-strong, #52525b);
 }

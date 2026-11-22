@@ -26,7 +26,9 @@ try {
   await press(session.cdp, "z", { ctrl: true }, 150); await sleep(300);
   await typeText(session.cdp, "W", 8); await sleep(300);
   p = await paras();
-  check("Backspace + Ctrl+Z + go: chu vao dung cho cu (khong ve dau tai lieu)", p[0] === "Dong mot" && p[1].includes("W"), JSON.stringify(p));
+  // Q82C: siet chat. Ctrl+Z phai TRA LAI chu Y vua bi Backspace xoa, roi W vao sau no.
+  // Dieu kien cu `p[1].includes("W")` van PASS khi Q82B lam mat chu Y ("DongW hai").
+  check("Backspace + Ctrl+Z + go: chu vao dung cho cu (khong ve dau tai lieu)", p[0] === "Dong mot" && p[1] === "DongYW hai", JSON.stringify(p));
   // 3. Enter roi Ctrl+Z roi go
   const before = (await paras()).length;
   await press(session.cdp, "End", {}, 60); await press(session.cdp, "Enter", {}, 60); await sleep(300);
