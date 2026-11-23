@@ -1,0 +1,10 @@
+build/
+export/
+*.ipa
+*.xcarchive
+# KHONG BAO GIO commit bi mat ky
+*.p8
+*.mobileprovision
+*.p12
+*.cer
+private_keys/

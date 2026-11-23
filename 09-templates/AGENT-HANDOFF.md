@@ -1,4 +1,23 @@
 # Agent Handoff
+TASK: IOS-RELEASE-PREP-2311 — Chuẩn bị VNOfficeMobile (iOS/iPadOS) cho bản build thử nghiệm (TestFlight / development / ad-hoc) + chạy archive THẬT.
+AGENT/ROLE: Claude (Opus 4.8) / iOS release
+BRANCH: mobile/ios-cl-2211
+WORKTREE: /Volumes/Data/Worktrees/mobile-ios-cl-2211
+OBJECTIVE: Icon hợp lệ (gồm 1024), version 0.9.13, Info.plist đúng, pipeline archive→export→upload cho cả TestFlight lẫn cài trực tiếp; chứng minh bản Release archive được. Ký phân phối + upload là của chủ.
+FINDINGS: Máy chỉ có cert Apple Development (team 379VRLNN5A); provisioning đều team 8L78RWCQ55 (có profile App Store cho vn.office.VNOfficeMobile). KHÔNG có Apple Distribution cert / App Store Connect API key / thiết bị cắm → ký phân phối + upload là của chủ. AppIcon.appiconset ban đầu 0 PNG. MARKETING_VERSION=0.1, thiếu ITSAppUsesNonExemptEncryption. Không có PIL/cairosvg/rsvg → tạo PNG bằng Python stdlib (zlib) + sips downscale.
+IMPLEMENTATION SUMMARY: Icon "3T" NGUYÊN BẢN (chữ lồng trắng trên nền gradient cam→đỏ + vệt accent xanh góc dưới-phải + gạch chân) tạo deterministic bằng release/icon/make-appicon.py (stdlib, không dependency) → 13 PNG (20..1024) + Contents.json classic hợp lệ, RGB không alpha. pbxproj: MARKETING_VERSION=0.9.13, CURRENT_PROJECT_VERSION=1, ITSAppUsesNonExemptEncryption=NO (cả Debug+Release app target). Pipeline release/: ExportOptions-appstore/-development/-adhoc.plist + archive.sh/export.sh/upload.sh (không bí mật inline, đọc khoá từ env, in lệnh, báo lỗi VI+EN khi thiếu credential, offline trừ upload) + .gitignore chặn .p8/.mobileprovision/.p12/.cer. Chỉ sửa vùng ports/ios + docs/ios.
+FILES CHANGED: ports/ios/VNOfficeMobile/release/icon/make-appicon.py; release/icon/appicon-1024.png; VNOfficeMobile/Assets.xcassets/AppIcon.appiconset/{Icon-*.png×13,Contents.json}; VNOfficeMobile.xcodeproj/project.pbxproj; release/{ExportOptions-appstore,-development,-adhoc}.plist; release/{archive,export,upload}.sh; release/.gitignore; docs/ios/{PLAN-IOS-RELEASE-2311,RELEASE-NOTES-0.9.13-ios,HANDOFF-IOS-RELEASE-2311}.md; docs/ios/evidence/ios-release-2311/{archive-evidence.txt,appicon-1024.png}; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN (bước nặng qua heavy-lock claude-rel, DEVELOPER_DIR=Xcode, derivedData trong scratchpad, xoá sau): python3 make-appicon.py; xcodebuild archive Release generic/platform=iOS (archive.sh); PlistBuddy + assetutil kiểm .app; xcodebuild test iPhone 17 Simulator CODE_SIGNING_ALLOWED=NO; npm test; i18n_parity.mjs; plutil -lint ×3; bash -n ×3. Tự mở nhìn icon 1024/120/20.
+BUILD RESULT: ARCHIVE SUCCEEDED (Release, generic/platform=iOS) — ký Development THẬT (Apple Development: Trung Hieu Pham / 379VRLNN5A). Archive 34 MB, .app 20 MB. Info.plist: 0.9.13 / build 1 / vn.office.VNOfficeMobile / "3T Office" / MinimumOS 16.0 / encryption=false / UIDeviceFamily 1,2. Assets.car nhúng AppIcon gồm Icon-1024.png 1024×1024; Validate -validate-for-store không lỗi.
+TEST RESULTS: PASS — xcodebuild test iPhone 17: unit 8/0, UI 4/0 (TEST SUCCEEDED). npm test 3996/3996 PASS 0 FAIL (không hồi quy mốc IOS-1). i18n VI=3234 EN=3234 missingVI=0 missingEN=0 placeholderMismatch=0 (0/0). swift test OOXMLKit: NOT RUN (không đụng Sources/).
+KNOWN FAILURES: Không FAIL. Ký PHÂN PHỐI (App Store/Ad Hoc) + UPLOAD BLOCKED trên máy này (thiếu Apple Distribution cert + ASC API key + thiết bị) → bước của chủ, đã ghi chi tiết trong docs/ios/HANDOFF-IOS-RELEASE-2311.md.
+RISKS: Lệch team cert (379VRLNN5A) vs profile (8L78RWCQ55) → chủ ký phân phối bằng team 8L78RWCQ55. Icon raster từ script, sửa thiết kế thì chạy lại make-appicon.py (deterministic). Deployment target giữ 16.0.
+DEPENDENCIES/BLOCKERS: Không thêm third-party dependency. Không commit bí mật. Upload cần mạng + credential của chủ.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Chủ chạy Đường A (TestFlight) hoặc Đường B (development/ad-hoc) theo docs/ios/HANDOFF-IOS-RELEASE-2311.md. Review rồi merge mobile/ios-cl-2211. Không push từ phiếu này.
+
+---
+# Agent Handoff
 TASK: GROK-XV1 — xem nhanh Sheet hiện sai: ngày thành số, mất ô gộp, mất bề rộng cột
 AGENT/ROLE: Grok / Sheet quick view
 BRANCH: grok/xv1-xem-nhanh-dinh-dang

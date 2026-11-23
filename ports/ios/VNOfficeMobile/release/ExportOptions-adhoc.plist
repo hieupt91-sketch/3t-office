@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ExportOptions cho ad-hoc (release-testing): phat .ipa cai cho nhieu thiet bi
+  da dang ky UDID ma khong qua TestFlight. Yeu cau: chung chi "Apple Distribution"
+  + provisioning profile Ad Hoc chua UDID thiet bi (team 8L78RWCQ55).
+-->
+<plist version="1.0">
+<dict>
+    <key>method</key>
+    <string>ad-hoc</string>
+    <key>teamID</key>
+    <string>8L78RWCQ55</string>
+    <key>signingStyle</key>
+    <string>automatic</string>
+    <key>destination</key>
+    <string>export</string>
+    <key>compileBitcode</key>
+    <false/>
+</dict>
+</plist>

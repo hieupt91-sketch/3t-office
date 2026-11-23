@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ExportOptions cho cai truc tiep len thiet bi dang ky (development).
+  Yeu cau: chung chi "Apple Development" + provisioning profile Development co
+  chua UDID cua iPhone/iPad can cai (team 8L78RWCQ55). signingStyle = automatic.
+-->
+<plist version="1.0">
+<dict>
+    <key>method</key>
+    <string>development</string>
+    <key>teamID</key>
+    <string>8L78RWCQ55</string>
+    <key>signingStyle</key>
+    <string>automatic</string>
+    <key>destination</key>
+    <string>export</string>
+    <key>compileBitcode</key>
+    <false/>
+</dict>
+</plist>
