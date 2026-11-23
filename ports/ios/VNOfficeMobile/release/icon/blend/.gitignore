@@ -1,0 +1,4 @@
+# nhị phân biên dịch — không commit, build lại bằng build.sh
+blend_icon
+contact_sheet
+*.o
