@@ -266,6 +266,7 @@ import { runWriterDocxAuditTests } from "./unit/writer-docx-audit.test.js";
 import { runWriterDocFontSpacingTests } from "./unit/writer-doc-font-spacing.test.js";
 import { runWriterNumberingOracleQ83Tests } from "./unit/writer-numbering-oracle-q83.test.js";
 import { runWriterZoomWheelTests } from "./unit/writer-zoom-wheel.test.js";
+import { runWriterP20UserTestTests } from "./unit/writer-p20-user-test.test.js";
 import { runWriterLegacyKeepNextTests } from "./unit/writer-legacy-keep-next.test.js";
 import { runSheetDateValuesTests } from "./unit/sheet-date-values.test.js";
 import { runNotificationBarTests } from "./unit/notification-bar.test.js";
@@ -335,8 +336,10 @@ import { runWriterTabsTablesAgyTests } from "./unit/writer-tabs-tables-agy.test.
 import { runSheetThemesTests } from "./unit/sheet-themes.test.js";
 import { run as runWriterWord2016Parity2Tests } from "./unit/writer-word2016-parity2.test.js";
 import { runSlidesFix2510Tests } from "./unit/slides-fix-2510.test.js";
+import { runSlidesP15SaveFidelityTests } from "./unit/slides-p15-save-fidelity.test.js";
 import { runDocumentFontStackTests } from "./unit/document-font-stack.test.js";
 import { runSlides23110Tests } from "./unit/slides-2-3110.test.js";
+import { runSlidesP19ViewTests } from "./unit/slides-p19-view.test.js";
 
 async function runAll() {
   console.log("==================================================");
@@ -605,6 +608,7 @@ async function runAll() {
     { title: "213. CH-9.4 — PID ledger, orphan sweep an toàn và Help", runner: runCh9ProcessCleanupTests },
     { title: "214. CH-9.5 — JSONL hiệu năng, Options bridge, rotation và Help", runner: runCh9PerformanceLogTests },
     { title: "215. Unit Tests — VN Writer Ctrl+wheel zoom", runner: runWriterZoomWheelTests },
+    { title: "215b. Unit Tests — VN Writer P20: lỗi kiểm thử như người dùng (danh sách, bảng, thu phóng, dán, đầu/chân trang)", runner: runWriterP20UserTestTests },
     { title: "216. Unit Tests — VN Writer table controls, move handle, drag resize and contextual ribbon tabs", runner: runWriterTableControlsTests },
     { title: "217. Unit Tests — VN Writer picture resize handles, aspect ratio & wrap text", runner: runWriterPictureResizeWrapTests },
     { title: "218. Unit Tests — VN Writer numbered list restart at 1 and continue numbering", runner: runWriterNumberedListRestartTests },
@@ -679,11 +683,13 @@ async function runAll() {
     { title: "274. Unit Tests — FIX-SLIDES-2510 (D1 mở lại PPTX vẽ hai lần, D7 dấu đầu dòng, D8 chữ trong hình)", runner: runSlidesFix2510Tests },
     { title: "274. Unit Tests — Document Font Stacks & Calibri→Carlito Substitutes (FIX-D6-2510)", runner: runDocumentFontStackTests },
     { title: "275. Unit Tests — SLIDES-2-3110 (a thanh nhấn sau mở lại, b vừa vùng nhìn, c hình dựng sẵn ở hình thu nhỏ/trình chiếu, d chữ hình căn giữa khi lưu)", runner: runSlides23110Tests },
+    { title: "275b. Unit Tests — P19 Slides (trang vừa cửa sổ khi mở, ảnh thu nhỏ thật, tab tên tệp dài)", runner: runSlidesP19ViewTests },
     { title: "276. Unit Tests — Tệp bị thay đổi từ bên ngoài khi lưu (S1)", runner: runSaveExternalChangeTests },
     { title: "278. Unit Tests — G1 Cổng giấy phép dependency (lớp riêng, INBOX-MAC #18)", runner: runLicenseGateTests },
     { title: "279. Unit Tests — Q84 Sửa 4 lỗi giao diện từ đợt rà Q81", runner: runQ84UiPolishTests },
     { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests },
-    { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests }
+    { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests },
+    { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests }
   ];
 
   for (const suite of suites) {

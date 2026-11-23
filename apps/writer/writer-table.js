@@ -2,6 +2,35 @@
  * 3T Doc — Table Controller (Move Handle, Column Border Drag Resize, Cell Selection & Contextual Ribbon)
  */
 
+const MIN_COLUMN_WIDTH = 30;
+
+/**
+ * Độ rộng mới khi kéo đường biên cột (giống Word): cột trái đổi `dx`, cột kề phải bù `-dx` để tổng không đổi;
+ * cột cuối (không có cột kề) thì chỉ cột đó đổi và bảng rộng/hẹp theo.
+ */
+export function resolveColumnResizeWidths({ startWidth, neighborStartWidth = null, dx = 0, minWidth = MIN_COLUMN_WIDTH }) {
+  if (neighborStartWidth === null || neighborStartWidth === undefined) {
+    return { width: Math.max(minWidth, startWidth + dx), neighborWidth: null };
+  }
+  const total = startWidth + neighborStartWidth;
+  const width = Math.min(Math.max(minWidth, startWidth + dx), Math.max(minWidth, total - minWidth));
+  return { width, neighborWidth: Math.max(minWidth, total - width) };
+}
+
+/** Ghi độ rộng đang hiển thị của mọi ô (không gộp ngang) thành px để kéo một biên không làm các cột khác co giãn. */
+export function freezeTableColumnWidths(table) {
+  if (!table?.rows) return;
+  const measured = [];
+  for (const row of table.rows) {
+    for (const cell of row.cells || []) {
+      if (cell.colSpan === 1) measured.push([cell, cell.offsetWidth]);
+    }
+  }
+  for (const [cell, width] of measured) {
+    if (width > 0) cell.style.width = `${width}px`;
+  }
+}
+
 export class WriterTableController {
   constructor({ body, page, adapter, ribbonHost, mountElement, shell } = {}) {
     this.body = body;
@@ -240,6 +269,12 @@ export class WriterTableController {
       this._resizeColIndex = targetCell.cellIndex;
       this._resizeStartX = event.clientX;
       this._resizeStartWidth = targetCell.offsetWidth;
+      // Như Word: kéo đường biên giữa hai cột chỉ đổi hai cột kề nhau, tổng độ rộng bảng giữ nguyên.
+      // Chốt độ rộng hiện tại của mọi cột trước khi kéo, nếu không bảng tự giãn (table-layout:auto, width:100%)
+      // chia phần dư cho tất cả các cột khác.
+      const neighbor = targetCell.parentElement?.cells?.[targetCell.cellIndex + 1] || null;
+      this._resizeNeighborStartWidth = neighbor && neighbor.colSpan === 1 ? neighbor.offsetWidth : null;
+      freezeTableColumnWidths(this._resizeTable);
       document.body.style.cursor = "col-resize";
       return;
     }
@@ -315,15 +350,22 @@ export class WriterTableController {
 
   _handleDocMouseMove(event) {
     if (this._resizing === "col" && this._resizingCell && this._resizeTable) {
-      const dx = event.clientX - this._resizeStartX;
-      const newWidth = Math.max(30, this._resizeStartWidth + dx);
+      const widths = resolveColumnResizeWidths({
+        startWidth: this._resizeStartWidth,
+        neighborStartWidth: this._resizeNeighborStartWidth,
+        dx: event.clientX - this._resizeStartX
+      });
       const colIdx = this._resizeColIndex;
 
-      // Áp dụng độ rộng cho tất cả các ô trong cùng cột
+      // Áp dụng độ rộng cho tất cả các ô trong cùng cột (và cột kề phải bù lại phần chênh)
       for (const row of this._resizeTable.rows) {
         const target = row.cells[colIdx];
         if (target && target.colSpan === 1) {
-          target.style.width = `${newWidth}px`;
+          target.style.width = `${widths.width}px`;
+        }
+        const next = row.cells[colIdx + 1];
+        if (widths.neighborWidth !== null && next && next.colSpan === 1) {
+          next.style.width = `${widths.neighborWidth}px`;
         }
       }
       return;
@@ -394,6 +436,11 @@ export class WriterTableController {
 
   clearCellSelection() {
     for (const cell of this.selectedCells) {
+      cell.classList.remove("is-vno-cell-selected");
+    }
+    // Hoàn tác/làm lại dựng lại DOM bảng từ ảnh chụp còn mang lớp "đang chọn" trên các ô mới (không nằm trong
+    // selectedCells): xoá cả những ô đó, nếu không lệnh Chọn hàng/Tô màu ô áp dụng thêm cho ô cũ.
+    for (const cell of this.body?.querySelectorAll?.(".is-vno-cell-selected") || []) {
       cell.classList.remove("is-vno-cell-selected");
     }
     this.selectedCells.clear();

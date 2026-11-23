@@ -7,7 +7,7 @@
  */
 import { SheetGridController } from "../../apps/sheet/sheet-grid.js";
 import { createSheetGridWithSheets } from "./sheet-test-fixtures.js";
-import { SheetAdapter } from "../../adapters/libreoffice/sheet/sheet-adapter.js";
+import { SheetAdapter, isExternalLinkCacheSheetName, dropExternalLinkCacheSheets } from "../../adapters/libreoffice/sheet/sheet-adapter.js";
 import { mapVnCommandToUno } from "../../adapters/libreoffice/common/command-dispatch-mapper.js";
 import { SHEET_COMMANDS } from "../../platform/commands/command-definitions.js";
 import {
@@ -332,6 +332,110 @@ export async function runSheetFreezePanesRealTests() {
     } finally {
       globalThis.document = realDoc;
     }
+  });
+
+  test("P18: bộ đệm vị trí hàng dựng lại khi rowCount giảm (tổng chiều cao không phình 26 triệu px)", () => {
+    const grid = createSheetGridWithSheets(container(), ["Sheet1"], { rowCount: 1048576 });
+    const sheet = grid.activeSheet;
+    grid._rowHeights(sheet).set(5, 40);
+    const hidden = grid._userHiddenRows(sheet);
+    for (let r = 13; r <= 900; r++) hidden.add(r);
+    grid._invalidateRowTopsCache(null);
+    const before = grid._totalHeight();
+    assert(before > 1000000, `tiền điều kiện: sổ 1.048.576 hàng phải rất cao (${before})`);
+    // Trình mở tệp hạ số hàng xuống theo dữ liệu thật mà không gọi invalidate trên grid.
+    grid.rowCount = 1000;
+    let expected = 0;
+    for (let r = 1; r <= 1000; r++) if (!grid._isRowSkipped(r)) expected += grid.getRowHeight(r);
+    const total = grid._totalHeight();
+    assert(total === expected, `tổng chiều cao phải theo 1000 hàng hiện có: thực tế ${total}, đúng ${expected}`);
+    assert(grid._rowTop(1001) === expected, `_rowTop(rowCount+1) phải bằng tổng: ${grid._rowTop(1001)}`);
+  });
+
+  test("P18: _applyFreezeVisuals() bỏ qua hàng cố định bị ẩn khi tính top sticky (không vẽ giữa vùng dữ liệu)", () => {
+    const grid = createSheetGridWithSheets(container(), ["Sheet1"]);
+    const sheet = grid.activeSheet;
+    grid.frozenRows = 5;
+    grid.frozenCols = 0;
+    grid._rowHeights(sheet).set(1, 45);
+    grid._rowHeights(sheet).set(4, 30);
+    const hidden = grid._userHiddenRows(sheet);
+    [1, 2, 3].forEach(r => hidden.add(r));
+    grid._invalidateRowTopsCache(null);
+    const makeCell = () => ({ style: {}, dataset: { col: "A" }, classList: { add() {}, remove() {} } });
+    const trs = [4, 5, 9].map(r => {
+      const th = makeCell();
+      const td = makeCell();
+      return {
+        dataset: { row: String(r) }, th, td,
+        querySelector: sel => (sel === "th.vno-row-header" ? th : null),
+        querySelectorAll: sel => (sel === "td[data-col]" ? [td] : [])
+      };
+    });
+    grid.theadRow = null;
+    grid.tbody = {
+      querySelectorAll: sel => {
+        if (sel === "tr.vno-frozen-row") return trs.slice(0, 2);
+        if (sel === "tr[data-row]") return trs;
+        return [];
+      }
+    };
+    grid._applyFreezeVisuals();
+    assert(trs[0].td.style.top === "24px", `hàng cố định hiện đầu tiên (4) phải sát dưới tiêu đề cột: ${trs[0].td.style.top}`);
+    assert(trs[0].th.style.top === "24px", `tiêu đề hàng 4 cũng vậy: ${trs[0].th.style.top}`);
+    assert(trs[1].td.style.top === "54px", `hàng 5 = 24 + 30 (hàng 4): ${trs[1].td.style.top}`);
+    assert(!trs[2].td.style.top, "hàng dữ liệu không được sticky");
+  });
+
+  test("P18: topSpacer không cộng chiều cao hàng cố định cuối bị ẩn", () => {
+    const grid = createSheetGridWithSheets(container(), ["Sheet1"]);
+    grid.rowCount = 200;
+    grid.frozenRows = 3;
+    grid._userHiddenRows(grid.activeSheet).add(3);
+    grid._invalidateRowTopsCache(null);
+    const topTd = { style: {} };
+    const realDoc = globalThis.document;
+    globalThis.document = {
+      createElement: (tag) => ({ tagName: tag, style: {}, dataset: {}, classList: { add() {} } }),
+      createDocumentFragment: () => ({ children: [], appendChild(c) { this.children.push(c); } })
+    };
+    try {
+      grid.tbody = { insertBefore() {}, removeChild() {}, querySelectorAll: () => [] };
+      grid.topSpacer = { previousSibling: null, nextSibling: null, querySelector: () => topTd };
+      grid.bottomSpacer = { querySelector: () => ({ style: {} }) };
+      grid._buildRowTr = (r) => ({ tagName: "TR", dataset: { row: r }, classList: { add() {} } });
+      grid._applyFreezeVisuals = () => {};
+      grid.renderAuditArrows = () => {};
+      grid._renderVirtualRows(50, 70);
+      const expected = grid._rowTop(50) - grid._rowTop(4);
+      assert(topTd.style.height === `${expected}px`, `topSpacer phải phủ hàng 4..49: ${topTd.style.height} (đúng ${expected}px)`);
+      grid._renderVirtualRows(2, 30);
+      assert(topTd.style.height === "0px", `cửa sổ bắt đầu trong vùng cố định thì topSpacer = 0: ${topTd.style.height}`);
+    } finally {
+      globalThis.document = realDoc;
+    }
+  });
+
+  test("P18: trang đệm liên kết ngoài của LibreOffice ('file:///…'#Trang) không thành trang thật khi mở/lưu", () => {
+    assert(isExternalLinkCacheSheetName("'file:///C:/Users/x/B.xlsx'#Data"), "phải nhận ra tên trang liên kết");
+    assert(!isExternalLinkCacheSheetName("Sheet1") && !isExternalLinkCacheSheetName("Q1#2") && !isExternalLinkCacheSheetName("it's"), "không được nhận nhầm trang thật");
+    const linkName = "'file:///C:/Users/x/B.xlsx'#Data";
+    const source = {
+      sheets: ["A", "B", linkName],
+      sheetsData: { A: new Map([["A1", { val: 1 }]]), B: new Map(), [linkName]: new Map([["A1", { val: 2 }]]) },
+      activeSheet: "A", frozenRows: 0, frozenCols: 0, sheetStates: {}
+    };
+    const xml = new SheetAdapter(source).serializeToFods();
+    assert(xml.includes("file:///C:/Users/x/B.xlsx"), "tiền điều kiện: FODS nguồn có trang liên kết");
+    const target = { sheets: [], sheetsData: {}, sheetStates: {} };
+    const adapter = new SheetAdapter(target);
+    assert(adapter.loadFromFods(xml), "phải nạp được FODS");
+    assert(JSON.stringify(target.sheets) === JSON.stringify(["A", "B"]), `chỉ giữ trang thật: ${JSON.stringify(target.sheets)}`);
+    assert(!Object.keys(target.sheetsData).some(isExternalLinkCacheSheetName), "không còn dữ liệu trang liên kết");
+    const saved = adapter.serializeToFods();
+    assert(!saved.includes("file:///C:/Users/x/B.xlsx"), "lưu lại không được ghi trang liên kết thành bảng thật");
+    const onlyLinks = { sheets: [linkName] };
+    assert(dropExternalLinkCacheSheets(onlyLinks).length === 0 && onlyLinks.sheets.length === 1, "không bao giờ làm sổ rỗng");
   });
 
   return results;

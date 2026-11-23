@@ -49,10 +49,10 @@ class Test3TWeb(unittest.TestCase):
 
         # Kiem tra thong tin tai ve
         dl = data.get("download", {})
-        self.assertEqual(dl.get("file_size_bytes"), 410768148)  # bo cai 0.9.12 = 392 MB
+        self.assertEqual(dl.get("file_size_bytes"), 411472552)  # bo cai 0.9.13 = 392 MB
         self.assertEqual(
             dl.get("sha256", "").lower(),
-            "05cee8963c2e542561e4f427735649785f7d847a25f3362c4ab78564eb7853a6"  # SHA-256 bo cai 0.9.12
+            "44e9d6ba107f1449813d97507cb31ae7949e73e2480a6f19596a6b878e6d1674"  # SHA-256 bo cai 0.9.13
         )
 
     def test_html_pages_structure(self):

@@ -349,6 +349,9 @@ export class SlidesCanvasController {
     this.readingOverlay = null;
     this._readingKeyHandler = null;
     this.zoomLevel = 1.0;
+    this._zoomFitMode = false;
+    this._zoomFitMax = 1.0;
+    this._stageResizeObserver = null;
     this.rulerVisible = false;
     this.gridlinesVisible = false;
     this.guidesVisible = false;
@@ -762,6 +765,7 @@ export class SlidesCanvasController {
     this._syncUndoRedoState();
     this._setupCanvasEvents();
     this._applyViewState();
+    this._watchStageResize();
     this._syncCommandStates();
   }
 
@@ -1625,6 +1629,7 @@ export class SlidesCanvasController {
         this.notesToggleBtn.textContent = "▲ Mở ghi chú";
       }
     }
+    this._refitIfFitMode();
     this._syncCommandStates();
     this.options?.shell?.setStatus?.(this.isNotesVisible ? "Đã mở ngăn ghi chú." : "Đã đóng ngăn ghi chú.");
     return true;
@@ -4769,6 +4774,75 @@ export class SlidesCanvasController {
     return true;
   }
 
+  /**
+   * P19: một hình trong ảnh thu nhỏ của trang nhập từ tệp, vẽ ở TỌA ĐỘ THẬT (px của trang) để cả trang được thu nhỏ
+   * bằng một phép scale — chữ giữ màu/cỡ/phông (textHtml như trình soạn), ảnh/biểu đồ/hình dùng cùng đường vẽ trình chiếu.
+   */
+  _shapeThumbHtml(shape) {
+    if (!shape || shape.hidden) return "";
+    if ((shape.type === "textbox" || shape.type === "text") && !shape.diagramGroupId) {
+      const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+      const bg = (shape.fill && shape.fill !== "transparent" && shape.fill !== "none") ? shape.fill
+        : ((shape.color && shape.color !== "transparent" && shape.color !== "none") ? shape.color : "transparent");
+      const justify = shape.textVAlign === "middle" ? "center" : (shape.textVAlign === "bottom" ? "flex-end" : "flex-start");
+      const transforms = [];
+      if (shape.rotation) transforms.push(`rotate(${shape.rotation}deg)`);
+      if (shape.flipH) transforms.push("scaleX(-1)");
+      if (shape.flipV) transforms.push("scaleY(-1)");
+      const box = `position:absolute;left:${num(shape.x)}px;top:${num(shape.y)}px;width:${num(shape.w)}px;height:${num(shape.h)}px;`
+        + `padding:${num(shape.paddingTop)}px ${num(shape.paddingRight)}px ${num(shape.paddingBottom)}px ${num(shape.paddingLeft)}px;`
+        + `box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;justify-content:${justify};background:${bg};`
+        + (transforms.length ? `transform:${transforms.join(" ")};transform-origin:center center;` : "");
+      const textCss = [
+        shape.fontWeight ? `font-weight:${shape.fontWeight};` : "",
+        shape.fontSize ? `font-size:${typeof shape.fontSize === "number" ? `${shape.fontSize}px` : shape.fontSize};` : "",
+        (shape.fontColor || shape.textColor) ? `color:${shape.fontColor || shape.textColor};` : "",
+        shape.textAlign ? `text-align:${shape.textAlign};` : ""
+      ].join("");
+      const inner = shape.textHtml && this._htmlLooksFormatted(shape.textHtml)
+        ? shape.textHtml
+        : this._escapeShapeText(shape.text || "");
+      return `<div class="vno-thumb-shape vno-thumb-textbox" style="${box}"><div class="vno-thumb-shape-text" style="white-space:pre-wrap;overflow-wrap:break-word;${textCss}">${inner}</div></div>`;
+    }
+    if (shape.type === "image" && shape.src) {
+      // Ngăn trái vẽ lại sau mỗi lần gõ: ảnh data: nhiều MB đổi sang blob: URL một lần để innerHTML không phải phân tích lại.
+      const url = this._thumbImageUrl(shape.src);
+      const pos = `position:absolute;left:${Number(shape.x) || 0}px;top:${Number(shape.y) || 0}px;width:${Number(shape.w) || 0}px;height:${Number(shape.h) || 0}px;`
+        + (shape.rotation ? `transform:rotate(${shape.rotation}deg);transform-origin:center center;` : "");
+      const crop = this._computeImageCropStyles(shape);
+      const img = crop
+        ? `<img src="${url}" alt="" style="position:absolute;width:${crop.wPct}%;height:${crop.hPct}%;left:-${crop.leftPct}%;top:-${crop.topPct}%;max-width:none;max-height:none;object-fit:fill;" />`
+        : `<img src="${url}" alt="" style="width:100%;height:100%;object-fit:contain;" />`;
+      return `<div class="vno-thumb-shape vno-thumb-image" style="${pos}overflow:hidden;">${img}</div>`;
+    }
+    return this._shapePresentationHtml(shape, { suppressAnimation: true });
+  }
+
+  /** data: URL lớn → blob: URL (bộ nhớ đệm theo chuỗi nguồn, thu hồi khi hủy trình soạn); nguồn khác giữ nguyên. */
+  _thumbImageUrl(src) {
+    const value = String(src || "");
+    if (!value.startsWith("data:") || value.length < 4096
+      || typeof URL === "undefined" || typeof URL.createObjectURL !== "function" || typeof Blob === "undefined" || typeof atob !== "function") {
+      return value;
+    }
+    if (!this._thumbBlobUrls) this._thumbBlobUrls = new Map();
+    const cached = this._thumbBlobUrls.get(value);
+    if (cached) return cached;
+    try {
+      const comma = value.indexOf(",");
+      const meta = value.slice(5, comma);
+      if (!/;base64$/i.test(meta)) return value;
+      const binary = atob(value.slice(comma + 1));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes], { type: meta.replace(/;base64$/i, "") || "application/octet-stream" }));
+      this._thumbBlobUrls.set(value, url);
+      return url;
+    } catch (_) {
+      return value;
+    }
+  }
+
   _shapeSorterHtml(shape) {
     if (shape.type === "connector") {
       return `<svg class="vno-sorter-shape" viewBox="0 0 ${this.slideSize.width} ${this.slideSize.height}" preserveAspectRatio="none"><line x1="${shape.x1}" y1="${shape.y1}" x2="${shape.x2}" y2="${shape.y2}" stroke="${shape.color || "#475569"}" stroke-width="8"/></svg>`;
@@ -7394,12 +7468,25 @@ const startEditing = (initialText) => {
         `;
       }
 
-      // SLIDES-2-3110 c: hình của trang (hình dựng sẵn bằng SVG) vẽ cùng hàm với Sắp xếp trang/in.
-      const thumbShapes = (slide.shapes || []).filter(shape => !shape.hidden).map(shape => this._shapeSorterHtml(shape)).join("");
+      // P19: trang nhập từ tệp (PowerPoint) chỉ gồm các hình → ảnh thu nhỏ là bản thu nhỏ THẬT của trang (vẽ ở kích thước
+      // trang rồi scale), không phải thẻ tóm tắt "tiêu đề cắt 32 ký tự + N đối tượng" thiếu ảnh/màu chữ.
+      const trueMiniature = isImportedSlide && layout === "blank" && (slide.shapes || []).some(shape => !shape.hidden);
+      let thumbBody;
+      if (trueMiniature) {
+        const slideW = this.slideSize?.width || 960;
+        const slideH = this.slideSize?.height || 540;
+        const shapesHtml = (slide.shapes || []).map(shape => this._shapeThumbHtml(shape)).join("");
+        // SVG viewBox tự co trang (W×H px) vừa khung thẻ ở mọi độ rộng ngăn trái — không cần đo DOM mỗi lần vẽ lại.
+        thumbBody = `<svg class="vno-slide-thumb-render" aria-hidden="true" focusable="false" viewBox="0 0 ${slideW} ${slideH}" preserveAspectRatio="xMidYMid meet"><foreignObject x="0" y="0" width="${slideW}" height="${slideH}"><div xmlns="http://www.w3.org/1999/xhtml" class="vno-slide-thumb-render-surface" style="position:relative;width:${slideW}px;height:${slideH}px;overflow:hidden;">${shapesHtml}</div></foreignObject></svg>`;
+      } else {
+        // SLIDES-2-3110 c: hình của trang (hình dựng sẵn bằng SVG) vẽ cùng hàm với Sắp xếp trang/in.
+        const thumbShapes = (slide.shapes || []).filter(shape => !shape.hidden).map(shape => this._shapeSorterHtml(shape)).join("");
+        thumbBody = `${cardInner}${thumbShapes ? `<div class="vno-slide-thumb-shapes" aria-hidden="true">${thumbShapes}</div>` : ""}`;
+      }
       item.innerHTML = `
         <span class="vno-slide-thumb-num${slide.hidden ? " is-hidden-number" : ""}">${idx + 1}${slide.hidden ? `<span class="vno-slide-hidden-mark" title="${t("slidesDialogs.hiddenSlideBadge", "Ẩn")}">⊘</span>` : ""}</span>
-        <div class="vno-slide-thumb-card" style="${this._slideSurfaceInlineStyle(slide)};font-family:${theme.fontFamily || "sans-serif"};">
-          ${cardInner}${thumbShapes ? `<div class="vno-slide-thumb-shapes" aria-hidden="true">${thumbShapes}</div>` : ""}
+        <div class="vno-slide-thumb-card${trueMiniature ? " is-miniature" : ""}" style="${this._slideSurfaceInlineStyle(slide)};font-family:${theme.fontFamily || "sans-serif"};">
+          ${thumbBody}
         </div>
       `;
       item.tabIndex = idx === this.currentSlideIndex ? 0 : -1;
@@ -10410,13 +10497,34 @@ const startEditing = (initialText) => {
     });
   }
 
+  /**
+   * P19: transform: scale() không đổi hộp bố cục, nên trước đây ở 50 % trang vẫn chiếm 1280×720 px — sân khấu cuộn và
+   * hình đã thu nhỏ nằm lệch xuống dưới-phải. Bù lề âm/dương để hộp bố cục đúng bằng kích thước nhìn thấy
+   * (gốc biến đổi "top center": bù đều hai bên, bù toàn bộ chiều cao ở lề dưới); ngăn ghi chú rộng theo trang đã thu phóng.
+   */
+  _applyZoomFootprint() {
+    const zoom = Number(this.zoomLevel) || 1;
+    const w = this.slideSize?.width || 960;
+    const h = this.slideSize?.height || 540;
+    if (this.canvasEl?.style) {
+      const dx = Math.round(((zoom - 1) * w) / 2 * 100) / 100;
+      const dy = Math.round((zoom - 1) * h * 100) / 100;
+      this.canvasEl.style.marginLeft = `${dx}px`;
+      this.canvasEl.style.marginRight = `${dx}px`;
+      this.canvasEl.style.marginTop = "0px";
+      this.canvasEl.style.marginBottom = `${dy}px`;
+    }
+    if (this.notesPanelEl?.style) this.notesPanelEl.style.width = `${Math.max(360, Math.round(w * zoom))}px`;
+  }
+
   _applySlideSizeToDom() {
     if (!this.canvasEl) return;
     this.canvasEl.style.width = `${this.slideSize.width}px`;
     this.canvasEl.style.height = `${this.slideSize.height}px`;
     this.canvasEl.dataset.slideSize = this.slideSize.preset;
     this.container?.style?.setProperty?.("--vno-slide-aspect", `${this.slideSize.width} / ${this.slideSize.height}`);
-    if (this.notesPanelEl) this.notesPanelEl.style.width = `${this.slideSize.width}px`;
+    this._applyZoomFootprint();
+    if (this._zoomFitMode) this._refitIfFitMode();
     if (this.rulerVisible) {
       this._renderRulerH?.();
       this._renderRulerV?.();
@@ -12901,11 +13009,13 @@ const startEditing = (initialText) => {
   _applyViewState() {
     if (this.canvasEl?.style) {
       this.canvasEl.style.transform = `scale(${this.zoomLevel})`;
-      this.canvasEl.style.transformOrigin = "center center";
+      // Cùng gốc với AppShell.setZoom (thanh trượt) để hai đường thu phóng không lệch nhau.
+      this.canvasEl.style.transformOrigin = "top center";
       if (this.canvasEl.dataset) {
         this.canvasEl.dataset.zoom = String(this.zoomLevel);
       }
     }
+    this._applyZoomFootprint();
     if (this.rulerCornerEl?.style) {
       this.rulerCornerEl.style.display = this.rulerVisible ? "block" : "none";
     }
@@ -13211,10 +13321,15 @@ const startEditing = (initialText) => {
     `;
   }
 
-  setZoom(level) {
-    const next = Math.min(2.0, Math.max(0.5, Math.round(Number(level) * 100) / 100));
+  /**
+   * P19: mọi thay đổi thu phóng do người dùng chọn (thanh trượt, Ctrl+lăn, hộp thoại, 100 %) tắt chế độ "vừa cửa sổ";
+   * chỉ fitToWindow()/mở tệp bật lại (truyền { fit: true }). Sàn 10 % như PowerPoint để cửa sổ thấp vẫn thấy trọn trang.
+   */
+  setZoom(level, { fit = false } = {}) {
+    const next = Math.min(2.0, Math.max(0.1, Math.round(Number(level) * 100) / 100));
     if (!Number.isFinite(next)) return false;
     this.zoomLevel = next;
+    this._zoomFitMode = !!fit;
     this._applyViewState();
     this._syncCommandStates();
     this.options.onZoomChange?.(this.zoomLevel);
@@ -13232,31 +13347,84 @@ const startEditing = (initialText) => {
   zoomOut() { return this.setZoom(this.zoomLevel - 0.1); }
   zoomReset() { return this.setZoom(1.0); }
 
-  fitToWindow() {
+  /**
+   * P19: vùng trống thật cho trang trong sân khấu (px). Có layout thật thì đo đệm sân khấu, ngăn ghi chú và thước;
+   * môi trường giả (không có getComputedStyle) dùng biên cũ 64 / 80 (200 khi mở ghi chú). null khi chưa có layout.
+   */
+  _fitAvailableArea() {
+    const stage = this.stageEl;
+    const stageW = Number(stage?.offsetWidth) || Number(stage?.clientWidth) || 0;
+    const stageH = Number(stage?.offsetHeight) || Number(stage?.clientHeight) || 0;
+    if (stageW <= 0 || stageH <= 0) return null;
+    let reserveW = 64;
+    let reserveH = this.isNotesVisible ? 200 : 80;
+    if (typeof getComputedStyle === "function" && typeof Element !== "undefined" && stage instanceof Element) {
+      const px = (value) => Number.parseFloat(value) || 0;
+      const cs = getComputedStyle(stage);
+      const gap = 16; // khoảng thở quanh trang như PowerPoint
+      reserveW = px(cs.paddingLeft) + px(cs.paddingRight) + gap;
+      reserveH = px(cs.paddingTop) + px(cs.paddingBottom) + gap;
+      const notes = this.notesPanelEl;
+      if (notes instanceof Element && notes.parentElement === stage) {
+        const ns = getComputedStyle(notes);
+        if (ns.display !== "none") reserveH += notes.offsetHeight + px(ns.marginTop) + px(ns.marginBottom);
+      }
+      if (this.rulerVisible) {
+        reserveW += this.rulerVEl?.offsetWidth || 20;
+        reserveH += this.rulerHEl?.offsetHeight || 20;
+      }
+    }
+    const width = stageW - reserveW;
+    const height = stageH - reserveH;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  /** Thu phóng cho cả trang vừa vùng soạn (Chế độ xem → Vừa cửa sổ). Bật chế độ tự vừa khi đổi kích thước cửa sổ. */
+  fitToWindow({ maxZoom = 2.0 } = {}) {
     if (!this.stageEl || !this.canvasEl) return this.setZoom(1.0);
-    const stageW = (this.stageEl.clientWidth || 960) - 64;
-    const stageH = (this.stageEl.clientHeight || 600) - (this.isNotesVisible ? 200 : 80);
+    const area = this._fitAvailableArea();
+    if (!area) return this.setZoom(1.0);
     const canvasW = this.slideSize?.width || 960;
     const canvasH = this.slideSize?.height || 540;
-    if (stageW <= 0 || stageH <= 0) return this.setZoom(1.0);
-    const scale = Math.min(2.0, Math.max(0.3, Math.floor(Math.min(stageW / canvasW, stageH / canvasH) * 10) / 10));
-    return this.setZoom(scale);
+    const raw = Math.min(area.width / canvasW, area.height / canvasH);
+    const scale = Math.min(maxZoom, 2.0, Math.max(0.1, Math.floor(raw * 100) / 100));
+    this._zoomFitMax = maxZoom;
+    return this.setZoom(scale, { fit: true });
   }
 
   /**
-   * SLIDES-2-3110 b: chỉ thu nhỏ khi trang ở mức thu phóng hiện tại TRÀN vùng nhìn (tệp mở tính 0,75 pt/px nên trang
-   * 16:9 là 1280×720 px). Không phóng to tài liệu vừa sẵn; chưa có layout thật (clientWidth 0) thì không làm gì.
+   * SLIDES-2-3110 b + P19: sau khi mở tệp, hiển thị "vừa cửa sổ" như PowerPoint — trang nằm giữa vùng soạn và thấy
+   * trọn (tệp mở tính 0,75 pt/px nên trang 16:9 là 1280×720 px). Không phóng to quá 100 %; chưa có layout thật
+   * (clientWidth 0) thì giữ thu phóng nhưng vẫn bật chế độ vừa cửa sổ để lần đổi kích thước đầu tiên tự khớp.
    */
   fitToWindowIfOverflowing() {
-    const stageW = Number(this.stageEl?.clientWidth) || 0;
-    const stageH = Number(this.stageEl?.clientHeight) || 0;
-    if (!this.canvasEl || stageW <= 0 || stageH <= 0) return false;
-    const availW = stageW - 64;
-    const availH = stageH - (this.isNotesVisible ? 200 : 80);
-    const w = (this.slideSize?.width || 960) * this.zoomLevel;
-    const h = (this.slideSize?.height || 540) * this.zoomLevel;
-    if (w <= availW && h <= availH) return false;
-    return this.fitToWindow();
+    this._zoomFitMode = true;
+    this._zoomFitMax = 1.0;
+    if (!this.canvasEl || !this._fitAvailableArea()) return false;
+    const before = this.zoomLevel;
+    this.fitToWindow({ maxZoom: 1.0 });
+    return this.zoomLevel !== before;
+  }
+
+  /** P19: đang ở chế độ vừa cửa sổ mà vùng soạn đổi kích thước (cửa sổ, ngăn ghi chú, thước) → khớp lại. */
+  _refitIfFitMode() {
+    if (!this._zoomFitMode || !this._fitAvailableArea()) return false;
+    const max = this._zoomFitMax || 1.0;
+    const before = this.zoomLevel;
+    this.fitToWindow({ maxZoom: max });
+    return this.zoomLevel !== before;
+  }
+
+  _watchStageResize() {
+    if (typeof ResizeObserver === "undefined" || !this.stageEl || this._stageResizeObserver) return;
+    let pending = false;
+    this._stageResizeObserver = new ResizeObserver(() => {
+      if (pending) return;
+      pending = true;
+      const run = () => { pending = false; this._refitIfFitMode(); };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(run); else run();
+    });
+    this._stageResizeObserver.observe(this.stageEl);
   }
 
   newWindow() {
@@ -13281,6 +13449,12 @@ const startEditing = (initialText) => {
     this._activePresenterCleanup?.();
     this._activeShowCleanup = null;
     this._activePresenterCleanup = null;
+    this._stageResizeObserver?.disconnect?.();
+    this._stageResizeObserver = null;
+    if (this._thumbBlobUrls && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      for (const url of this._thumbBlobUrls.values()) URL.revokeObjectURL(url);
+    }
+    this._thumbBlobUrls = null;
     if (typeof window !== "undefined" && this._windowKeyHandler) {
       window.removeEventListener("keydown", this._windowKeyHandler);
       this._windowKeyHandler = null;

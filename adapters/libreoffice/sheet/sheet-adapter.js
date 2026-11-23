@@ -33,6 +33,36 @@ import {
   showDocumentPropertiesDialog
 } from "../../../apps/sheet/document-properties.js";
 
+/**
+ * LibreOffice giữ bộ đệm giá trị của tham chiếu sổ làm việc NGOÀI dưới dạng các bảng
+ * "liên kết" tên `'file:///…/B.xlsx'#Sheet1` (ODF table:table-source). Excel không có các
+ * trang này: chúng không được hiện thành tab, không vào hộp chọn trang/gợi ý công thức và
+ * không được ghi lại thành trang thật khi lưu (công thức ngoài giữ dạng ODF gốc, phần
+ * externalLink của xlsx được khôi phục từ tệp nguồn khi lưu). Tên trang thật của Excel và
+ * LibreOffice không thể bắt đầu bằng dấu nháy đơn, nên mẫu này không trùng trang người dùng.
+ */
+export function isExternalLinkCacheSheetName(name) {
+  return /^'[^']+'#./.test(String(name || ""));
+}
+
+/** Bỏ các trang đệm liên kết ngoài khỏi mô hình sổ vừa phân tích (giữ nguyên nếu chỉ còn chúng). */
+export function dropExternalLinkCacheSheets(workbook) {
+  const sheets = Array.isArray(workbook?.sheets) ? workbook.sheets : [];
+  const kept = sheets.filter(name => !isExternalLinkCacheSheetName(name));
+  if (kept.length === sheets.length || kept.length === 0) return [];
+  const dropped = sheets.filter(isExternalLinkCacheSheetName);
+  workbook.sheets = kept;
+  for (const key of Object.keys(workbook)) {
+    const map = workbook[key];
+    if (!map || typeof map !== "object" || Array.isArray(map) || map instanceof Map || map instanceof Set) continue;
+    for (const name of dropped) {
+      if (Object.prototype.hasOwnProperty.call(map, name)) delete map[name];
+    }
+  }
+  if (!kept.includes(workbook.activeSheet)) workbook.activeSheet = kept[0];
+  return dropped;
+}
+
 // MS-XLSX 2.2.3 marks these names as future functions. Keep only functions
 // present in the Excel 2016 catalog; newer names must not be advertised as
 // compatible with that version. Source: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/5d1b6d44-6fc1-4ecd-8fef-0b27406cc2bf
@@ -6150,6 +6180,7 @@ ${pristineXlsxMarker}${docPropsMarker}
 
   _commitWorkbook(workbook, perfStart, perfName) {
     const perfEnabled = typeof window !== "undefined" && window.__vnoPerfDebug === true;
+    dropExternalLinkCacheSheets(workbook);
     const gridSnapshot = this._snapshotGridForOpen();
     const previousExternalLinkCells = this.externalLinkCells;
     try {
@@ -6316,7 +6347,8 @@ ${pristineXlsxMarker}${docPropsMarker}
       }
     }
     this.grid.rowCount = Math.max(200, _maxRowInFile + 50);
-    this._invalidateRowTopsCache?.();
+    // Bộ đệm vị trí hàng nằm ở grid (adapter không có hàm này — lời gọi cũ là no-op).
+    this.grid._invalidateRowTopsCache?.(null);
     // LibreOffice recalculates add-in functions it does not have (e.g. the Vietnamese
     // VND() "amount in words" XLL) to #ADDIN?/#NAME? on import and drops the cached
     // text. When 3T Sheet implements the function, compute the value once on open.
