@@ -232,7 +232,14 @@ func drawLogo(_ k0: Keyed, boxW: CGFloat, boxH: CGFloat, cx: CGFloat, cy: CGFloa
     let sc = min(boxW / lw, boxH / lh)
     let w = lw * sc, h = lh * sc
     let r = CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+    // Ngữ cảnh đang bị lật dọc (gốc trên-trái) để tiện vẽ thẻ/nền; nếu vẽ thẳng
+    // CGImage sẽ bị NGƯỢC DỌC. Lật cục bộ một lần nữa để logo đúng chiều ảnh gốc
+    // (3 bên trái, T bên phải, thanh ngang chữ T ở TRÊN). KHÔNG lật ngang (không gương).
+    ctx.saveGState()
+    ctx.translateBy(x: 0, y: r.origin.y + r.size.height + r.origin.y)
+    ctx.scaleBy(x: 1, y: -1)
     ctx.draw(k0.image, in: r)
+    ctx.restoreGState()
 }
 
 // Lưới mảnh rất mờ — gợi "bản vẽ kỹ thuật", căn theo keyline. Bỏ ở cỡ nhỏ.
