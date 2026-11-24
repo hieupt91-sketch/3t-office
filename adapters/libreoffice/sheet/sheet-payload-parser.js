@@ -696,7 +696,7 @@ export async function buildSheetPayloadModel(payload, adapter, supportXmlOverrid
         const text = cellText(adapter, valueContent);
         const hasValue = attributes["office:value-type"] || attributes["table:formula"] || attributes["vno:formula"]
           || text !== "" || annotationMatch || attributes["table:content-validation-name"]
-          || (columnNumber <= state.lastDataCol && adapter._cellStyleHasBorder(attributes["table:style-name"], cellVisualStyles));
+          || (columnNumber <= state.lastDataCol && (adapter._cellStyleHasBorder(attributes["table:style-name"], cellVisualStyles) || adapter._cellHasSourceXf(attributes)));
         if (hasValue && (!isCovered || isCoveredErrorFormula)) {
           const item = useLegacy
             ? adapter._cellFromFodsAttributesLegacy(attributes, text, numberStyles, rotationStyles, cellVisualStyles)

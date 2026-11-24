@@ -871,11 +871,13 @@
   border-color: #334155;
 }
 
+/* P17: lề ngang = lề thật của trang (--vno-gap-left/right do _bleedBodyPageGaps đo; mặc định là lề mẫu NĐ30) để dải
+   phủ đúng hai mép trang -> hai tờ giấy rời nhau. Chiều cao giữ nguyên (phân trang không đổi). */
 .vno-page-auto-gap {
   height: 64px;
-  margin: 16px -56px 16px -113px;
+  margin: 16px var(--vno-gap-right, -56px) 16px var(--vno-gap-left, -113px);
   background: var(--vno-bg-app);
-  box-shadow: inset 0 6px 8px -6px rgba(15, 23, 42, 0.25), inset 0 -6px 8px -6px rgba(15, 23, 42, 0.25);
+  box-shadow: inset 0 7px 6px -5px rgba(15, 23, 42, 0.22), inset 0 -7px 6px -5px rgba(15, 23, 42, 0.16);
   user-select: none;
   pointer-events: none;
 }
@@ -1081,6 +1083,15 @@ li.vno-page-auto-gap {
 .vno-print-preview-body td[align="left"],
 .vno-print-preview-body th[align="left"] {
   text-align: left;
+}
+
+/* Danh sách tạo bằng nút Dấu đầu dòng/Đánh số (chưa có thụt lề riêng từ DOCX): thụt 1,27 cm mỗi cấp như Word
+   và như tệp sau khi lưu (LibreOffice ghi li margin-left 1,25 cm). Reset `* { padding: 0 }` của shell làm chữ
+   danh sách nằm sát lề, dấu đầu dòng tràn ra lề trái và cấp 2 không thụt vào. Danh sách nhập từ DOCX đã có
+   margin-left trên <li> và danh sách đa cấp có quy tắc riêng nên không bị cộng dồn. */
+.vno-writer-body :is(ul, ol):not([class*="vno-ml-"], [data-vno-multilevel-config], [style*="margin-left"], [style*="padding-left"]):not(:has(> li[style*="margin-left"], > li[style*="padding-left"])),
+.vno-print-preview-body :is(ul, ol):not([class*="vno-ml-"], [data-vno-multilevel-config], [style*="margin-left"], [style*="padding-left"]):not(:has(> li[style*="margin-left"], > li[style*="padding-left"])) {
+  padding-left: 1.27cm;
 }
 
 /* Multilevel list canvas markers (3 levels). Class is the persist key; FODT uses LMulti*. */

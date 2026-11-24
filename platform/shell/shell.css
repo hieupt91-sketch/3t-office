@@ -132,13 +132,16 @@ body {
   min-width: 0;
   align-items: center;
   gap: 4px;
-  overflow-x: auto;
+  /* P19: tên tệp dài không được sinh thanh cuộn ngang trên thanh tiêu đề — tab co lại và cắt tên bằng "…". */
+  overflow: hidden;
   max-width: 500px;
 }
 .vno-doc-tab {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   padding: 5px 12px;
   background-color: var(--vno-bg-subtle);
   border: 1px solid var(--vno-border-default);
@@ -150,9 +153,16 @@ body {
   transition: all 0.15s;
   outline: none;
 }
+.vno-doc-tab > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vno-doc-tab > .vno-tab-close { flex-shrink: 0; }
 .vno-doc-tab:focus-visible {
   outline: 2px solid var(--vno-border-focus);
-  outline-offset: 1px;
+  outline-offset: -2px; /* vẽ bên trong: .vno-doc-tabs giờ cắt phần tràn */
 }
 .vno-doc-tab:hover {
   background-color: var(--vno-bg-hover);

@@ -129,6 +129,13 @@ export class SlidesAdapter {
     this.isFinal = false;
   }
 
+  /**
+   * P19: Writer/Sheet lưu đường dẫn tệp ở `_sourcePath`, Slides ở `sourceFilePath`. Công cụ đo/kiểm thử chờ
+   * `adapter._sourcePath` khớp tệp vừa mở thì với Slides luôn chờ mãi (tưởng "mở không xong"). Bí danh cùng giá trị.
+   */
+  get _sourcePath() { return this.sourceFilePath || null; }
+  set _sourcePath(value) { this.sourceFilePath = value || ""; }
+
   /** Gắn tham chiếu AppShell — xem chú thích trong WriterAdapter.setShell(). */
   setShell(shell) {
     this.shell = shell;
@@ -1695,42 +1702,65 @@ export class SlidesAdapter {
     const source = String(xml || "");
     if (!source) return "";
     let out = "";
-    const re = /<text:list\b([^>]*)>([\s\S]*?)<\/text:list>|<text:p\b([^>]*)>([\s\S]*?)<\/text:p>/gi;
+    // P15: soffice ghi cấp đoạn PowerPoint (lvl) thành text:list LỒNG NHAU. Biểu thức cũ không hiểu lồng nhau nên
+    // cắt ở </text:list> đầu tiên: mất cấp (mọi đoạn về cấp 1), sinh <li> rỗng và BỎ MẤT đoạn đứng sau danh sách con
+    // (đo 21/11: khung nội dung 4 đoạn chỉ còn 3 khi lưu). Duyệt từng thẻ, giữ ngăn xếp danh sách để biết độ sâu.
+    const re = /<text:list(?=[\s\/>])([^>]*?)(\/)?>|<\/text:list\s*>|<text:list-header\b[^>]*>|<\/text:list-header\s*>|<text:p\b([^>]*?)(?:\/>|>([\s\S]*?)<\/text:p\s*>)/gi;
+    const listStack = [];
+    let headerDepth = 0;
+    let openTag = null;
+    const closeList = () => {
+      if (openTag) out += `</${openTag}>`;
+      openTag = null;
+    };
+    const isZeroLength = (value) => /^-?0(?:\.0+)?(?:[a-z%]+)?$/i.test(String(value || "").trim());
     let match;
     while ((match = re.exec(source)) !== null) {
-      if (match[0].startsWith("<text:list")) {
+      const token = match[0];
+      if (/^<text:list-header\b/i.test(token)) { headerDepth += 1; continue; }
+      if (/^<\/text:list-header/i.test(token)) { headerDepth = Math.max(0, headerDepth - 1); continue; }
+      if (/^<text:list\b/i.test(token)) {
+        if (match[2]) continue;
         const listName = (match[1] || "").match(/text:style-name=["']([^"']+)["']/i)?.[1];
-        const kind = maps?.list?.get(listName) || "bullet";
-        const tag = kind === "number" ? "ol" : "ul";
-        const items = [];
-        const itemRe = /<text:list-item\b[^>]*>([\s\S]*?)<\/text:list-item>/gi;
-        let itemMatch;
-        while ((itemMatch = itemRe.exec(match[2] || "")) !== null) {
-          const itemContent = itemMatch[1] || "";
-          const pMatch = itemContent.match(/<text:p\b([^>]*)>([\s\S]*?)<\/text:p>/i);
-          let itemStyleAttr = "";
-          let innerText = itemContent;
-          if (pMatch) {
-            const pName = (pMatch[1] || "").match(/text:style-name=["']([^"']+)["']/i)?.[1];
-            const pStyle = maps?.para?.get(pName) || {};
-            const liStyles = [];
-            if (pStyle.align) liStyles.push(`text-align:${pStyle.align}`);
-            if (pStyle.fontSize) liStyles.push(`font-size:${pStyle.fontSize}`);
-            if (pStyle.fontFamily) liStyles.push(`font-family:'${pStyle.fontFamily.replace(/["']/g, "").trim()}'`);
-            if (pStyle.lineHeight) {
-              const lh = String(pStyle.lineHeight);
-              const css = lh.endsWith("%") ? (this._odfProportionalToCssLineHeight(lh) || lh) : lh;
-              liStyles.push(`line-height:${css}`);
-            }
-            if (pStyle.indent) liStyles.push(`margin-left:${pStyle.indent}`);
-            if (pStyle.spaceBefore) liStyles.push(`margin-top:${pStyle.spaceBefore}`);
-            if (liStyles.length) itemStyleAttr = ` style="${liStyles.join(";")}"`;
-            innerText = pMatch[2];
-          }
-          items.push(`<li${itemStyleAttr}>${this._odfInlineToHtml(innerText, maps)}</li>`);
+        const inherited = listStack.length ? listStack[listStack.length - 1] : "bullet";
+        listStack.push(listName ? (maps?.list?.get(listName) || "bullet") : inherited);
+        continue;
+      }
+      if (/^<\/text:list\b/i.test(token)) {
+        listStack.pop();
+        if (!listStack.length) closeList();
+        continue;
+      }
+      if (match[4] === undefined) continue; // <text:p/> rỗng: giữ hành vi cũ (không tạo đoạn)
+      if (listStack.length && !headerDepth) {
+        const depth = listStack.length;
+        const tag = listStack[depth - 1] === "number" ? "ol" : "ul";
+        if (openTag !== tag) {
+          closeList();
+          out += `<${tag}>`;
+          openTag = tag;
         }
-        out += `<${tag}>${items.join("")}</${tag}>`;
-      } else {
+        const pName = (match[3] || "").match(/text:style-name=["']([^"']+)["']/i)?.[1];
+        const pStyle = maps?.para?.get(pName) || {};
+        const liStyles = [];
+        if (pStyle.align) liStyles.push(`text-align:${pStyle.align}`);
+        if (pStyle.fontSize) liStyles.push(`font-size:${pStyle.fontSize}`);
+        if (pStyle.fontFamily) liStyles.push(`font-family:'${pStyle.fontFamily.replace(/["']/g, "").trim()}'`);
+        if (pStyle.lineHeight) {
+          const lh = String(pStyle.lineHeight);
+          const css = lh.endsWith("%") ? (this._odfProportionalToCssLineHeight(lh) || lh) : lh;
+          liStyles.push(`line-height:${css}`);
+        }
+        // Cấp n (n ≥ 2) = lề trái (n-1)×36pt — đúng quy ước khi lưu (_slides_paragraph_levels_from_fodp ghi lại lvl).
+        const indent = depth > 1 && (!pStyle.indent || isZeroLength(pStyle.indent)) ? `${(depth - 1) * 36}pt` : pStyle.indent;
+        if (indent) liStyles.push(`margin-left:${indent}`);
+        if (pStyle.spaceBefore) liStyles.push(`margin-top:${pStyle.spaceBefore}`);
+        const itemStyleAttr = liStyles.length ? ` style="${liStyles.join(";")}"` : "";
+        out += `<li${itemStyleAttr}>${this._odfInlineToHtml(match[4], maps)}</li>`;
+        continue;
+      }
+      closeList();
+      {
         const paraName = (match[3] || "").match(/text:style-name=["']([^"']+)["']/i)?.[1];
         const para = maps?.para?.get(paraName) || {};
         const inner = this._odfInlineToHtml(match[4], maps);
@@ -1751,6 +1781,7 @@ export class SlidesAdapter {
         out += `<div${styleAttr}>${inner}</div>`;
       }
     }
+    closeList();
     return out;
   }
 
@@ -2806,7 +2837,11 @@ export class SlidesAdapter {
     const vnCustomType = this._attr(pageAttrs, "vno:transition").toLowerCase();
     const styleName = this._attr(pageAttrs, "draw:style-name");
     const fromStyle = drawingPageStyles.get(styleName) || {};
-    const filterMatch = String(pageContent || "").match(/<anim:transitionFilter\b([^>]*?)\/?>/i);
+    // Chỉ bộ lọc của CHUYỂN TRANG (không có smil:targetElement). Hiệu ứng xuất hiện Mờ dần/Lau... của một hình cũng
+    // là anim:transitionFilter nhưng có targetElement; lấy nhầm nó làm slide không có chuyển trang bị gắn Mờ dần 0,5 s
+    // khi lưu (P15, đo 21/11 bằng PowerPoint).
+    const filterMatch = [...String(pageContent || "").matchAll(/<anim:transitionFilter\b([^>]*?)\/?>/gi)]
+      .find((item) => !/\bsmil:targetElement\s*=/i.test(item[1] || ""));
     const filterAttrs = filterMatch ? filterMatch[1] : "";
     const filterType = this._attr(filterAttrs, "smil:type");
     const filterSubtype = this._attr(filterAttrs, "smil:subtype");

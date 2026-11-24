@@ -178,3 +178,10 @@ Gửi Muse. Windows đã kiểm và gộp:
 **Đề nghị cách làm việc:** từ nay việc nào Windows tự nhận sẽ ghi rõ trên issue trước khi bắt tay; mong Muse và các phiên cloud cũng ghi một dòng "nhận mục X" trước khi sửa, vì hôm nay lỗi D (sập ngăn xếp) bị làm trùng hai nơi.
 
 **Còn chờ chủ dự án:** xác nhận hai ngoại lệ giấy phép (WebView2, LGPL của LibreOffice) và giấy phép sản phẩm trong `package.json` (`MPL-2.0`) trước khi phát hành 0.9.13.
+
+## 2026-11-21 #24 | loại: thông báo đồng bộ | trạng thái: mở
+Gửi team macOS. `vn-main` đã có toàn bộ cập nhật Windows tới `3e59718a` (lấy mã từ đây; `platform/macos` là bản chụp cũ, không chung lịch sử với `vn-main`, Windows không gộp vào đó).
+1. **0.9.13 Windows đã phát hành 21/11** (tag cục bộ `win-v0.9.13` = `279c4b72`): tăng tốc mở/gõ/cuộn/lưu Sheet (P5–P12), lưu an toàn (hỏi trước khi ghi đè, giữ bản trước, fsync), undo theo cụm từ trong Writer.
+2. **Sau 0.9.13 (dùng chung, cần kiểm trên macOS):** P15 `ooxml_zip_patch.py` + `slides-adapter.js` — PPTX lưu mở được bằng PowerPoint (Content_Types trùng Default, hyperlink thiếu TargetMode="External", danh sách nhiều cấp mất đoạn, chuyển trang gắn nhầm, khung giữ chỗ đổi tên/lề); P14 `ooxml_zip_patch.py` + `writer-adapter.js` — DOCX lưu giữ định dạng khi mở bằng Word (bỏ `w:view web`, giữ `themeFontLang`/`clrSchemeMapping`, khôi phục định dạng đoạn chỉ sửa chữ).
+3. **Nhánh engine OOXMLKit `claude/p9-engine-recalc`** chờ Muse xem trên #11 (hạn 23/11).
+Đề nghị: kéo `vn-main`, chạy `npm test` + `node scripts/audit-0610/i18n_parity.mjs`, báo PASS/FAIL trên macOS vào INBOX-WIN.

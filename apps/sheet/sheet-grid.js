@@ -1556,7 +1556,12 @@ export class SheetGridController {
 
   _ensureRowTopsCache(sheetName = this.activeSheet) {
     if (!this._rowTopsCache) this._rowTopsCache = {};
-    if (!this._rowTopsCache[sheetName] || !this._rowTopsCache[sheetName].valid) {
+    const cached = this._rowTopsCache[sheetName];
+    // Bộ đệm phải được dựng lại khi số hàng thay đổi: tổng chiều cao cộng phần đuôi
+    // (count - limit) * rowHeight theo rowCount LÚC DỰNG. Lỗi thật (lan14.xlsx): bộ đệm dựng khi
+    // rowCount còn 1.048.576, sau đó trình mở tệp hạ rowCount xuống ~33.700 -> tổng 26 triệu px
+    // trong khi các hàng thật chỉ cao ~2.500 px, khoảng đệm dưới khổng lồ và vị trí cuộn nhảy loạn.
+    if (!cached || !cached.valid || cached.count !== (this.rowCount || MAX_ROW_COUNT)) {
       this._buildRowTopsCache(sheetName);
     }
     return this._rowTopsCache[sheetName];
@@ -1588,7 +1593,7 @@ export class SheetGridController {
     }
     const totalHeight = tops[limit + 1] + (count - limit) * this.rowHeight;
     if (!this._rowTopsCache) this._rowTopsCache = {};
-    this._rowTopsCache[sheetName] = { tops, limit, totalHeight, valid: true };
+    this._rowTopsCache[sheetName] = { tops, limit, totalHeight, count, valid: true };
     return this._rowTopsCache[sheetName];
   }
 
@@ -6695,8 +6700,11 @@ export class SheetGridController {
     // Cập nhật khoảng cách cuộn ảo - loại trừ các hàng cố định (freeze) khỏi
     // vùng đệm phía trên, vì chúng luôn được dựng riêng bên dưới, không nằm
     // trong cửa sổ ảo hóa theo cuộn.
-    const topHeight = frozenRows > 0 && startRow > frozenRows
-      ? this._rowTop(startRow) - this._rowBottom(frozenRows)
+    // Các hàng 1..frozenRows luôn nằm TRƯỚC topSpacer, nên topSpacer chỉ phủ các hàng
+    // frozenRows+1..startRow-1. Dùng _rowTop (đã tính hàng ẩn = 0) thay cho _rowBottom
+    // (cộng cả chiều cao hàng cố định cuối dù hàng đó bị ẩn).
+    const topHeight = frozenRows > 0
+      ? Math.max(0, this._rowTop(Math.max(startRow, frozenRows + 1)) - this._rowTop(frozenRows + 1))
       : this._rowTop(startRow);
     const bottomHeight = Math.max(0, this._totalHeight() - this._rowTop(endRow + 1));
     const topTd = this.topSpacer.querySelector("td");
@@ -6722,22 +6730,24 @@ export class SheetGridController {
     // thật đã xác nhận: nếu không có bước này, hàng cố định biến mất khỏi DOM
     // (và khỏi màn hình) ngay khi cuộn đủ xa để rơi ra ngoài cửa sổ ảo hóa
     // (buffer ảo hóa mặc định chỉ 8 hàng - dễ xảy ra với sheet trên ~40 hàng).
+    // Dựng các hàng trong một lượt vẽ chỉ đọc quy tắc định dạng có điều kiện (xem
+    // `_withConditionalRenderPass()`): đây là đường nóng khi cuộn.
     const frozenFrag = document.createDocumentFragment();
-    for (let r = 1; r <= frozenRows; r++) {
-      if (this._isRowSkipped(r)) continue;
-      const tr = this._buildRowTr(r, startColNum, endColNum);
-      tr.classList.add("vno-frozen-row");
-      frozenFrag.appendChild(tr);
-    }
-    this.tbody.insertBefore(frozenFrag, this.topSpacer);
-
     const frag = document.createDocumentFragment();
-    for (let r = startRow; r <= endRow; r++) {
-      if (r <= frozenRows) continue; // đã dựng riêng ở trên, tránh trùng lặp DOM
-      if (this._isRowSkipped(r)) continue;
-      frag.appendChild(this._buildRowTr(r, startColNum, endColNum));
-    }
-
+    this._withConditionalRenderPass(() => {
+      for (let r = 1; r <= frozenRows; r++) {
+        if (this._isRowSkipped(r)) continue;
+        const tr = this._buildRowTr(r, startColNum, endColNum);
+        tr.classList.add("vno-frozen-row");
+        frozenFrag.appendChild(tr);
+      }
+      this.tbody.insertBefore(frozenFrag, this.topSpacer);
+      for (let r = startRow; r <= endRow; r++) {
+        if (r <= frozenRows) continue; // đã dựng riêng ở trên, tránh trùng lặp DOM
+        if (this._isRowSkipped(r)) continue;
+        frag.appendChild(this._buildRowTr(r, startColNum, endColNum));
+      }
+    }, { cacheValues: false });
     this.tbody.insertBefore(frag, this.bottomSpacer);
     this._applyFreezeVisuals();
     this._updateFrozenImages();
@@ -6793,13 +6803,26 @@ export class SheetGridController {
 
     if (frozenRows === 0 && frozenCols === 0) return;
 
-    // Offset dọc tích lũy cho từng hàng cố định, cộng thêm 24px chiều cao
-    // header cột (luôn sticky top:0 riêng, không nằm trong tbody ảo hóa).
+    // Offset dọc tích lũy cho từng hàng cố định, cộng thêm chiều cao header cột
+    // (luôn sticky top:0 riêng, không nằm trong tbody ảo hóa). Header cao hơn 24px khi
+    // đang lọc (nút lọc xuống dòng) nên đo thật khi có layout.
     const rowTops = new Map();
-    let rowTop = 24;
+    const measuredHeader = Number(this.theadRow?.offsetHeight);
+    let rowTop = measuredHeader > 0 ? measuredHeader : 24;
+    const frozenTrHeights = new Map();
+    if (frozenRows > 0) {
+      for (const tr of this.tbody.querySelectorAll("tr.vno-frozen-row")) {
+        const h = Number(tr.offsetHeight);
+        if (h > 0) frozenTrHeights.set(Number(tr.dataset.row), h);
+      }
+    }
     for (let r = 1; r <= frozenRows; r++) {
       rowTops.set(r, rowTop);
-      rowTop += this.getRowHeight(r);
+      // Hàng cố định bị ẩn (lọc/ẩn tay/gộp nhóm) không được dựng nên không chiếm chỗ.
+      // Lỗi thật (lan14.xlsx: 12 hàng cố định, hàng 1-7 ẩn): cộng cả chiều cao hàng ẩn làm
+      // khối tiêu đề dính ở top ~200px, vẽ đè GIỮA các hàng dữ liệu thay vì sát dưới tiêu đề cột.
+      // Hàng hiển thị dùng chiều cao THẬT đã vẽ (nội dung có thể làm hàng cao hơn giá trị lưu).
+      if (!this._isRowSkipped(r)) rowTop += frozenTrHeights.get(r) ?? this.getRowHeight(r);
     }
 
     // Offset ngang tích lũy cho từng cột cố định, cộng thêm 44px chiều rộng
@@ -19148,14 +19171,69 @@ export class SheetGridController {
       .find(rule => conditionalRuleMatches(rule, value, col, row, context)) || null;
   }
 
+  /**
+   * Chạy `fn` trong một "lượt vẽ" chỉ ĐỌC quy tắc định dạng có điều kiện: trong lượt này
+   * khung số của vùng (`_cfBoundsCache`), giá trị vùng (`_cfRenderCache`), ngữ cảnh và danh
+   * sách quy tắc theo từng cột (`_cfPass`) được nhớ tạm, rồi xoá hết khi xong (kể cả khi lỗi).
+   *
+   * Vì sao: CUỘN tệp khách `lan14` (sheet có 547 quy tắc, gần như mỗi quy tắc chỉ phủ một ô,
+   * 821 ô đang hiện) mỗi lần dựng lại cửa sổ hàng mất ~150-300 ms, 2/3 trong số đó là
+   * `_conditionalCellVisual()` kiểm MỌI quy tắc cho MỌI ô và chuẩn hoá lại vùng mỗi lần
+   * (CPU profile qua CDP, `tests/live/cdp/claude-sheet-scroll-probe.desktop.mjs`).
+   * Lượt lồng nhau dùng lại bộ nhớ tạm của lượt ngoài và không xoá nó.
+   * `cacheValues: false` (lượt dựng hàng khi cuộn) KHÔNG nhớ tạm giá trị vùng, giữ đúng hành
+   * vi cũ của đường dựng hàng; chỉ nhớ tạm những thứ thuần tuý suy ra từ vùng/quy tắc.
+   */
+  _withConditionalRenderPass(fn, { cacheValues = true } = {}) {
+    if (this._cfPass) return fn();
+    const ownBounds = !this._cfBoundsCache;
+    const ownValues = cacheValues && !this._cfRenderCache;
+    if (ownBounds) this._cfBoundsCache = new Map();
+    if (ownValues) this._cfRenderCache = new Map();
+    this._cfPass = { rules: null, byCol: new Map(), context: null };
+    try {
+      return fn();
+    } finally {
+      this._cfPass = null;
+      if (ownBounds) this._cfBoundsCache = null;
+      if (ownValues) this._cfRenderCache = null;
+    }
+  }
+
   _conditionalCellVisual(col, row) {
     const rules = this.conditionalFormattingBySheet[this.activeSheet] || [];
     // Sheet không có quy tắc nào thì không cần dựng ngữ cảnh (6 closure) lẫn đọc giá trị ô.
     if (!rules.length) return {};
+    let candidates = rules;
+    let context = null;
+    const pass = this._cfPass;
+    if (pass) {
+      // Trong lượt vẽ: chỉ xét các quy tắc có vùng phủ CỘT của ô. Quy tắc bị bỏ qua là đúng
+      // những quy tắc mà `conditionalRuleMatches()` sẽ trả false ngay ở `context.contains()`
+      // (cùng phép so chỉ số cột với `_rangeContains()`), nên kết quả không đổi; thứ tự quy
+      // tắc được giữ nguyên.
+      if (pass.rules !== rules) {
+        pass.rules = rules;
+        pass.byCol = new Map();
+        pass.context = null;
+      }
+      const colIndex = this._columnIndexInCols(col);
+      candidates = pass.byCol.get(colIndex);
+      if (!candidates) {
+        candidates = rules.filter(rule => {
+          if (!rule) return false;
+          const bounds = this._rangeBoundsCached(rule.range);
+          return colIndex >= bounds.c0 && colIndex <= bounds.c1;
+        });
+        pass.byCol.set(colIndex, candidates);
+      }
+      if (!candidates.length) return {};
+      context = pass.context || (pass.context = this._conditionalContext());
+    }
     const value = this.cellsData.get(`${col}${row}`)?.val ?? "";
-    const context = this._conditionalContext();
+    if (!context) context = this._conditionalContext();
     const visual = {};
-    for (const rule of rules) {
+    for (const rule of candidates) {
       if (!conditionalRuleMatches(rule, value, col, row, context)) continue;
       if (["dataBar", "colorScale2", "colorScale3", "iconSet"].includes(rule.type)) {
         Object.assign(visual, conditionalVisual(rule, value, context));
@@ -19270,19 +19348,14 @@ export class SheetGridController {
 
   _refreshVisibleRuleVisuals() {
     if (!this.container?.querySelectorAll) return;
-    this._cfRenderCache = new Map();
-    // Nhớ tạm khung số của các vùng trong đúng lượt vẽ này — xem `_rangeBoundsCached()`.
-    this._cfBoundsCache = new Map();
-    try {
+    // Nhớ tạm khung số/giá trị vùng trong đúng lượt vẽ này — xem `_rangeBoundsCached()` và
+    // `_withConditionalRenderPass()`; bộ nhớ tạm bị xoá kể cả khi một ô lỗi, nên không sống
+    // sang lượt sau để trả về khung số của vùng đã thay đổi.
+    this._withConditionalRenderPass(() => {
       this.container.querySelectorAll(".vno-grid-cell[data-coord]").forEach(dom => {
         this._applyRuleVisuals(dom, dom.dataset.col, Number(dom.dataset.row));
       });
-    } finally {
-      // Phải xoá kể cả khi một ô lỗi, nếu không bộ nhớ tạm sống sang lượt sau và có thể
-      // trả về khung số của vùng đã thay đổi.
-      this._cfRenderCache = null;
-      this._cfBoundsCache = null;
-    }
+    });
   }
 
   _showValidationDropdown(cell, col, row) {

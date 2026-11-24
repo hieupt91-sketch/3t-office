@@ -1022,6 +1022,30 @@ export class WriterAdapter {
   }
 
   /**
+   * Enter trên mục danh sách rỗng (thoát danh sách như Word) làm Chromium tạo <div> trần ngay dưới vùng soạn thảo
+   * vì dấu phân đoạn mặc định của trình duyệt là div: đoạn mới mất khoảng cách/giãn dòng của kiểu Bình thường và
+   * nút Dấu đầu dòng vẫn sáng. Đổi khối đó thành <p> (Bình thường) và giữ nguyên con trỏ.
+   */
+  _promoteBareDivAfterListExit() {
+    const root = this.bodyDom;
+    const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
+    if (!root || !selection?.rangeCount) return false;
+    const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
+    const block = anchor?.closest?.("div");
+    if (!block || block.parentElement !== root || block.attributes.length) return false;
+    const paragraph = document.createElement("p");
+    while (block.firstChild) paragraph.appendChild(block.firstChild);
+    if (!paragraph.firstChild) paragraph.appendChild(document.createElement("br"));
+    block.replaceWith(paragraph);
+    const range = document.createRange();
+    range.setStart(paragraph, 0);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  }
+
+  /**
    * Giữ hành vi nhập liên tục giống Writer/Word ở ranh giới một vùng vừa được định
    * dạng. Chromium đặt caret ở trong thẻ <b> khi người dùng chọn một đoạn, Ctrl+B,
    * nhấn mũi tên phải rồi gõ tiếp; nếu không can thiệp, chữ mới bị in đậm ngoài ý
@@ -1034,6 +1058,7 @@ export class WriterAdapter {
         const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
         const anchor = selection?.anchorNode?.nodeType === 1 ? selection.anchorNode : selection?.anchorNode?.parentElement;
         this._normalizeParagraphAfterHeading = Boolean(anchor?.closest?.("h1,h2,h3") && this.bodyDom.contains(anchor));
+        this._insertParagraphFromListItem = Boolean(anchor?.closest?.("li") && this.bodyDom.contains(anchor));
       }
       if (!this._resetInlineFormattingOnNextInput) return;
       if (event.inputType !== "insertText" && event.inputType !== "insertCompositionText") return;
@@ -1049,6 +1074,10 @@ export class WriterAdapter {
     this.bodyDom.addEventListener("beforeinput", this._workflowBeforeInputHandler);
 
     this._workflowInputHandler = (event) => {
+      if (event.inputType === "insertParagraph" && this._insertParagraphFromListItem) {
+        this._insertParagraphFromListItem = false;
+        this._promoteBareDivAfterListExit();
+      }
       if (event.inputType !== "insertParagraph" || !this._normalizeParagraphAfterHeading) return;
       this._normalizeParagraphAfterHeading = false;
       try {
@@ -1061,6 +1090,13 @@ export class WriterAdapter {
 
     this._tabEditableRoots = [this.headerDom, this.bodyDom, this.footerDom].filter(root => root?.addEventListener);
     this._workflowKeydownHandler = (event) => {
+      if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.metaKey
+        && (event.currentTarget === this.headerDom || event.currentTarget === this.footerDom)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.exitHeaderFooterEditing();
+        return;
+      }
       if (event.key === "Backspace" || event.key === "Delete") {
         const selectedBreak = this.bodyDom.querySelector?.(".vno-section-break.is-selected");
         if (selectedBreak) {
@@ -4708,7 +4744,7 @@ export class WriterAdapter {
   _paragraphPropsFingerprint(element) {
     if (!element) return "";
     const ignored = new Set([
-      "id", "data-vno-src-hash", "data-vno-src-props", "data-vno-untouched", "data-vno-edited", "data-vno-keep-next",
+      "id", "data-vno-src-hash", "data-vno-src-props", "data-vno-untouched", "data-vno-edited", "data-vno-ppr-same", "data-vno-keep-next",
       "data-vno-src-rows", "data-vno-src-idx", "data-vno-src-cells", "data-vno-src-w",
     ]);
     const parts = [];
@@ -4850,6 +4886,9 @@ export class WriterAdapter {
       } else {
         element.removeAttribute?.("data-vno-untouched");
         element.setAttribute?.("data-vno-edited", "1");
+        // P14: đoạn nhập từ DOCX chỉ bị sửa CHỮ (thuộc tính cấp đoạn không đổi) → bước lưu lấy lại pPr nguồn
+        // (kiểu đoạn, cách đoạn, thụt lề, giãn dòng) thay cho pPr LibreOffice dựng lại từ HTML.
+        if (sourceHash && sourceProps && propsUnchanged) element.setAttribute?.("data-vno-ppr-same", "1");
         if (!element.getAttribute("id")) {
           element.setAttribute("id", `vno-edited-${index}`);
         } else {
@@ -9572,7 +9611,7 @@ export class WriterAdapter {
         const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
         if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
           const range = selection.getRangeAt(0);
-          const serialized = serializeWriterSelectionToClipboard(range, this.bodyDom);
+          const serialized = this._serializeSelectionForClipboard(range);
           const text = serialized.text || selection.toString();
           const html = serialized.html;
           this._clipboardMemory = { text, html };
@@ -11651,10 +11690,42 @@ export class WriterAdapter {
     return true;
   }
 
+  /** Nhớ vị trí con trỏ trong thân văn bản trước khi vào đầu/chân trang để Esc quay lại đúng chỗ (như Word). */
+  _rememberBodyRangeBeforeZone() {
+    if (typeof window === "undefined") return;
+    const selection = window.getSelection?.();
+    if (!selection?.rangeCount || !this.bodyDom) return;
+    const range = selection.getRangeAt(0);
+    if (this.bodyDom.contains(range.startContainer)) this._bodyRangeBeforeZone = range.cloneRange();
+  }
+
+  /** Esc trong đầu/chân trang: đóng vùng đầu/chân trang, đưa con trỏ về thân văn bản ở vị trí cũ. */
+  exitHeaderFooterEditing() {
+    if (!this.bodyDom || typeof window === "undefined" || typeof document === "undefined") return false;
+    const saved = this._bodyRangeBeforeZone;
+    this._bodyRangeBeforeZone = null;
+    this.bodyDom.focus?.({ preventScroll: true });
+    const selection = window.getSelection?.();
+    if (!selection) return true;
+    let range = null;
+    if (saved && this.bodyDom.contains(saved.startContainer)) {
+      range = saved;
+    } else {
+      range = document.createRange();
+      const first = this.bodyDom.querySelector?.("p,h1,h2,h3,h4,h5,h6,li,td") || this.bodyDom;
+      range.setStart(first, 0);
+      range.collapse(true);
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  }
+
   activateHeader() {
     this.flushTyping();
     this._initZones();
     if (!this.headerDom) return false;
+    this._rememberBodyRangeBeforeZone();
     let modified = false;
     if (!this.headerDom.innerText?.trim()) {
       this.headerDom.innerHTML = "<p style='text-align: center; font-size: 10pt; margin: 0;'>Tiêu đề đầu trang</p>";
@@ -11681,6 +11752,7 @@ export class WriterAdapter {
     this.flushTyping();
     this._initZones();
     if (!this.footerDom) return false;
+    this._rememberBodyRangeBeforeZone();
     let modified = false;
     if (!this.footerDom.innerText?.trim()) {
       this.footerDom.innerHTML = "<p style='text-align: center; font-size: 10pt; margin: 0;'>Trang <span data-vno-field=\"PAGE\">1</span> / <span data-vno-field=\"NUMPAGES\">1</span></p>";
@@ -12178,8 +12250,20 @@ export class WriterAdapter {
     const family = String(computed.fontFamily || "").split(",")[0].replace(/["']/g, "").trim();
     const familySelect = document.querySelector?.('select[data-command-id="writer.font.family"]');
     if (familySelect && family && document.activeElement !== familySelect) {
-      const match = Array.from(familySelect.options || []).find(option => option.value.toLowerCase() === family.toLowerCase());
-      if (match && familySelect.value !== match.value) familySelect.value = match.value;
+      let match = Array.from(familySelect.options || []).find(option => option.value.toLowerCase() === family.toLowerCase());
+      // Phông không có trong danh sách (vd. Calibri Light của Tiêu đề 1–3, phông của tệp DOCX mở vào): Word vẫn
+      // hiện đúng tên phông; trước đây ô giữ tên phông cũ (Times New Roman) nên người dùng thấy sai phông.
+      if (!match) {
+        match = document.createElement("option");
+        match.value = family;
+        match.textContent = family;
+        match.dataset.vnoDynamic = "1";
+        familySelect.insertBefore(match, familySelect.firstChild);
+      }
+      if (familySelect.value !== match.value) familySelect.value = match.value;
+      for (const stale of Array.from(familySelect.querySelectorAll?.("option[data-vno-dynamic]") || [])) {
+        if (stale !== match) stale.remove();
+      }
     }
     const sizeSelect = document.querySelector?.('select[data-command-id="writer.font.size"]');
     const px = parseFloat(computed.fontSize);
@@ -21121,6 +21205,7 @@ export class WriterAdapter {
 
       const canInsertGaps = typeof this.bodyDom.insertBefore === "function" && typeof document.createElement === "function";
       const innerGapEls = [];
+      const bodyGapEls = [];
       for (const { el, soft, kind, table } of canInsertGaps ? gapBeforeEls : []) {
         let gap;
         if (kind === "tr") {
@@ -21142,8 +21227,10 @@ export class WriterAdapter {
         gap.setAttribute("data-vno-soft-break", soft ? "true" : "false");
         if (el.parentNode && typeof el.parentNode.insertBefore === "function") el.parentNode.insertBefore(gap, el);
         if (kind === "tr" || kind === "li") innerGapEls.push(kind === "tr" ? gap.firstElementChild : gap);
+        else bodyGapEls.push(gap);
       }
       this._bleedInnerPageGaps(innerGapEls);
+      this._bleedBodyPageGaps(bodyGapEls);
 
       this._alignPageRelativeFloats();
 
@@ -21218,6 +21305,30 @@ export class WriterAdapter {
       } catch {}
     }
     return best;
+  }
+
+  /**
+   * P17 (21/11, ảnh chụp bản cài 0.9.13 trên d07): dải ngắt trang thân văn bản dùng lề âm cố định -113/-56px (lề 3/1,5 cm
+   * của mẫu NĐ30), nên với tài liệu nhập có lề khác dải thò ra bên trái và hụt bên phải trang. Đo lề thật của thân so với
+   * mép `.vno-writer-page` (đổi về px CSS khi đang thu phóng) rồi đặt --vno-gap-left/right cho CSS. Chỉ đổi chiều ngang,
+   * không đổi chiều cao dải nên phân trang không xê dịch.
+   */
+  _bleedBodyPageGaps(gaps) {
+    if (!gaps?.length || typeof this.bodyDom?.closest !== "function" || typeof this.bodyDom.getBoundingClientRect !== "function") return;
+    const page = this.bodyDom.closest(".vno-writer-page");
+    if (!page || typeof page.getBoundingClientRect !== "function") return;
+    const pageRect = page.getBoundingClientRect();
+    const bodyRect = this.bodyDom.getBoundingClientRect();
+    if (!(pageRect.width > 0) || !(bodyRect.width > 0)) return;
+    const scale = page.offsetWidth > 0 ? page.offsetWidth / pageRect.width : 1;
+    const left = Math.round((pageRect.left - bodyRect.left) * scale);
+    const right = Math.round((pageRect.right - bodyRect.right) * scale);
+    if (left > 0 || right < 0) return; // thân không nằm trong trang: giữ giá trị mặc định
+    for (const gap of gaps) {
+      if (!gap?.style?.setProperty) continue;
+      gap.style.setProperty("--vno-gap-left", `${left}px`);
+      gap.style.setProperty("--vno-gap-right", `${-right}px`);
+    }
   }
 
   _bleedInnerPageGaps(cells) {
@@ -21600,7 +21711,7 @@ export class WriterAdapter {
       const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
       if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
       const range = selection.getRangeAt(0);
-      let { html, text } = serializeWriterSelectionToClipboard(range, this.bodyDom);
+      let { html, text } = this._serializeSelectionForClipboard(range);
       if (!text && selection.toString) text = selection.toString();
       this._clipboardMemory = { text, html };
       if (event?.clipboardData) {
@@ -21629,7 +21740,7 @@ export class WriterAdapter {
       const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
       if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
       const range = selection.getRangeAt(0);
-      let { html, text } = serializeWriterSelectionToClipboard(range, this.bodyDom);
+      let { html, text } = this._serializeSelectionForClipboard(range);
       if (!text && selection.toString) text = selection.toString();
       this._clipboardMemory = { text, html };
       if (event?.clipboardData) {
@@ -21686,6 +21797,34 @@ export class WriterAdapter {
       root.addEventListener("copy", this._copyEventHandler);
       root.addEventListener("cut", this._cutEventHandler);
     }
+  }
+
+  /**
+   * Sao chép/cắt: bộ đóng gói dùng chung bọc HTML trong <div> cỡ 13pt cố định, nên dán lại ngay trong tài liệu
+   * (Normal 14pt theo NĐ 30) làm chữ nhỏ đi 1pt. Thay cỡ/phông của lớp bọc bằng kiểu Bình thường thật của tài liệu.
+   */
+  _serializeSelectionForClipboard(range) {
+    const serialized = serializeWriterSelectionToClipboard(range, this.bodyDom);
+    let base = null;
+    try {
+      const sample = this.bodyDom;
+      const computed = sample && typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+        ? window.getComputedStyle(sample) : null;
+      const px = Number.parseFloat(computed?.fontSize || "");
+      if (Number.isFinite(px) && px > 0) base = { fontSizePt: Math.round(px * 0.75 * 2) / 2, fontFamily: computed.fontFamily || "" };
+    } catch { /* giữ lớp bọc mặc định */ }
+    return { ...serialized, html: WriterAdapter.applyClipboardBaseStyle(serialized.html, base) };
+  }
+
+  /** Đặt cỡ chữ/phông của thẻ bọc ngoài cùng trong HTML sao chép theo `base`; bỏ dòng trống quanh nội dung. */
+  static applyClipboardBaseStyle(html, base) {
+    const source = String(html || "");
+    const match = source.match(/^<div style="([^"]*)">\n?([\s\S]*?)\n?<\/div>$/);
+    if (!match) return source;
+    let style = match[1];
+    if (base?.fontSizePt) style = style.replace(/font-size:[^;]*/i, `font-size:${base.fontSizePt}pt`);
+    if (base?.fontFamily) style = style.replace(/font-family:[^;]*/i, `font-family:${base.fontFamily.replace(/"/g, "'")}`);
+    return `<div style="${style}">${match[2]}</div>`;
   }
 
   _isContentEditableTarget(event) {
