@@ -193,6 +193,35 @@ export async function runSheetImportCellStylesTests() {
     assertClose(item.style.backgroundColor, "#00ff00", "B1 backgroundColor");
   });
 
+  // ── Test 3b (P16): blank cell with its own source XLSX xf (fill only, no border) survives save ──
+  await test("cell.styles.import: blank cell with source vno:xf inside used range enters the model and keeps its xf on save", () => {
+    const fods = minimalFodsXml({
+      sheetName: "BlankXf",
+      autoStyles: `
+        <style:style style:name="celFill" style:family="table-cell">
+          <style:table-cell-properties fo:background-color="#ffff00"/>
+        </style:style>`,
+      cells: [
+        { attrs: { "office:value-type": "string" }, text: "data" },
+        { attrs: { "table:style-name": "celFill", "vno:xf": "7" } },
+        { attrs: { "table:style-name": "celFill" } },
+        { attrs: { "office:value-type": "string" }, text: "data2" }
+      ]
+    });
+    const grid = makeGrid("BlankXf");
+    const adapter = makeAdapter(grid);
+    const wb = adapter.parseFods(fods);
+    const item = wb.sheetsData["BlankXf"].get("B1");
+    assert(item, "B1 (blank, source xf 7) must exist in the model");
+    assert(item.style.origXf === 7, `B1 origXf must be 7, got ${item.style.origXf}`);
+    assertClose(item.style.backgroundColor, "#ffff00", "B1 backgroundColor");
+    assert(!wb.sheetsData["BlankXf"].get("C1"), "C1 (no source xf, no border) stays out of the model");
+    grid.sheetsData = wb.sheetsData;
+    grid.cellsData = wb.sheetsData["BlankXf"];
+    const saved = adapter.serializeToFods();
+    assert(/vno:xf="7"/.test(saved), "serializeToFods must write vno:xf=\"7\" for B1");
+  });
+
   // ── Test 4: hidden/veryHidden sheets parsed correctly ──
   await test("cell.styles.import: sheetVisibilityBySheet marks hidden and veryHidden sheets", () => {
     const fods = `<?xml version="1.0" encoding="UTF-8"?>

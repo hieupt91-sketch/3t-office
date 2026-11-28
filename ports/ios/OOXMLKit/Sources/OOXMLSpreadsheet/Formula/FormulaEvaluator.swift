@@ -15,6 +15,30 @@ protocol FormulaContext {
     /// Biểu thức đích của tên hằng/công thức (M7 lát 17). nil nếu tên không tồn tại
     /// hoặc tên đó là tên vùng (đích là ô/vùng, xem `definedNameTarget`).
     func definedNameExpr(_ name: String) -> FormulaExpr?
+    /// Hàng/cột lớn nhất có ô (giá trị hoặc công thức) trên sheet; nil = không biết.
+    /// Dùng để cắt vùng cả cột (A:E) theo dữ liệu thật thay vì dựng 1 048 576 hàng.
+    func usedExtent(sheet: String) -> (maxRow: Int, maxColumn: Int)?
+    /// Bộ nhớ đệm dùng chung trong một lượt tính lại (nil = không dùng). PHẢI là yêu cầu của protocol:
+    /// chỉ có trong extension thì lời gọi qua `FormulaContext` luôn ra bản mặc định nil.
+    var aggregateCache: FormulaAggregateCache? { get }
+    var cycleEvents: Int { get }
+}
+
+extension FormulaContext {
+    func usedExtent(sheet: String) -> (maxRow: Int, maxColumn: Int)? { nil }
+    var aggregateCache: FormulaAggregateCache? { nil }
+    var cycleEvents: Int { 0 }
+}
+
+/// Bộ nhớ đệm dùng chung trong MỘT lượt tính lại theo thứ tự topo (issue #11: 854 SUMIF cùng một cặp
+/// vùng 24 000 ô → 17 s). Chỉ hợp lệ khi mọi ô công thức trong vùng đã có giá trị cuối — đúng trong
+/// pha topo (vùng tham chiếu là phụ thuộc), KHÔNG đúng trong pha tính lười (engine trả nil ở đó).
+final class FormulaAggregateCache {
+    struct Bucket { var sum = 0.0; var count = 0; var firstError: String? }
+    /// Chỉ mục một cặp vùng: khoá văn bản (chữ thường, byte UTF-8) và khoá số.
+    struct Index { var text: [[UInt8]: Bucket] = [:]; var number: [Double: Bucket] = [:] }
+    /// khoá vùng → chỉ mục.
+    var sumif: [String: Index] = [:]
 }
 
 enum FormulaErrors {

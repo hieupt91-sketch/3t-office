@@ -4570,6 +4570,16 @@ ${pristineXlsxMarker}${docPropsMarker}
     return false;
   }
 
+  /**
+   * P16: a blank cell the source XLSX stored with its own non-default xf (fill, font, number
+   * format). Without a model entry serializeToFods drops it and the saved XLSX loses that format
+   * (21/11: 9 of 13 LAN workbooks, e.g. coloured blank cells, Times New Roman blank cells).
+   */
+  _cellHasSourceXf(attributes) {
+    const xf = attributes?.["vno:xf"];
+    return xf !== undefined && xf !== null && xf !== "" && xf !== "0";
+  }
+
   /** True when the cell's automatic style draws at least one border. */
   _cellStyleHasBorder(styleName, cellVisualStyles = new Map()) {
     if (!styleName || !cellVisualStyles.has(styleName)) return false;
@@ -5561,7 +5571,7 @@ ${pristineXlsxMarker}${docPropsMarker}
                 // serializeToFods bỏ table:style-name -> XLSX lưu ra mất viền (đo Dahua:
                 // FODS soffice 573 ô viền, app gửi đi 468 khi thiếu nhánh này).
                 const hasValue = attributes["office:value-type"] || attributes["table:formula"] || attributes["vno:formula"] || text !== "" || annotation || attributes["table:content-validation-name"]
-                  || (columnNumber <= lastDataCol && this._cellStyleHasBorder(attributes["table:style-name"], cellVisualStyles));
+                  || (columnNumber <= lastDataCol && (this._cellStyleHasBorder(attributes["table:style-name"], cellVisualStyles) || this._cellHasSourceXf(attributes)));
                 if (hasValue && (!isCovered || isCoveredErrorFormula)) {
                   const item = this._cellFromFodsAttributes(attributes, text, numberStyles, rotationStyles, cellVisualStyles);
                   const hyperlinkNode = Array.from(cell.getElementsByTagName("*") || []).find(node => node.localName === "a");
@@ -5880,7 +5890,7 @@ ${pristineXlsxMarker}${docPropsMarker}
               // Regex-branch twin of the DOM rule: border-only cells inside the
               // used range enter the model so their borders survive the save.
               const hasValue = attributes["office:value-type"] || attributes["table:formula"] || attributes["vno:formula"] || text !== "" || annotationMatch || attributes["table:content-validation-name"]
-                || (columnNumber <= lastDataCol && this._cellStyleHasBorder(attributes["table:style-name"], cellVisualStyles));
+                || (columnNumber <= lastDataCol && (this._cellStyleHasBorder(attributes["table:style-name"], cellVisualStyles) || this._cellHasSourceXf(attributes)));
               if (hasValue && (!isCovered || isCoveredErrorFormula)) {
                 const item = this._cellFromFodsAttributes(attributes, text, numberStyles, rotationStyles, cellVisualStyles);
                 const hyperlink = valueContent.match(/<(?:text:)?a\b[^>]*\bxlink:href=["']([^"']+)["']/i)?.[1] || "";

@@ -1,5 +1,5 @@
 /**
- * VN Office — Vietnamese Formula Definitions & IntelliSense Catalog
+ * 3T Office — Vietnamese Formula Definitions & IntelliSense Catalog
  * Kho dữ liệu ngữ nghĩa, cú pháp tham số tiếng Việt và ví dụ thực tế cho các hàm bảng tính
  */
 
@@ -219,7 +219,7 @@ export const VI_FORMULA_CATALOG = [
       { name: "đường_dẫn_liên_kết", desc: "Đường dẫn URL hoặc tệp tài liệu cần mở." },
       { name: "[tên_hiển_thị]", desc: "Văn bản hiển thị thay thế trong ô.", optional: true }
     ],
-    example: "=HYPERLINK(\"https://vn-office.vn\"; \"Trang chủ VN Office\")"
+    example: "=HYPERLINK(\"https://vn-office.vn\"; \"Trang chủ 3T Office\")"
   },
   {
     name: "GETPIVOTDATA",

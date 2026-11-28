@@ -2402,12 +2402,18 @@ def _cf_threshold_xml(rule: dict, count: int) -> str:
     return "".join(f'<cfvo type="percent" val="{round(index * 100 / count)}"/>' for index in range(count))
 
 
-def _cf_rule_xml(rule: dict, priority: int, dxf_id: int | None) -> str:
-    kind = str(rule.get("type") or "")
+def _cf_rule_xml(rule: dict, priority: int, dxf_id: int | None, sqref: str | None = None) -> str:
     cell_range = _cf_range_ref(rule)
     if not cell_range:
         return ""
-    first = cell_range.split(":", 1)[0]
+    body = _cf_rule_body_xml(rule, priority, dxf_id, cell_range.split(":", 1)[0])
+    if not body:
+        return ""
+    return f'<conditionalFormatting sqref="{sqref or cell_range}">{body}</conditionalFormatting>'
+
+
+def _cf_rule_body_xml(rule: dict, priority: int, dxf_id: int | None, first: str) -> str:
+    kind = str(rule.get("type") or "")
     dxf = f' dxfId="{dxf_id}"' if dxf_id is not None else ""
     p = f' priority="{priority}"'
     formula = ""
@@ -2462,38 +2468,131 @@ def _cf_rule_xml(rule: dict, priority: int, dxf_id: int | None) -> str:
         body = f'<cfRule type="iconSet"{p}><iconSet iconSet="{html.escape(icon_set, quote=True)}" showValue="{show}"{reverse}>{_cf_threshold_xml(rule, count)}</iconSet></cfRule>'
     else:
         return ""
-    return f'<conditionalFormatting sqref="{cell_range}">{body}</conditionalFormatting>'
+    return body
 
 
-def _append_conditional_dxfs(styles_xml: str, colors: list[str]) -> tuple[str, dict[str, int]]:
+def _append_conditional_dxfs(
+    styles_xml: str, colors: list[str], native_dxfs: list[str] | None = None
+) -> tuple[str, dict[str, int], dict[str, int]]:
     normalized = []
     for value in colors:
         color = str(value or "#fff2cc").lower()
         if color not in normalized:
             normalized.append(color)
-    if not normalized:
-        return styles_xml, {}
+    natives: list[str] = []
+    for value in native_dxfs or []:
+        if value and value not in natives:
+            natives.append(value)
+    if not normalized and not natives:
+        return styles_xml, {}, {}
     block = re.search(r'<dxfs\b([^>]*)>([\s\S]*?)</dxfs>', styles_xml, re.IGNORECASE)
     self_closing = re.search(r'<dxfs\b([^>]*)/>', styles_xml, re.IGNORECASE)
     existing_body = block.group(2) if block else ""
     existing_count = len(re.findall(r'<dxf\b', existing_body, re.IGNORECASE))
     ids = {color: existing_count + index for index, color in enumerate(normalized)}
+    native_ids = {value: existing_count + len(normalized) + index for index, value in enumerate(natives)}
     additions = "".join(
         f'<dxf><fill><patternFill patternType="solid"><fgColor rgb="FF{color.lstrip("#").upper()}"/><bgColor indexed="64"/></patternFill></fill></dxf>'
         for color in normalized
-    )
-    total = existing_count + len(normalized)
+    ) + "".join(natives)
+    total = existing_count + len(normalized) + len(natives)
     if block:
         attrs = re.sub(r'\s+count="[^"]*"', "", block.group(1), flags=re.IGNORECASE)
         replacement = f'<dxfs{attrs} count="{total}">{existing_body}{additions}</dxfs>'
-        return styles_xml[:block.start()] + replacement + styles_xml[block.end():], ids
+        return styles_xml[:block.start()] + replacement + styles_xml[block.end():], ids, native_ids
     if self_closing:
         attrs = re.sub(r'\s+count="[^"]*"', "", self_closing.group(1), flags=re.IGNORECASE)
         replacement = f'<dxfs{attrs} count="{total}">{additions}</dxfs>'
-        return styles_xml[:self_closing.start()] + replacement + styles_xml[self_closing.end():], ids
+        return styles_xml[:self_closing.start()] + replacement + styles_xml[self_closing.end():], ids, native_ids
     insert = re.search(r'<(?:tableStyles|colors|extLst)\b|</styleSheet>', styles_xml, re.IGNORECASE)
     pos = insert.start() if insert else len(styles_xml)
-    return styles_xml[:pos] + f'<dxfs count="{total}">{additions}</dxfs>' + styles_xml[pos:], ids
+    return styles_xml[:pos] + f'<dxfs count="{total}">{additions}</dxfs>' + styles_xml[pos:], ids, native_ids
+
+
+# P16 (đo 21/11, 28 tệp LAN): quy tắc CF nhập từ XLSX bị ghi lại chỉ còn màu nền (mất màu chữ/đậm của
+# "Light Red Fill with Dark Red Text"), sqref nhiều vùng bị tách thành nhiều quy tắc (Duplicate Values
+# trên hợp vùng thành trùng trong từng vùng). Giữ bản gốc khi người dùng chưa sửa quy tắc.
+_CF_NATIVE_KEYS = ("nativeDxf", "nativeRule", "nativeGroup", "nativeSig", "nativeRef")
+
+
+def _cf_sig_value(value):
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _cf_sig_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_cf_sig_value(item) for item in value]
+    return value
+
+
+def _cf_native_sig(rule: dict) -> str:
+    """Signature of the user-editable fields of a CF rule (not range/id/native carriers)."""
+    fields = {
+        key: _cf_sig_value(value) for key, value in rule.items()
+        if key not in ("range", "id", "priority") and not key.startswith("native")
+    }
+    if isinstance(fields.get("color"), str):
+        fields["color"] = fields["color"].lower()
+    return json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _cf_native_unchanged(rule: dict) -> bool:
+    return bool(rule.get("nativeSig")) and rule.get("nativeSig") == _cf_native_sig(rule)
+
+
+def _cf_native_dxf_usable(rule: dict) -> bool:
+    return bool(isinstance(rule.get("nativeDxf"), str) and rule.get("nativeDxf")) and _cf_native_unchanged(rule)
+
+
+def _cf_native_groups(rules: list[dict]) -> list[list[dict]]:
+    """Consecutive unchanged members of one source <conditionalFormatting> rule form one group."""
+    groups: list[list[dict]] = []
+    for rule in rules:
+        group_id = rule.get("nativeGroup") if _cf_native_unchanged(rule) else None
+        if (
+            group_id is not None and groups and groups[-1][0].get("nativeGroup") == group_id
+            and _cf_native_unchanged(groups[-1][0]) and groups[-1][0].get("nativeSig") == rule.get("nativeSig")
+        ):
+            groups[-1].append(rule)
+        else:
+            groups.append([rule])
+    return groups
+
+
+_CF_FORMULA_REF_RE = re.compile(r"(?<![A-Za-z_\"'])\$?[A-Za-z]{1,3}\$?\d+(?![\w(])")
+
+
+def _cf_native_body(rule: dict, priority: int, dxf_id: int | None) -> str:
+    raw = rule.get("nativeRule")
+    if not isinstance(raw, str) or not raw.startswith("<cfRule"):
+        return ""
+    opening = re.match(r"<cfRule\b([^>]*?)(/?)>", raw)
+    if not opening:
+        return ""
+    attrs = re.sub(r'\s+(?:priority|dxfId)="[^"]*"', "", opening.group(1))
+    dxf = f' dxfId="{dxf_id}"' if dxf_id is not None else ""
+    return f'<cfRule{attrs}{dxf} priority="{priority}"{opening.group(2)}>' + raw[opening.end():]
+
+
+def _cf_group_xml(group: list[dict], priority: int, dxf_id: int | None) -> str:
+    refs = [_cf_range_ref(rule) for rule in group]
+    if not all(refs):
+        refs = [ref for ref in refs if ref]
+        if not refs:
+            return ""
+    first_rule = group[0]
+    sqref = " ".join(refs)
+    if _cf_native_unchanged(first_rule) and first_rule.get("nativeRule"):
+        ranges_unchanged = all(_cf_range_ref(rule) == rule.get("nativeRef") for rule in group)
+        formulas = "".join(re.findall(r"<formula>([\s\S]*?)</formula>", first_rule["nativeRule"]))
+        if ranges_unchanged or not _CF_FORMULA_REF_RE.search(formulas):
+            body = _cf_native_body(first_rule, priority, dxf_id)
+            if body:
+                return f'<conditionalFormatting sqref="{sqref}">{body}</conditionalFormatting>'
+    if len(group) == 1:
+        return _cf_rule_xml(first_rule, priority, dxf_id)
+    body = _cf_rule_body_xml(first_rule, priority, dxf_id, refs[0].split(":", 1)[0])
+    return f'<conditionalFormatting sqref="{sqref}">{body}</conditionalFormatting>' if body else ""
 
 
 def apply_conditional_formatting_from_fods(
@@ -2507,11 +2606,29 @@ def apply_conditional_formatting_from_fods(
         entry = read_zip_entry(xlsx_bytes, XLSX_STYLES_ENTRY)
         style_source = entry.decode("utf-8", errors="replace") if entry else ""
     highlight_types = {"greaterThan", "lessThan", "between", "equal", "blank", "textContains", "dateOccurs", "duplicate", "top", "bottom", "topPercent", "bottomPercent", "aboveAverage", "belowAverage", "formula"}
-    colors = [rule.get("color") or "#fff2cc" for rules in rules_by_sheet.values() for rule in rules if rule.get("type") in highlight_types]
+    # P16: rules imported from the source XLSX keep their original <dxf> (font colour, bold, border,
+    # number format — Excel's "Light Red Fill with Dark Red Text") while the app's colour is unchanged.
+    native_dxfs = [
+        rule["nativeDxf"] for rules in rules_by_sheet.values() for rule in rules
+        if rule.get("type") in highlight_types and _cf_native_dxf_usable(rule)
+    ]
+    colors = [
+        rule.get("color") or "#fff2cc" for rules in rules_by_sheet.values() for rule in rules
+        if rule.get("type") in highlight_types and not _cf_native_dxf_usable(rule)
+    ]
     dxf_ids: dict[str, int] = {}
-    if style_source and colors:
-        style_source, dxf_ids = _append_conditional_dxfs(style_source, colors)
+    native_dxf_ids: dict[str, int] = {}
+    if style_source and (colors or native_dxfs):
+        style_source, dxf_ids, native_dxf_ids = _append_conditional_dxfs(style_source, colors, native_dxfs)
         replacements[XLSX_STYLES_ENTRY] = style_source
+
+    def rule_dxf_id(rule: dict) -> int | None:
+        if rule.get("type") not in highlight_types:
+            return None
+        if _cf_native_dxf_usable(rule):
+            return native_dxf_ids.get(rule["nativeDxf"])
+        return dxf_ids.get(str(rule.get("color") or "#fff2cc").lower())
+
     sheet_entries = _resolve_xlsx_sheet_entries(xlsx_bytes)
     for sheet_name, rules in rules_by_sheet.items():
         entry_path = _sheet_name_equivalent_value(sheet_entries, sheet_name)
@@ -2526,10 +2643,8 @@ def apply_conditional_formatting_from_fods(
         sheet_xml = re.sub(r'<(?:\w+:)?conditionalFormatting\b[^>]*>[\s\S]*?</(?:\w+:)?conditionalFormatting\s*>', "", sheet_xml, flags=re.IGNORECASE)
         sheet_xml = re.sub(r'<(?:\w+:)?conditionalFormatting\b[^>]*/>', "", sheet_xml, flags=re.IGNORECASE)
         parts = []
-        for priority, rule in enumerate(rules, start=1):
-            color = str(rule.get("color") or "#fff2cc").lower()
-            dxf_id = dxf_ids.get(color) if rule.get("type") in highlight_types else None
-            built = _cf_rule_xml(rule, priority, dxf_id)
+        for priority, group in enumerate(_cf_native_groups(rules), start=1):
+            built = _cf_group_xml(group, priority, rule_dxf_id(group[0]))
             if built:
                 parts.append(built)
         if parts:
@@ -2544,15 +2659,32 @@ def apply_conditional_formatting_from_fods(
         replacements[entry_path] = sheet_xml
 
 
-def _parse_dxf_fill_colors(styles_xml: str) -> list[str]:
+def _parse_dxf_elements(styles_xml: str) -> list[str]:
+    """Raw <dxf> elements of styles.xml in index order (self-closing <dxf/> included)."""
     block = re.search(r'<dxfs\b[^>]*>([\s\S]*?)</dxfs>', styles_xml or "", re.IGNORECASE)
     if not block:
         return []
-    colors = []
-    for match in re.finditer(r'<dxf\b[^>]*>([\s\S]*?)</dxf>', block.group(1), re.IGNORECASE):
-        rgb = re.search(r'<fgColor\b[^>]*\brgb="(?:[0-9A-Fa-f]{2})?([0-9A-Fa-f]{6})"', match.group(1), re.IGNORECASE)
-        colors.append(f'#{rgb.group(1).lower()}' if rgb else "#fff2cc")
-    return colors
+    return [m.group(0) for m in re.finditer(r'<dxf\b[^>]*/>|<dxf\b[^>]*>[\s\S]*?</dxf>', block.group(1), re.IGNORECASE)]
+
+
+def _dxf_fill_color(dxf_xml: str) -> str:
+    """Fill colour Excel paints for a dxf. In a dxf, a patternFill WITHOUT patternType (Excel's own
+    output: <patternFill><bgColor rgb="FFFFC7CE"/></patternFill>) paints bgColor; patternType="solid"
+    paints fgColor."""
+    pattern = re.search(r'<patternFill\b([^>]*)>([\s\S]*?)</patternFill>', dxf_xml or "", re.IGNORECASE)
+    if not pattern:
+        return "#fff2cc"
+    solid = re.search(r'patternType="solid"', pattern.group(1), re.IGNORECASE)
+    order = ("fgColor", "bgColor") if solid else ("bgColor", "fgColor")
+    for tag in order:
+        rgb = re.search(rf'<{tag}\b[^>]*\brgb="(?:[0-9A-Fa-f]{{2}})?([0-9A-Fa-f]{{6}})"', pattern.group(2), re.IGNORECASE)
+        if rgb:
+            return f'#{rgb.group(1).lower()}'
+    return "#fff2cc"
+
+
+def _parse_dxf_fill_colors(styles_xml: str) -> list[str]:
+    return [_dxf_fill_color(item) for item in _parse_dxf_elements(styles_xml)]
 
 
 def _cf_attrs(raw: str) -> dict[str, str]:
@@ -2584,24 +2716,26 @@ def _range_model(ref: str) -> dict | None:
 
 def parse_conditional_formatting_from_xlsx(xlsx_bytes: bytes) -> dict[str, list[dict]]:
     styles_entry = read_zip_entry(xlsx_bytes, XLSX_STYLES_ENTRY)
-    dxf_colors = _parse_dxf_fill_colors(styles_entry.decode("utf-8", errors="replace") if styles_entry else "")
+    dxf_elements = _parse_dxf_elements(styles_entry.decode("utf-8", errors="replace") if styles_entry else "")
+    dxf_colors = [_dxf_fill_color(item) for item in dxf_elements]
     result: dict[str, list[dict]] = {}
     for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
         xml = _worksheet_shell(xlsx_bytes, entry_path)
         if not xml:
             continue
         rules = []
-        for cf_match in re.finditer(r'<(?:\w+:)?conditionalFormatting\b([^>]*)>([\s\S]*?)</(?:\w+:)?conditionalFormatting\s*>', xml, re.IGNORECASE):
+        for block_index, cf_match in enumerate(re.finditer(r'<(?:\w+:)?conditionalFormatting\b([^>]*)>([\s\S]*?)</(?:\w+:)?conditionalFormatting\s*>', xml, re.IGNORECASE)):
             sqref = _cf_attrs(cf_match.group(1)).get("sqref", "")
             ranges = [_range_model(ref) for ref in sqref.split()]
             ranges = [item for item in ranges if item]
             rule_re = re.compile(r'<(?:\w+:)?cfRule\b([^>]*?)(?:/>|>([\s\S]*?)</(?:\w+:)?cfRule\s*>)', re.IGNORECASE)
-            for rule_match in rule_re.finditer(cf_match.group(2)):
+            for rule_index, rule_match in enumerate(rule_re.finditer(cf_match.group(2))):
                 attrs = _cf_attrs(rule_match.group(1))
                 body = rule_match.group(2) or ""
                 native_type = attrs.get("type", "")
                 rule: dict = {"priority": int(attrs.get("priority") or len(rules) + 1)}
                 dxf_index = int(attrs.get("dxfId", "-1")) if attrs.get("dxfId", "-1").isdigit() else -1
+                native_dxf = dxf_elements[dxf_index] if 0 <= dxf_index < len(dxf_elements) else None
                 if dxf_index >= 0:
                     rule["color"] = dxf_colors[dxf_index] if dxf_index < len(dxf_colors) else "#fff2cc"
                 formulas = [html.unescape(re.sub(r'<[^>]+>', '', item)) for item in re.findall(r'<(?:\w+:)?formula\b[^>]*>([\s\S]*?)</(?:\w+:)?formula>', body, re.IGNORECASE)]
@@ -2643,9 +2777,21 @@ def parse_conditional_formatting_from_xlsx(xlsx_bytes: bytes) -> dict[str, list[
                 else:
                     continue
                 rule.setdefault("color", "#fff2cc")
+                # P16: carry the source rule so an unedited rule is written back as Excel wrote it.
+                raw_rule = re.sub(r"<extLst\b[\s\S]*?</extLst>", "", rule_match.group(0))
+                if raw_rule.startswith("<cfRule") and not re.search(r"</?\w+:", raw_rule):
+                    native = {"nativeRule": raw_rule, "nativeGroup": f"{block_index}.{rule_index}"}
+                    if native_dxf and not re.search(r"</?\w+:", native_dxf):
+                        native["nativeDxf"] = native_dxf
+                    native["nativeSig"] = _cf_native_sig(rule)
+                else:
+                    native = {}
                 for range_model in ranges:
                     item = dict(rule)
                     item["range"] = range_model
+                    if native:
+                        item.update(native)
+                        item["nativeRef"] = _cf_range_ref(item)
                     rules.append(item)
         if rules:
             rules.sort(key=lambda item: item.get("priority", 10**9))
@@ -3786,7 +3932,12 @@ def _restore_normal_font_and_layout(
         
         # Restore row heights
         if row_heights is not None:
-            sheet_xml = _restore_row_heights(sheet_xml, row_heights)
+            source_custom_heights = None
+            if source_entry_path:
+                source_entry = read_zip_entry(source_xlsx_bytes, source_entry_path)
+                if source_entry:
+                    source_custom_heights = _source_custom_row_heights(source_entry.decode("utf-8", errors="replace"))
+            sheet_xml = _restore_row_heights(sheet_xml, row_heights, source_custom_heights)
 
         # S30b: hàng tự động (không customHeight trong file gốc) còn nguyên chiều cao lúc mở -> trả lại đúng
         # ht/không customHeight của file gốc (Excel tự tính lại khi mở; app chỉ hiển thị theo S30a)
@@ -5500,11 +5651,45 @@ def _restore_sheet_format_pr(sheet_xml: str, format_pr: dict) -> str:
     return sheet_xml[:anchor.start()] + f"<sheetFormatPr {attrs}/>" + sheet_xml[anchor.start():]
 
 
-def _restore_row_heights(sheet_xml: str, row_heights_cm: dict[int, float]) -> str:
+def _row_height_is_pixel_rounding(source_pt: float, saved_pt: float) -> bool:
+    """True when ``saved_pt`` is exactly the source height snapped to whole 96-dpi pixels
+    (floor or round), i.e. the app's display rounding of that same row and not an edit or a
+    neighbouring row moved by an inserted row (21/11 scenario c: a 0.8 pt window snapped a
+    shifted row to its neighbour's height)."""
+    pixels = source_pt * 4 / 3
+    for snapped in (math.floor(pixels + 1e-6), round(pixels)):
+        if abs(snapped * 0.75 - saved_pt) < 0.02:
+            return abs(source_pt - saved_pt) > 1e-6
+    return False
+
+
+def _source_custom_row_heights(source_sheet_xml: str) -> dict[int, str]:
+    """{row: ht text} of the source rows with customHeight (Excel's exact point value)."""
+    heights: dict[int, str] = {}
+    for match in re.finditer(r"<row\b([^>]*?)/?>", source_sheet_xml or "", re.IGNORECASE):
+        attrs = match.group(1)
+        if not re.search(r'\bcustomHeight="(?:1|true)"', attrs, re.IGNORECASE):
+            continue
+        row = re.search(r'\br="(\d+)"', attrs)
+        height = re.search(r'(?<![A-Za-z])ht="([^"]*)"', attrs)
+        if row and height:
+            heights[int(row.group(1))] = height.group(1)
+    return heights
+
+
+def _restore_row_heights(
+    sheet_xml: str, row_heights_cm: dict[int, float], source_heights: dict[int, str] | None = None
+) -> str:
     """Restore row heights in worksheet XML.
-    
+
     Formula: pt = height_cm * 72 / 2.54
+
+    P16: the app keeps row heights in whole screen pixels, so an untouched custom row of
+    17.1 pt came back as 16.5 pt (21/11: 33 607 rows of one LAN workbook, 11 of 28 files) and
+    Excel paginates differently. A height within one pixel of the source row's custom ``ht`` is
+    that rounding, not an edit: write the source value back.
     """
+    source_heights = source_heights or {}
     # Find row elements and update ht attribute
     def replace_row(match: re.Match) -> str:
         attrs_str = match.group(1)
@@ -5516,11 +5701,19 @@ def _restore_row_heights(sheet_xml: str, row_heights_cm: dict[int, float]) -> st
             return match.group(0)
         height_cm = row_heights_cm[row_num]
         height_pt = height_cm * 72 / 2.54
+        height_text = f"{height_pt:.2f}"
+        source_text = source_heights.get(row_num)
+        if source_text is not None:
+            try:
+                if _row_height_is_pixel_rounding(float(source_text), height_pt):
+                    height_text = source_text
+            except ValueError:
+                pass
         # Update or add ht attribute
         # `\b` keeps customHeight="…" untouched (Excel rejects a non-boolean value there).
-        new_attrs = re.sub(r'(?<![A-Za-z])ht\s*=\s*"[^"]*"', f'ht="{height_pt:.2f}"', attrs_str, flags=re.IGNORECASE)
+        new_attrs = re.sub(r'(?<![A-Za-z])ht\s*=\s*"[^"]*"', f'ht="{height_text}"', attrs_str, flags=re.IGNORECASE)
         if not re.search(r'(?<![A-Za-z])ht=', new_attrs):
-            new_attrs += f' ht="{height_pt:.2f}"'
+            new_attrs += f' ht="{height_text}"'
         # Also set customHeight="1" if not present
         if 'customHeight=' not in new_attrs:
             new_attrs += ' customHeight="1"'
@@ -9851,9 +10044,68 @@ def postprocess_sheet_xlsx(
         if next_workbook_xml != workbook_xml:
             replacements[XLSX_WORKBOOK_ENTRY] = next_workbook_xml
 
+    if source_xlsx_bytes:
+        try:
+            _drop_unreferenced_media_step(xlsx_bytes, replacements)
+        except Exception:
+            pass
+
     if not replacements:
         return xlsx_bytes
     return patch_ooxml_zip(xlsx_bytes, replacements)
+
+
+def _drop_unreferenced_media_step(xlsx_bytes: bytes, replacements: dict) -> None:
+    """P16: drawings restored from the source package bring their own ``vnosrc_`` media, while the
+    LibreOffice copies stay in xl/media with no relationship pointing at them — every saved LAN
+    workbook with pictures came out about twice its size (21/11: 14 of 28, e.g. 10 MB -> 20 MB).
+    Drop xl/media parts that no relationship part of the final package targets."""
+    with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as package:
+        names = [item.filename for item in package.infolist() if not item.is_dir()]
+        final_names = {name for name in names if replacements.get(name, "") is not None} | {
+            name for name, payload in replacements.items() if payload is not None
+        }
+        referenced: set[str] = set()
+        for name in final_names:
+            if not name.endswith(".rels"):
+                continue
+            payload = replacements.get(name)
+            if payload is None:
+                payload = package.read(name) if name in names else b""
+            rels_xml = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else str(payload)
+            folder = name.rsplit("/_rels/", 1)[0] if "/_rels/" in name else ""
+            for match in re.finditer(r"<Relationship\b([^>]*)>", rels_xml, re.IGNORECASE):
+                attrs = match.group(1)
+                if re.search(r'TargetMode\s*=\s*["\']External["\']', attrs, re.IGNORECASE):
+                    continue
+                target = re.search(r'\bTarget\s*=\s*["\']([^"\']+)["\']', attrs, re.IGNORECASE)
+                if not target:
+                    continue
+                value = url_unquote(target.group(1))
+                full = value.lstrip("/") if value.startswith("/") else posixpath.normpath(posixpath.join(folder, value))
+                referenced.add(full.lower())
+    dropped = [name for name in final_names if name.lower().startswith("xl/media/") and name.lower() not in referenced]
+    if not dropped:
+        return
+    for name in dropped:
+        replacements[name] = None
+    # An <Override> for a part that is no longer in the package is a dangling content type.
+    content_types = replacements.get("[Content_Types].xml")
+    if content_types is None:
+        raw = read_zip_entry(xlsx_bytes, "[Content_Types].xml")
+        content_types = raw.decode("utf-8", errors="replace") if raw else None
+    if isinstance(content_types, bytes):
+        content_types = content_types.decode("utf-8", errors="replace")
+    if content_types:
+        gone = {"/" + name.lower() for name in dropped}
+        cleaned = re.sub(
+            r'<Override\b[^>]*\bPartName\s*=\s*["\']([^"\']+)["\'][^>]*/>',
+            lambda m: "" if url_unquote(m.group(1)).lower() in gone else m.group(0),
+            content_types,
+            flags=re.IGNORECASE,
+        )
+        if cleaned != content_types:
+            replacements["[Content_Types].xml"] = cleaned
 
 
 # Một lần mở XLSX đọc đi đọc lại cùng một sheet (lan06: sheet3 ~76 MB, hơn mười helper).
