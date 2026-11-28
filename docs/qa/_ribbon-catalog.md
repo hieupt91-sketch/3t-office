@@ -1,0 +1,1128 @@
+# AUDIT_FUNCTIONS — Danh muc tinh nang tren Ribbon (Phase 1 survey)
+
+Moi truong: ban cai 0.9.16 (app-install), vn-main 91a822a9. Trich tu dinh nghia ribbon, chua kiem thu tuong tac (trang thai = CHUA_TEST).
+
+Tong: 38 tab, 148 nhom, 887 lenh tren ribbon (chua ke context menu, dialog, submenu).
+
+## DOC (Writer)
+
+### Tab: Trang đầu
+- **Nhóm:** Bảng nhớ tạm
+    - `common.edit.paste`
+    - `common.edit.cut`
+    - `common.edit.copy`
+    - `common.edit.formatPainter`
+    - `writer.edit.pasteSpecial`
+- **Nhóm:** Phông chữ
+    - `writer.font.family`
+    - `writer.font.size`
+    - `writer.font.grow`
+    - `writer.font.shrink`
+    - `writer.text.bold`
+    - `writer.text.italic`
+    - `writer.text.underline`
+    - `writer.text.strike`
+    - `writer.text.subscript`
+    - `writer.text.superscript`
+    - `writer.text.changeCase`
+    - `writer.format.textEffects`
+    - `writer.text.clearFormat`
+    - `writer.color.highlight`
+    - `writer.color.text`
+- **Nhóm:** Đoạn văn
+    - `writer.list.bullet`
+    - `writer.list.numbered`
+    - `writer.para.defineMultilevelList`
+    - `writer.para.multilevelList`
+    - `writer.para.multilevelList`
+    - `writer.para.multilevelList`
+    - `writer.para.indentDec`
+    - `writer.para.indentInc`
+    - `writer.para.sort`
+    - `writer.para.showFormattingMarks`
+    - `writer.list.restartNumbering`
+    - `writer.list.restartNumbering`
+    - `writer.list.continueNumbering`
+    - `writer.para.alignLeft`
+    - `writer.para.alignCenter`
+    - `writer.para.alignRight`
+    - `writer.para.justify`
+    - `writer.para.spacing1`
+    - `writer.para.spacing15`
+    - `writer.para.spacing2`
+    - `writer.para.lineSpacing`
+    - `writer.para.lineSpacing`
+    - `writer.para.lineSpacing`
+    - `writer.para.lineSpacing`
+    - `writer.para.shading`
+    - `writer.para.borders`
+- **Nhóm:** Kiểu dáng
+    - `writer.style.gallery`
+    - `writer.styles.pane`
+    - `common.edit.find`
+    - `common.edit.replace`
+    - `writer.edit.goTo`
+    - `common.edit.selectAll`
+
+### Tab: Chèn
+- **Nhóm:** Trang văn bản
+    - `writer.insert.coverPage`
+    - `writer.insert.coverPage`
+    - `writer.insert.removeCoverPage`
+    - `writer.page.blank`
+    - `writer.page.break`
+- **Nhóm:** Bảng biểu
+    - `writer.table.insert`
+    - `writer.table.quickTables`
+    - `writer.table.fromText`
+- **Nhóm:** Minh họa
+    - `writer.image.insert`
+    - `writer.shape.insert`
+    - `writer.diagram.insert`
+    - `writer.chart.insert`
+- **Nhóm:** Liên kết
+    - `common.edit.hyperlink`
+    - `writer.insert.bookmark`
+    - `writer.insert.crossReference`
+- **Nhóm:** Ghi chú
+    - `writer.comment.insert`
+- **Nhóm:** Đầu trang / Chân trang
+    - `writer.header.insert`
+    - `writer.footer.insert`
+- **Nhóm:** Văn bản
+    - `writer.insert.textbox`
+    - `writer.insert.wordart`
+    - `writer.format.dropCap`
+    - `writer.insert.dateTime`
+    - `writer.insert.quickParts`
+- **Nhóm:** Ký hiệu
+    - `writer.insert.equation`
+    - `writer.insert.symbol`
+
+### Tab: Thiết kế
+- **Nhóm:** Định dạng tài liệu
+    - `writer.design.themeGallery`
+- **Nhóm:** Nền & Viền trang
+    - `writer.page.watermark`
+    - `writer.page.color`
+    - `writer.page.border`
+
+### Tab: Bố cục
+- **Nhóm:** Thiết lập trang
+    - `writer.page.margins`
+    - `writer.page.orientation`
+    - `writer.page.size`
+    - `writer.page.columns`
+    - `writer.page.columns1`
+    - `writer.page.columns2`
+    - `writer.page.columns3`
+    - `writer.page.break`
+    - `writer.break.column`
+    - `writer.section.nextPage`
+    - `writer.section.continuous`
+    - `writer.section.evenPage`
+    - `writer.section.oddPage`
+    - `writer.layout.lineNumbers`
+    - `writer.layout.hyphenation`
+    - `writer.section.options`
+    - `writer.pageNumber.format`
+    - `writer.section.delete`
+- **Nhóm:** Đoạn văn
+    - `writer.para.indentDec`
+    - `writer.para.indentInc`
+    - `writer.para.spacing1`
+    - `writer.para.spacing15`
+    - `writer.para.spacing2`
+    - `writer.para.lineSpacing`
+    - `writer.para.lineSpacing`
+    - `writer.para.firstLineIndent`
+    - `writer.para.spacingBefore`
+    - `writer.para.spacingAfter`
+- **Nhóm:** Nền & Viền trang
+    - `writer.page.watermark`
+    - `writer.page.border`
+- **Nhóm:** Sắp xếp
+    - `writer.view.selectionPane`
+    - `writer.arrange.group`
+    - `writer.arrange.ungroup`
+- **Nhóm:** In ấn
+    - `common.file.print`
+    - `writer.file.printPreview`
+
+### Tab: Thiết kế Bảng
+- **Nhóm:** Tùy chọn kiểu bảng
+    - `writer.table.toggleHeaderRow`
+    - `writer.table.toggleBandedRows`
+    - `writer.table.toggleFirstColumn`
+    - `writer.table.toggleLastColumn`
+    - `writer.table.toggleBandedColumns`
+- **Nhóm:** Kiểu bảng
+    - `writer.table.stylesGallery`
+- **Nhóm:** Màu & Viền
+    - `writer.table.cellBg`
+- **Nhóm:** Đường viền bảng
+    - `writer.table.bordersAll`
+    - `writer.table.bordersOutside`
+    - `writer.table.bordersInside`
+    - `writer.table.bordersNone`
+    - `writer.table.bordersStyle`
+
+### Tab: Bố cục Bảng
+- **Nhóm:** Bảng
+    - `writer.table.selectCell`
+    - `writer.table.selectRow`
+    - `writer.table.selectCol`
+    - `writer.table.selectTable`
+    - `writer.table.viewGridlines`
+    - `writer.table.properties`
+    - `writer.table.deleteTable`
+- **Nhóm:** Hàng & Cột
+    - `writer.table.insertRowAbove`
+    - `writer.table.insertRowBelow`
+    - `writer.table.deleteRow`
+    - `writer.table.insertColLeft`
+    - `writer.table.insertColRight`
+    - `writer.table.deleteCol`
+- **Nhóm:** Hợp nhất
+    - `writer.table.mergeCells`
+    - `writer.table.splitCells`
+    - `writer.table.splitTable`
+- **Nhóm:** Kích cỡ ô
+    - `writer.table.autoFitContents`
+    - `writer.table.autoFitWindow`
+    - `writer.table.distributeRows`
+    - `writer.table.distributeCols`
+- **Nhóm:** Căn lề ô
+    - `writer.table.alignTop`
+    - `writer.table.alignMiddle`
+    - `writer.table.alignBottom`
+    - `writer.table.textDirection`
+- **Nhóm:** Dữ liệu
+    - `writer.table.sort`
+    - `writer.table.formula`
+    - `writer.table.toText`
+
+### Tab: Tham chiếu
+- **Nhóm:** Mục lục
+    - `writer.reference.tocInsert`
+    - `writer.reference.tocUpdate`
+- **Nhóm:** Chú thích
+    - `writer.reference.footnoteInsert`
+    - `writer.reference.endnoteInsert`
+    - `writer.reference.nextNote`
+    - `writer.reference.prevNote`
+- **Nhóm:** Trích dẫn & Thư mục tài liệu
+    - `writer.reference.citationInsert`
+    - `writer.reference.sourcesManage`
+    - `writer.reference.citationStyle`
+    - `writer.reference.bibliographyInsert`
+- **Nhóm:** Chú thích ảnh
+    - `writer.reference.captionInsert`
+    - `writer.reference.tofInsert`
+    - `writer.reference.tofUpdate`
+    - `writer.insert.crossReference`
+- **Nhóm:** Chỉ mục
+    - `writer.reference.indexMark`
+    - `writer.reference.indexInsert`
+
+### Tab: Trộn thư
+- **Nhóm:** Tạo
+    - `writer.mailings.envelopes`
+    - `writer.mailings.labels`
+- **Nhóm:** Bắt đầu trộn
+    - `writer.mailMerge.open`
+- **Nhóm:** Viết & Chèn trường
+    - `writer.mailMerge.insertField`
+    - `writer.mailMerge.ifRule`
+    - `writer.mailMerge.addressBlock`
+    - `writer.mailMerge.greetingLine`
+    - `writer.mailMerge.highlightFields`
+- **Nhóm:** Xem trước kết quả
+    - `writer.mailMerge.preview`
+    - `writer.mailMerge.prevRecord`
+    - `writer.mailMerge.nextRecord`
+- **Nhóm:** Hoàn tất
+    - `writer.mailMerge.finish`
+
+### Tab: Đánh giá
+- **Nhóm:** Chính tả & Ngữ pháp
+    - `ai.assistant.grammarCheck`
+    - `writer.review.toggleSpellCheck`
+    - `writer.review.wordCount`
+- **Nhóm:** Ghi chú
+    - `writer.comment.insert`
+    - `writer.review.commentDelete`
+    - `writer.review.commentResolve`
+    - `writer.review.commentReply`
+    - `writer.review.commentPrevious`
+    - `writer.review.commentNext`
+- **Nhóm:** Theo dõi thay đổi
+    - `writer.trackChanges.toggle`
+    - `writer.trackChanges.displayMode`
+    - `writer.trackChanges.showMarkup`
+    - `writer.trackChanges.balloons`
+    - `writer.trackChanges.balloonsRevisions`
+    - `writer.trackChanges.balloonsInline`
+    - `writer.trackChanges.balloonsCommentsOnly`
+    - `writer.trackChanges.acceptOne`
+    - `writer.trackChanges.acceptAll`
+    - `writer.trackChanges.rejectOne`
+    - `writer.trackChanges.rejectAll`
+    - `writer.trackChanges.previous`
+    - `writer.trackChanges.next`
+- **Nhóm:** So sánh & Bảo vệ
+    - `writer.review.compare`
+    - `writer.review.combine`
+    - `writer.review.restrictEditing`
+- **Nhóm:** Kiểm tra tài liệu
+    - `writer.file.inspectDocument`
+
+### Tab: Chế độ xem
+- **Nhóm:** Dạng xem
+    - `writer.view.readMode`
+    - `writer.view.printLayout`
+    - `writer.view.webLayout`
+    - `writer.view.outline`
+    - `writer.view.draft`
+- **Nhóm:** Dàn bài
+    - `writer.outline.promote`
+    - `writer.outline.demote`
+    - `writer.view.toggleHeadingCollapse`
+    - `writer.outline.moveUp`
+    - `writer.outline.moveDown`
+    - `writer.outline.close`
+    - `writer.outline.expand`
+    - `writer.outline.collapse`
+- **Nhóm:** Hiển thị
+    - `writer.view.navigationPane`
+    - `writer.view.ruler`
+    - `writer.view.gridlines`
+    - `writer.view.selectionPane`
+- **Nhóm:** Thu phóng
+    - `writer.view.zoomIn`
+    - `writer.view.zoom100`
+    - `writer.view.zoomOut`
+    - `writer.view.pageWidth`
+    - `writer.view.fitPage`
+    - `writer.view.multiplePages`
+    - `writer.view.zoomDialog`
+    - `writer.view.zoomReset`
+- **Nhóm:** Cửa sổ
+    - `writer.view.newWindow`
+    - `writer.view.split`
+- **Nhóm:** Macro
+    - `common.macro.recordToggle`
+    - `common.macro.manager`
+- **Nhóm:** Giao diện
+    - `common.view.toggleTheme`
+
+### Tab: Trợ giúp
+- **Nhóm:** Trợ giúp
+    - `writer.help.open`
+
+### Tab: Trợ lý 3T AI
+- **Nhóm:** Tính năng AI thuần Việt
+    - `ai.assistant.toggle`
+    - `ai.assistant.summarize`
+    - `ai.assistant.rewrite`
+- **Nhóm:** AI Thông minh
+    - `ai.voice.input`
+    - `ai.assistant.summarizeMeeting`
+    - `ai.assistant.smartSearch`
+    - `ai.assistant.translate`
+    - `ai.assistant.draftDocument`
+
+_(DOC (Writer): 12 tab, 54 nhóm, 248 lệnh trên ribbon)_
+
+## SHEET
+
+### Tab: Trang đầu
+- **Nhóm:** Bảng nhớ tạm
+    - `common.edit.paste`
+    - `common.edit.cut`
+    - `common.edit.copy`
+    - `sheet.edit.pasteSpecial`
+    - `sheet.edit.formatPainter`
+- **Nhóm:** Phông chữ
+    - `sheet.font.family`
+    - `sheet.font.size`
+    - `sheet.font.grow`
+    - `sheet.font.shrink`
+    - `sheet.cell.bold`
+    - `sheet.cell.italic`
+    - `sheet.cell.underline`
+    - `sheet.cell.borders`
+    - `sheet.cell.fillColor`
+    - `sheet.cell.textColor`
+- **Nhóm:** Căn chỉnh
+    - `sheet.cell.alignTop`
+    - `sheet.cell.alignMiddle`
+    - `sheet.cell.alignBottom`
+    - `sheet.cell.wrapText`
+    - `sheet.cell.orientation`
+    - `sheet.cell.orientation`
+    - `sheet.cell.orientation`
+    - `sheet.cell.orientation`
+    - `sheet.cell.orientation`
+    - `sheet.cell.orientation`
+    - `sheet.cell.alignLeft`
+    - `sheet.cell.alignCenter`
+    - `sheet.cell.alignRight`
+    - `sheet.cell.indentDecrease`
+    - `sheet.cell.indentIncrease`
+    - `sheet.cell.mergeCenter`
+    - `sheet.cell.mergeAcross`
+    - `sheet.cell.mergeCells`
+    - `sheet.cell.unmerge`
+- **Nhóm:** Số
+    - `sheet.format.quickCategory`
+    - `sheet.format.currencyVND`
+    - `sheet.format.percent`
+    - `sheet.format.standard`
+    - `sheet.format.increaseDecimal`
+    - `sheet.format.decreaseDecimal`
+    - `sheet.format.cellsDialog`
+- **Nhóm:** Kiểu
+    - `sheet.format.conditional`
+    - `sheet.format.clearRulesSelection`
+    - `sheet.format.clearRulesSheet`
+    - `sheet.style.formatAsTable`
+    - `sheet.style.cellStyles`
+- **Nhóm:** Ô
+    - `sheet.row.insert`
+    - `sheet.col.insert`
+    - `sheet.row.delete`
+    - `sheet.col.delete`
+    - `sheet.row.height`
+    - `sheet.row.autoFit`
+    - `sheet.col.width`
+    - `sheet.col.autoFit`
+    - `sheet.row.hide`
+    - `sheet.row.unhide`
+    - `sheet.col.hide`
+    - `sheet.col.unhide`
+    - `sheet.sheet.rename`
+    - `sheet.sheet.moveOrCopy`
+    - `sheet.sheet.hide`
+    - `sheet.sheet.unhide`
+    - `sheet.sheet.protect`
+- **Nhóm:** Chỉnh sửa
+    - `sheet.formula.sum`
+    - `sheet.edit.fillDown`
+    - `sheet.edit.fillRight`
+    - `sheet.edit.fillUp`
+    - `sheet.edit.fillLeft`
+    - `sheet.edit.fillSeries`
+    - `sheet.edit.fillAcrossSheets`
+    - `sheet.edit.fillJustify`
+    - `sheet.edit.clearAll`
+    - `sheet.edit.clearFormats`
+    - `sheet.edit.clearContents`
+    - `sheet.edit.clearComments`
+    - `sheet.edit.clearHyperlinks`
+    - `sheet.data.sortAsc`
+    - `sheet.data.sortDesc`
+    - `sheet.data.filter`
+    - `common.edit.find`
+    - `common.edit.replace`
+    - `sheet.edit.goTo`
+
+### Tab: Chèn
+- **Nhóm:** Bảng
+    - `sheet.data.pivotTable`
+- **Nhóm:** Minh họa
+    - `sheet.insert.image`
+    - `sheet.insert.shapes`
+- **Nhóm:** Biểu đồ
+    - `sheet.chart.insert`
+    - `sheet.chart.pivotChart`
+- **Nhóm:** Biểu đồ thu nhỏ
+    - `sheet.insert.sparklineLine`
+    - `sheet.insert.sparklineColumn`
+    - `sheet.insert.sparklineWinLoss`
+- **Nhóm:** Liên kết
+    - `sheet.insert.hyperlink`
+- **Nhóm:** Văn bản
+    - `sheet.insert.textbox`
+    - `sheet.page.headerFooter`
+
+### Tab: Bố trí trang
+- **Nhóm:** Chủ đề
+    - `sheet.page.themes`
+    - `sheet.page.themes`
+    - `sheet.page.themes`
+    - `sheet.page.themes`
+    - `sheet.page.themes`
+    - `sheet.page.themes`
+    - `sheet.page.themes`
+    - `sheet.page.themes`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeColors`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+    - `sheet.page.themeFonts`
+- **Nhóm:** Thiết lập trang
+    - `sheet.page.margins`
+    - `sheet.page.margins`
+    - `sheet.page.margins`
+    - `sheet.page.margins`
+    - `sheet.page.orientation`
+    - `sheet.page.orientation`
+    - `sheet.page.size`
+    - `sheet.page.size`
+    - `sheet.page.size`
+    - `sheet.page.size`
+    - `sheet.page.size`
+    - `sheet.page.size`
+    - `sheet.page.setPrintArea`
+    - `sheet.page.clearPrintArea`
+    - `sheet.page.insertPageBreak`
+    - `sheet.page.removePageBreak`
+    - `sheet.page.printTitles`
+- **Nhóm:** Vừa trang
+    - `sheet.page.fitWidth`
+    - `sheet.page.fitWidth`
+    - `sheet.page.fitWidth`
+    - `sheet.page.fitWidth`
+    - `sheet.page.fitWidth`
+    - `sheet.page.fitWidth`
+    - `sheet.page.fitWidth`
+    - `sheet.page.fitHeight`
+    - `sheet.page.fitHeight`
+    - `sheet.page.fitHeight`
+    - `sheet.page.fitHeight`
+    - `sheet.page.fitHeight`
+    - `sheet.page.fitHeight`
+    - `sheet.page.fitHeight`
+    - `sheet.page.scale`
+- **Nhóm:** Tùy chọn trang tính
+    - `sheet.view.gridlines`
+    - `sheet.view.headings`
+- **Nhóm:** Sắp xếp
+    - `sheet.arrange.bringForward`
+    - `sheet.arrange.bringToFront`
+    - `sheet.arrange.sendBackward`
+    - `sheet.arrange.sendToBack`
+    - `sheet.view.selectionPane`
+    - `sheet.arrange.alignLeft`
+    - `sheet.arrange.alignCenter`
+    - `sheet.arrange.alignRight`
+    - `sheet.arrange.alignTop`
+    - `sheet.arrange.alignMiddle`
+    - `sheet.arrange.alignBottom`
+    - `sheet.arrange.distributeHorizontal`
+    - `sheet.arrange.distributeVertical`
+    - `sheet.arrange.group`
+    - `sheet.arrange.ungroup`
+    - `sheet.arrange.rotateRight90`
+    - `sheet.arrange.rotateLeft90`
+    - `sheet.arrange.flipHorizontal`
+    - `sheet.arrange.flipVertical`
+
+### Tab: Công thức
+- **Nhóm:** Hàm tính toán
+    - `sheet.formula.insertFunction`
+    - `sheet.formula.sum`
+    - `sheet.formula.average`
+    - `sheet.formula.countNumbers`
+    - `sheet.formula.categoryFinancial`
+    - `sheet.formula.categoryLogical`
+    - `sheet.formula.categoryText`
+    - `sheet.formula.categoryDateTime`
+    - `sheet.formula.categoryLookup`
+    - `sheet.formula.categoryMath`
+    - `sheet.formula.categoryMore`
+    - `sheet.formula.max`
+    - `sheet.formula.min`
+- **Nhóm:** Tên đã xác định
+    - `sheet.formula.nameManager`
+    - `sheet.formula.defineName`
+    - `sheet.formula.useInFormula`
+    - `sheet.formula.createFromSelection`
+- **Nhóm:** Kiểm tra công thức
+    - `sheet.formula.tracePrecedents`
+    - `sheet.formula.traceDependents`
+    - `sheet.formula.removeArrows`
+    - `sheet.formula.showFormulas`
+    - `sheet.formula.errorChecking`
+    - `sheet.formula.evaluateFormula`
+    - `sheet.formula.watchWindow`
+- **Nhóm:** Tính toán
+    - `sheet.calc.calculationOptions`
+    - `sheet.formula.recalculate`
+    - `sheet.calc.calculateSheet`
+
+### Tab: Dữ liệu
+- **Nhóm:** Kết nối
+    - `sheet.data.refreshAll`
+    - `sheet.data.editLinks`
+- **Nhóm:** Sắp xếp & Lọc
+    - `sheet.data.sortAsc`
+    - `sheet.data.sortDesc`
+    - `sheet.data.customSort`
+    - `sheet.data.filter`
+    - `sheet.data.clearFilter`
+    - `sheet.data.reapplyFilter`
+    - `sheet.data.advancedFilter`
+- **Nhóm:** Công cụ dữ liệu
+    - `sheet.data.textToColumns`
+    - `sheet.data.flashFill`
+    - `sheet.data.removeDuplicates`
+    - `sheet.data.validation`
+    - `sheet.data.consolidate`
+    - `sheet.data.goalSeek`
+    - `sheet.data.dataTable`
+    - `sheet.data.scenarioManager`
+- **Nhóm:** Dàn bài
+    - `sheet.data.group`
+    - `sheet.data.ungroup`
+    - `sheet.data.subtotal`
+- **Nhóm:** Bảng tổng hợp
+    - `sheet.data.pivotTable`
+    - `sheet.data.pivotRefresh`
+    - `sheet.data.pivotChangeDataSource`
+    - `sheet.data.pivotGroup`
+    - `sheet.data.pivotUngroup`
+    - `sheet.data.pivotCalculatedField`
+
+### Tab: Xem xét
+- **Nhóm:** Kiểm lỗi
+    - `sheet.review.spellCheck`
+    - `sheet.review.toggleSpellCheck`
+- **Nhóm:** Ghi chú
+    - `sheet.review.commentInsert`
+    - `sheet.review.commentDelete`
+    - `sheet.review.commentResolve`
+    - `sheet.review.commentPrevious`
+    - `sheet.review.commentNext`
+    - `sheet.review.commentToggleVisible`
+    - `sheet.review.commentShowAll`
+- **Nhóm:** Bảo vệ
+    - `sheet.sheet.protect`
+    - `sheet.workbook.protect`
+
+### Tab: Chế độ xem
+- **Nhóm:** Chế độ xem bảng tính
+    - `sheet.view.normal`
+    - `sheet.view.pageBreakPreview`
+    - `sheet.view.pageLayout`
+    - `sheet.file.printPreview`
+- **Nhóm:** Hiển thị
+    - `sheet.view.gridlines`
+    - `sheet.view.formulaBar`
+    - `sheet.view.expandFormulaBar`
+    - `sheet.view.headings`
+- **Nhóm:** Thu phóng
+    - `sheet.view.zoomIn`
+    - `sheet.view.zoomReset`
+    - `sheet.view.zoomToSelection`
+    - `sheet.view.zoomOut`
+- **Nhóm:** Cửa sổ
+    - `sheet.view.newWindow`
+    - `sheet.view.freezePanes`
+    - `sheet.view.freezeTopRow`
+    - `sheet.view.freezeFirstColumn`
+    - `sheet.view.split`
+- **Nhóm:** Macro
+    - `common.macro.recordToggle`
+    - `common.macro.manager`
+- **Nhóm:** Giao diện
+    - `common.view.toggleTheme`
+
+### Tab: Trợ giúp
+- **Nhóm:** Trợ giúp
+    - `sheet.help.open`
+
+### Tab: Trợ lý 3T AI
+- **Nhóm:** Phân tích dữ liệu AI
+    - `ai.assistant.toggle`
+    - `ai.assistant.summarize`
+    - `sheet.ai.explainFormula`
+    - `sheet.ai.formulaFromDescription`
+
+### Tab: Thiết kế Bảng
+- **Nhóm:** Thuộc tính bảng
+    - `sheet.table.resize`
+- **Nhóm:** Tùy chọn kiểu bảng
+    - `sheet.table.toggleHeaderRow`
+    - `sheet.table.toggleTotalRow`
+    - `sheet.table.toggleBandedRows`
+    - `sheet.table.toggleFirstColumn`
+    - `sheet.table.toggleLastColumn`
+    - `sheet.table.toggleBandedColumns`
+    - `sheet.table.toggleFilterButton`
+- **Nhóm:** Kiểu Bảng
+    - `sheet.table.styles`
+- **Nhóm:** Bộ lọc
+    - `sheet.table.insertSlicer`
+- **Nhóm:** Công cụ
+    - `sheet.table.convertToRange`
+
+_(SHEET: 10 tab, 43 nhóm, 280 lệnh trên ribbon)_
+
+## SLIDE
+
+### Tab: Trang đầu
+- **Nhóm:** Bảng nhớ tạm
+    - `common.edit.paste`
+    - `slides.edit.pasteSpecial`
+    - `common.edit.cut`
+    - `common.edit.copy`
+    - `slides.edit.formatPainter`
+- **Nhóm:** Trang chiếu
+    - `slides.slide.new`
+    - `slides.layout.apply`
+    - `slides.slide.duplicate`
+    - `slides.slide.delete`
+    - `slides.layout.reset`
+    - `slides.section.add`
+    - `slides.section.rename`
+    - `slides.section.remove`
+    - `slides.section.moveUp`
+    - `slides.section.moveDown`
+- **Nhóm:** Phông chữ
+    - `slides.font.family`
+    - `slides.font.size`
+    - `slides.font.grow`
+    - `slides.font.shrink`
+    - `slides.text.bold`
+    - `slides.text.italic`
+    - `slides.text.underline`
+    - `slides.text.strike`
+    - `slides.text.shadow`
+    - `slides.text.clearFormat`
+    - `slides.font.setSpacing`
+    - `slides.font.setSpacing`
+    - `slides.font.setSpacing`
+    - `slides.font.setSpacing`
+    - `slides.font.setSpacing`
+    - `slides.text.changeCaseMode`
+    - `slides.text.changeCaseMode`
+    - `slides.text.changeCaseMode`
+    - `slides.text.changeCaseMode`
+    - `slides.text.changeCaseMode`
+    - `slides.color.text`
+    - `slides.color.highlight`
+- **Nhóm:** Đoạn văn
+    - `slides.list.bullet`
+    - `slides.list.numbered`
+    - `slides.para.indentDec`
+    - `slides.para.indentInc`
+    - `slides.para.lineSpacing`
+    - `slides.para.alignLeft`
+    - `slides.para.alignCenter`
+    - `slides.para.alignRight`
+    - `slides.para.justify`
+    - `slides.text.vAlignTop`
+    - `slides.text.vAlignMiddle`
+    - `slides.text.vAlignBottom`
+    - `slides.text.columnsOne`
+    - `slides.text.columnsTwo`
+    - `slides.text.columnsThree`
+    - `slides.text.directionHorizontal`
+    - `slides.text.directionVertical`
+    - `slides.text.directionVertical270`
+    - `slides.text.directionStacked`
+- **Nhóm:** Vẽ
+    - `slides.text.insert`
+    - `slides.image.insert`
+    - `slides.arrange.bringToFront`
+    - `slides.arrange.bringForward`
+    - `slides.arrange.sendBackward`
+    - `slides.arrange.sendToBack`
+    - `slides.arrange.alignLeft`
+    - `slides.arrange.alignCenter`
+    - `slides.arrange.alignRight`
+    - `slides.arrange.alignTop`
+    - `slides.arrange.alignMiddle`
+    - `slides.arrange.alignBottom`
+    - `slides.arrange.distributeHorizontal`
+    - `slides.arrange.distributeVertical`
+    - `slides.arrange.alignToSlide`
+    - `slides.shape.group`
+    - `slides.shape.ungroup`
+- **Nhóm:** Chỉnh sửa
+    - `common.edit.find`
+    - `common.edit.replace`
+    - `slides.edit.selectAll`
+    - `slides.edit.selectObjects`
+    - `slides.edit.selectionPane`
+
+### Tab: Chèn
+- **Nhóm:** Bảng
+    - `slides.insert.table`
+- **Nhóm:** Hình ảnh
+    - `slides.image.insert`
+- **Nhóm:** Minh họa
+    - `slides.diagram.insert`
+    - `slides.insert.chart`
+- **Nhóm:** Nhận xét
+    - `slides.review.commentInsert`
+- **Nhóm:** Văn bản
+    - `slides.text.insert`
+    - `slides.insert.wordart`
+    - `slides.insert.action`
+    - `slides.insert.headerFooter`
+    - `slides.insert.dateTime`
+    - `slides.insert.slideNumber`
+- **Nhóm:** Liên kết
+    - `slides.insert.hyperlink`
+- **Nhóm:** Ký hiệu
+    - `slides.insert.symbol`
+- **Nhóm:** Đa phương tiện
+    - `slides.media.insertVideo`
+    - `slides.media.insertAudio`
+
+### Tab: Thiết kế
+- **Nhóm:** Chủ đề
+    - `slides.design.themeGallery`
+- **Nhóm:** Biến thể
+    - `slides.design.setThemeColors`
+    - `slides.design.setThemeColors`
+    - `slides.design.setThemeColors`
+    - `slides.design.setThemeColors`
+    - `slides.design.setThemeColors`
+    - `slides.design.setThemeColors`
+    - `slides.design.setThemeColors`
+    - `slides.design.setThemeFonts`
+    - `slides.design.setThemeFonts`
+    - `slides.design.setThemeFonts`
+    - `slides.design.setThemeFonts`
+    - `slides.design.setThemeFonts`
+    - `slides.design.setThemeFonts`
+- **Nhóm:** Mẫu chủ đạo
+    - `slides.master.apply`
+- **Nhóm:** Tùy chỉnh
+    - `slides.design.slideSize`
+    - `slides.design.formatBackground`
+    - `slides.design.hideBackground`
+
+### Tab: Chuyển tiếp
+- **Nhóm:** Hiệu ứng chuyển trang
+    - `slides.transition.apply`
+- **Nhóm:** Chuyển đến trang này
+    - `slides.transition.set`
+    - `slides.transition.set`
+    - `slides.transition.set`
+    - `slides.transition.set`
+    - `slides.transition.set`
+    - `slides.transition.set`
+    - `slides.transition.set`
+    - `slides.transition.set`
+    - `slides.transition.set`
+    - `slides.transition.preview`
+- **Nhóm:** Thời gian
+    - `slides.transition.duration`
+    - `slides.transition.duration`
+    - `slides.transition.duration`
+    - `slides.transition.duration`
+    - `slides.transition.duration`
+    - `slides.transition.advanceClick`
+    - `slides.transition.advanceClick`
+    - `slides.transition.advanceAfter`
+    - `slides.transition.advanceAfter`
+    - `slides.transition.advanceAfter`
+    - `slides.transition.advanceAfter`
+    - `slides.transition.advanceAfter`
+    - `slides.transition.applyAll`
+
+### Tab: Hoạt hình
+- **Nhóm:** Hiệu ứng đối tượng
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.setType`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.addEffect`
+    - `slides.animation.trigger`
+    - `slides.animation.apply`
+    - `slides.animation.effectOptions`
+    - `slides.animation.pane`
+    - `slides.animation.painter`
+- **Nhóm:** Xem trước
+    - `slides.animation.preview`
+- **Nhóm:** Thời gian
+    - `slides.animation.setStart`
+    - `slides.animation.setStart`
+    - `slides.animation.setStart`
+    - `slides.animation.setDuration`
+    - `slides.animation.setDuration`
+    - `slides.animation.setDuration`
+    - `slides.animation.setDuration`
+    - `slides.animation.setDuration`
+    - `slides.animation.setDelay`
+    - `slides.animation.setDelay`
+    - `slides.animation.setDelay`
+    - `slides.animation.setDelay`
+
+### Tab: Trình chiếu
+- **Nhóm:** Khởi động chiếu
+    - `slides.show.startFromBegin`
+    - `slides.show.startFromCurrent`
+    - `slides.show.presenterMode`
+- **Nhóm:** Thiết lập
+    - `slides.show.setupShow`
+    - `slides.slide.toggleHidden`
+    - `slides.show.rehearseTimings`
+- **Nhóm:** Người thuyết trình
+    - `slides.notes.toggle`
+
+### Tab: Đánh giá
+- **Nhóm:** Chứng minh
+    - `slides.review.spellCheck`
+    - `slides.review.toggleSpellCheck`
+- **Nhóm:** Nhận xét
+    - `slides.review.commentInsert`
+    - `slides.review.toggleComments`
+    - `slides.review.commentDelete`
+    - `slides.review.commentPrevious`
+    - `slides.review.commentNext`
+    - `slides.review.commentResolve`
+
+### Tab: Chế độ xem
+- **Nhóm:** Dạng xem bản trình chiếu
+    - `slides.view.normal`
+    - `slides.view.outline`
+    - `slides.view.notesPage`
+    - `slides.view.slideSorter`
+    - `slides.notes.toggle`
+    - `slides.view.reading`
+    - `slides.file.printPreview`
+- **Nhóm:** Hiển thị
+    - `slides.view.ruler`
+    - `slides.view.gridlines`
+    - `slides.view.guides`
+- **Nhóm:** Thu phóng
+    - `slides.view.zoomIn`
+    - `slides.view.zoomOut`
+    - `slides.view.zoomReset`
+    - `slides.view.fitToWindow`
+    - `slides.view.zoomDialog`
+- **Nhóm:** Cửa sổ
+    - `slides.view.newWindow`
+- **Nhóm:** Macro
+    - `common.macro.recordToggle`
+    - `common.macro.manager`
+- **Nhóm:** Giao diện
+    - `common.view.toggleTheme`
+
+### Tab: Trợ giúp
+- **Nhóm:** Trợ giúp
+    - `slides.help.open`
+
+### Tab: Thiết kế biểu đồ
+- **Nhóm:** Kiểu biểu đồ
+    - `slides.chart.setType`
+    - `slides.chart.setType`
+    - `slides.chart.setType`
+    - `slides.chart.setType`
+- **Nhóm:** Dữ liệu
+    - `slides.chart.editData`
+
+### Tab: Phát lại
+- **Nhóm:** Tùy chọn phát
+    - `slides.media.autoplay`
+    - `slides.media.loop`
+
+### Tab: Thiết kế bảng
+- **Nhóm:** Tùy chọn kiểu bảng
+    - `slides.table.optHeaderRow`
+    - `slides.table.optTotalRow`
+    - `slides.table.optBandedRows`
+    - `slides.table.optFirstCol`
+    - `slides.table.optLastCol`
+    - `slides.table.optBandedCols`
+- **Nhóm:** Kiểu bảng
+    - `slides.table.setStyle`
+    - `slides.table.setStyle`
+    - `slides.table.setStyle`
+    - `slides.table.setStyle`
+    - `slides.table.setStyle`
+    - `slides.table.setStyle`
+    - `slides.table.setStyle`
+    - `slides.table.bordersAll`
+    - `slides.table.bordersOutside`
+    - `slides.table.bordersInside`
+    - `slides.table.bordersNone`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+    - `slides.table.shadingColor`
+
+### Tab: Bố cục bảng
+- **Nhóm:** Hàng và cột
+    - `slides.table.insertRowAbove`
+    - `slides.table.insertRowBelow`
+    - `slides.table.insertColLeft`
+    - `slides.table.insertColRight`
+    - `slides.table.deleteRow`
+    - `slides.table.deleteCol`
+    - `slides.table.deleteTable`
+- **Nhóm:** Kích thước ô
+    - `slides.table.distributeRows`
+    - `slides.table.distributeCols`
+    - `slides.table.cellSize`
+- **Nhóm:** Căn chỉnh
+    - `slides.table.alignLeft`
+    - `slides.table.alignCenter`
+    - `slides.table.alignRight`
+    - `slides.table.alignTop`
+    - `slides.table.alignMiddle`
+    - `slides.table.alignBottom`
+- **Nhóm:** Gộp
+    - `slides.table.mergeCells`
+    - `slides.table.splitCell`
+
+### Tab: Định dạng hình
+- **Nhóm:** Kiểu hình
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.fillColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineColor`
+    - `slides.shape.outlineWeight`
+    - `slides.shape.outlineWeight`
+    - `slides.shape.outlineWeight`
+    - `slides.shape.outlineWeight`
+    - `slides.shape.outlineWeight`
+    - `slides.shape.outlineWeight`
+    - `slides.shape.outlineWeight`
+    - `slides.shape.outlineDash`
+    - `slides.shape.outlineDash`
+    - `slides.shape.outlineDash`
+    - `slides.shape.outlineDash`
+    - `slides.shape.shadow`
+    - `slides.shape.shadow`
+    - `slides.shape.shadow`
+    - `slides.shape.shadow`
+    - `slides.shape.shadow`
+- **Nhóm:** Sắp xếp
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.shape.setType`
+    - `slides.arrange.rotateRight90`
+    - `slides.arrange.rotateLeft90`
+    - `slides.arrange.flipVertical`
+    - `slides.arrange.flipHorizontal`
+    - `slides.arrange.bringForward`
+    - `slides.arrange.sendBackward`
+- **Nhóm:** Kích thước
+    - `slides.shape.sizeDialog`
+
+### Tab: Định dạng ảnh
+- **Nhóm:** Kích thước
+    - `slides.picture.cropDrag`
+    - `slides.picture.cropRatio`
+    - `slides.picture.cropRatio`
+    - `slides.picture.cropRatio`
+    - `slides.picture.cropRatio`
+    - `slides.picture.cropRatio`
+    - `slides.picture.cropRatio`
+    - `slides.picture.cropRatio`
+    - `slides.picture.cropDialog`
+- **Nhóm:** Sắp xếp
+    - `slides.arrange.rotateRight90`
+    - `slides.arrange.rotateLeft90`
+    - `slides.arrange.flipHorizontal`
+    - `slides.arrange.bringForward`
+    - `slides.arrange.sendBackward`
+
+### Tab: Trợ lý 3T AI
+- **Nhóm:** Tạo nội dung thuyết trình
+    - `ai.assistant.toggle`
+    - `ai.assistant.summarize`
+
+_(SLIDE: 16 tab, 51 nhóm, 359 lệnh trên ribbon)_
