@@ -1,16 +1,16 @@
 {
   "product": "3T Office",
-  "current_version": "0.9.13",
+  "current_version": "0.9.15",
   "version_family": "0.9.x",
   "channel": "pilot",
-  "release_date": "2026-11-21",
+  "release_date": "2026-11-22",
   "download": {
-    "file_name": "VNOffice-Setup-0.9.13.exe",
-    "alias_file_name": "Setup-0.9.13.exe",
-    "file_size_bytes": 411472552,
+    "file_name": "VNOffice-Setup-0.9.15.exe",
+    "alias_file_name": "Setup-0.9.15.exe",
+    "file_size_bytes": 411389124,
     "file_size_formatted": "392 MB",
-    "sha256": "44E9D6BA107F1449813D97507CB31AE7949E73E2480A6F19596A6B878E6D1674",
-    "url": "https://office.3tcomputer.com/downloads/VNOffice-Setup-0.9.13.exe",
+    "sha256": "0DFEAADBC76EF5BE79B762F6282036B01B39C8F19A7ECC4FBE621E1B2B3F72C9",
+    "url": "https://office.3tcomputer.com/downloads/VNOffice-Setup-0.9.15.exe",
     "status": "ready",
     "public_download_status": "Sẵn sàng tải về từ hạ tầng phân phối máy chủ 3T Cloud",
     "requirements": {
@@ -21,6 +21,29 @@
     }
   },
   "releases": [
+    {
+      "version": "0.9.15",
+      "channel": "pilot",
+      "date": "2026-11-22",
+      "summary": "Sửa nhiều lỗi hiển thị và thao tác phát hiện khi dùng thực tế trên bảng tính, trình chiếu và văn bản",
+      "highlights": [
+        "Sheet: Hàng tiêu đề cố định luôn nằm trên cùng, không còn chen vào giữa vùng dữ liệu khi mở tệp lớn có lọc/ẩn hàng; cuộn trang ổn định, không nhảy loạn.",
+        "Sheet: Bỏ các tab thừa tên dạng đường dẫn tệp (do liên kết dữ liệu ngoài) — chỉ hiện các trang tính thật như Excel.",
+        "Slide: Khi mở, slide hiển thị vừa cửa sổ và nằm giữa vùng soạn, không còn bị cắt; ảnh thu nhỏ bên trái hiển thị đúng nội dung từng slide; tên tệp dài trên thẻ được rút gọn, rê chuột để xem đầy đủ.",
+        "Doc: Kéo thanh trượt thu phóng mượt, không còn treo; thoát danh sách bằng Enter hai lần tạo đoạn mới đúng cách; sao chép rồi dán giữ nguyên cỡ chữ; kéo đường biên một cột trong bảng chỉ đổi cột đó."
+      ]
+    },
+    {
+      "version": "0.9.14",
+      "channel": "pilot",
+      "date": "2026-11-21",
+      "summary": "Tệp lưu từ 3T Office mở đúng định dạng trong các phần mềm văn phòng khác và sửa lỗi bộ cài",
+      "highlights": [
+        "Slide: Tệp .pptx đã lưu luôn mở được (sửa lỗi tệp có logo/ảnh nền ở slide cái hoặc có liên kết web); giữ đúng danh sách nhiều cấp, tên và lề chữ của khung tiêu đề/nội dung, phông chữ cuối đoạn; không còn tự gắn hiệu ứng chuyển trang.",
+        "Doc: Tệp .docx đã sửa và lưu mở ở chế độ Bố cục in như bình thường (trước đây mở ở Bố cục Web); giữ phông chữ tiếng Việt, khoảng cách và thụt lề đoạn của bản gốc.",
+        "Cài đặt: Bộ cài không còn dừng với thông báo \"Không thể gỡ dấu chặn tải xuống\" khi cài đè lên bản cũ."
+      ]
+    },
     {
       "version": "0.9.13",
       "channel": "pilot",

@@ -24,7 +24,21 @@ public final class FormulaEngine {
     private var sheetNames: [String] = []
     private var canonical: [String: String] = [:]         // lowercase → tên chuẩn
     private var inputs: [String: [CellReference: FormulaCellInput]] = [:] {
-        didSet { columnIndexCache = [:] }
+        didSet { columnIndexCache = [:]; usedExtentCache = [:] }
+    }
+    /// Hàng/cột lớn nhất có ô của từng sheet — hủy cùng lúc với `columnIndexCache`. Sheet có 2,7 triệu ô
+    /// trống mang định dạng trên 16 000 cột (lan01) từng bị duyệt lại ở MỖI SUMIF (issue #11).
+    private var usedExtentCache: [String: (maxRow: Int, maxColumn: Int)] = [:]
+
+    fileprivate func usedExtent(for sheet: String) -> (maxRow: Int, maxColumn: Int) {
+        if let cached = usedExtentCache[sheet] { return cached }
+        var maxRow = 0, maxColumn = 0
+        for (column, rows) in columnIndex(for: sheet) {
+            guard let last = rows.last else { continue }
+            maxColumn = max(maxColumn, column); maxRow = max(maxRow, last)
+        }
+        usedExtentCache[sheet] = (maxRow, maxColumn)
+        return (maxRow, maxColumn)
     }
     /// Chỉ mục (sheet → cột → hàng đã sắp xếp) của MỌI ô đầu vào, dựng lười và hủy khi đầu vào đổi. Đọc một vùng
     /// bằng tìm nhị phân thay vì quét mọi ô của sheet (trước đây mỗi lần đọc vùng tốn O(số ô) ⇒ O(F²) khi tính lại).
@@ -189,8 +203,52 @@ public final class FormulaEngine {
 
     private func currentValue(_ a: CellAddress) -> CellValue {
         guard let cell = inputs[a.sheet]?[a.ref] else { return .empty }
-        if cell.formula != nil { return computed[a] ?? .empty }
+        if cell.formula != nil {
+            if let v = computed[a] { return v }
+            return lazyNodes[a] != nil ? lazyValue(a) : .empty
+        }
         return cell.value
+    }
+
+    // MARK: Tính lười cho ô kẹt sau sắp xếp topo (issue #11, lan06)
+    //
+    // Phụ thuộc được dựng theo VÙNG (VLOOKUP(x,'Kho'!A:G) phụ thuộc mọi ô công thức trong A:G), nên hai
+    // sheet tra chéo nhau tạo "vòng" tĩnh dù khi tính thật không ô nào cần lại chính nó. Excel/LibreOffice
+    // tính lười theo nhu cầu và chỉ báo vòng khi thật sự quay lại ô đang tính — làm giống vậy ở đây.
+
+    /// Chỉ có giá trị trong pha topo của `recalculateOnCurrentThread` (xem FormulaAggregateCache).
+    fileprivate var aggregateCache: FormulaAggregateCache?
+    /// Số lần phát hiện vòng trong pha lười (để biết chỉ mục dựng giữa chừng có đáng tin không).
+    fileprivate var cycleEvents = 0
+    private var lazyNodes: [CellAddress: Node] = [:]
+    private var lazyInProgress: [CellAddress] = []
+    private var lazyInProgressSet: Set<CellAddress> = []
+    private var lazyCycle: Set<CellAddress> = []
+    /// Trần độ sâu đệ quy (luồng tính có ngăn xếp 32 MB); vượt trần thì coi như vòng như hành vi cũ.
+    private static let lazyMaxDepth = 1_000
+
+    private func lazyValue(_ a: CellAddress) -> CellValue {
+        if let v = computed[a] { return v }
+        guard let node = lazyNodes[a] else { return .empty }
+        if lazyInProgressSet.contains(a) || lazyInProgress.count >= FormulaEngine.lazyMaxDepth {
+            cycleEvents += 1
+            // Vòng thật: đoạn đường tính từ lần gặp trước của `a` tới đỉnh là vòng; các ô trước đoạn đó chỉ
+            // PHỤ THUỘC vòng và tự nhận #REF! qua giá trị đọc được. Quá sâu: coi cả đường là vòng (hành vi cũ).
+            if let i = lazyInProgress.firstIndex(of: a) {
+                lazyCycle.formUnion(lazyInProgress[i...])
+            } else {
+                lazyCycle.formUnion(lazyInProgress)
+                lazyCycle.insert(a)
+            }
+            return .error(FormulaErrors.ref)
+        }
+        lazyInProgress.append(a); lazyInProgressSet.insert(a)
+        let v = evaluate(a, node: node)
+        lazyInProgress.removeLast(); lazyInProgressSet.remove(a)
+        let out: CellValue = lazyCycle.contains(a) ? .error(FormulaErrors.ref) : v
+        computed[a] = out
+        evaluationOrder.append(a)
+        return out
     }
 
     // MARK: Tính lại
@@ -294,6 +352,8 @@ public final class FormulaEngine {
         }
         var queue = nodes.keys.filter { indegree[$0] == 0 }.sorted(by: less)
         var head = 0
+        aggregateCache = FormulaAggregateCache()
+        defer { aggregateCache = nil }
         while head < queue.count {
             let a = queue[head]; head += 1
             evaluationOrder.append(a)
@@ -307,11 +367,19 @@ public final class FormulaEngine {
         }
 
         // Còn lại = nằm trong vòng hoặc phụ thuộc vào vòng.
+        // Còn lại = vòng TĨNH theo vùng. Tính lười theo nhu cầu; chỉ ô thật sự quay lại chính nó mới là vòng.
         let remaining = nodes.keys.filter { computed[$0] == nil }.sorted(by: less)
-        let remainingSet = Set(remaining)
-        for a in remaining {
-            computed[a] = .error(FormulaErrors.ref)
-            if reaches(a, from: a, nodes: nodes, within: remainingSet) { circularCells.append(a) }
+        if !remaining.isEmpty {
+            // Pha lười vẫn dùng chỉ mục: dựng chỉ mục là đọc cả vùng → mọi ô trong vùng được tính xong (và
+            // không đổi nữa). Ngoại lệ duy nhất là gặp ô đang tính dở = phát hiện vòng → `cycleEvents` tăng
+            // và chỉ mục dựng trong lúc đó bị bỏ (FormulaFunctionsSlice2.sumifSingle).
+            aggregateCache = FormulaAggregateCache()
+            lazyNodes = [:]
+            for a in remaining { lazyNodes[a] = nodes[a] }
+            lazyCycle = []
+            for a in remaining where computed[a] == nil { _ = lazyValue(a) }
+            circularCells = remaining.filter { lazyCycle.contains($0) }
+            lazyNodes = [:]; lazyCycle = []; lazyInProgress = []; lazyInProgressSet = []
         }
         return computed
     }
@@ -395,7 +463,11 @@ public final class FormulaEngine {
         var ev = FormulaEvaluator(context: Context(engine: self, current: addr.sheet))
         ev.stackBudget = lambdaStackBudget
         if let arr = arrayMembership[addr] { ev.position = addr.ref; ev.arrayOrigin = arr.start }
-        return ev.evaluate(expr)
+        // Ô có công thức đơn không bao giờ "trống": =Z9 (Z9 trống) hiện 0 như Excel (issue #11, lỗi 3).
+        // Ô thuộc công thức mảng giữ nguyên .empty (FormulaDynamicArrayTests chốt hành vi này).
+        let v = ev.evaluate(expr)
+        if case .empty = v, arrayMembership[addr] == nil { return .number(0) }
+        return v
     }
 
     // MARK: Ngữ cảnh cho evaluator
@@ -419,6 +491,9 @@ public final class FormulaEngine {
         func definedNameExpr(_ name: String) -> FormulaExpr? {
             engine.resolveDefinedNameExpr(name, currentSheet: current)
         }
+        var aggregateCache: FormulaAggregateCache? { engine.aggregateCache }
+        var cycleEvents: Int { engine.cycleEvents }
+        func usedExtent(sheet: String) -> (maxRow: Int, maxColumn: Int)? { engine.usedExtent(for: sheet) }
         func nonEmptyValues(sheet: String, range: CellRange) -> [CellValue] {
             var refs: [CellReference] = []
             for (column, rows) in engine.columnIndex(for: sheet) where column >= range.start.column && column <= range.end.column {

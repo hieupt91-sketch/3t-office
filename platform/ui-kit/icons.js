@@ -6,9 +6,18 @@
 export const ICONS = {
   // Thương hiệu 3T Office
   brandLogo: `<svg viewBox="0 0 32 32" width="22" height="22" fill="none">
-    <rect width="32" height="32" rx="7" fill="#C01E17"/>
-    <path d="M7 9L16 25L25 9H20L16 17.5L12 9H7Z" fill="#F5B800"/>
-    <path d="M16 5L17.5 8.5L21 9L18.5 11.5L19 15L16 13L13 15L13.5 11.5L11 9L14.5 8.5L16 5Z" fill="#FFFFFF" opacity="0.95"/>
+    <defs>
+      <linearGradient id="vnoTileBg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#F4F2FC"/>
+        <stop offset="1" stop-color="#E6E9F5"/>
+      </linearGradient>
+    </defs>
+    <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#vnoTileBg)" stroke="#D7DAEC" stroke-width="0.75"/>
+    <g transform="rotate(-15 13 17)"><rect x="7.6" y="9.6" width="10.8" height="14.8" rx="2" fill="#3C4FC6"/></g>
+    <g transform="rotate(15 19 17)"><rect x="13.6" y="9.6" width="10.8" height="14.8" rx="2" fill="#E8534E"/></g>
+    <rect x="10" y="8.4" width="12" height="16" rx="2" fill="#FFFFFF" stroke="#E2E4F0" stroke-width="0.5"/>
+    <path d="M10 10.4 Q10 8.4 12 8.4 H20 Q22 8.4 22 10.4 V12.2 H10 Z" fill="#17A89A"/>
+    <text x="16" y="21.2" font-family="'Segoe UI','Arial Black',Arial,sans-serif" font-size="8" font-weight="900" fill="#F15A24" text-anchor="middle" letter-spacing="-0.8">3T</text>
   </svg>`,
 
   // App Logos

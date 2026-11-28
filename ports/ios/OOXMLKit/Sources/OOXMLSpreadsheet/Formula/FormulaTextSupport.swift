@@ -82,6 +82,31 @@ struct FormulaCriterion {
         }
     }
 
+    /// Khoá cho chỉ mục SUMIF: chỉ với tiêu chí "=văn bản" KHÔNG ký tự đại diện, không rỗng (không từ ô lỗi).
+    /// Khi đó `matches` đúng khi và chỉ khi ô là `.string(s)` có `cellKey(s) == plainEqualsKey`.
+    var plainEqualsKey: [UInt8]? {
+        // `~` là ký tự thoát ("x~*" khớp chữ "x*") nên chuỗi gốc KHÔNG phải khoá → để đường thường lo.
+        guard op == "=", case .text(let t) = operand, !t.isEmpty, !t.contains("~"),
+              let w = wildcard, !w.hasWildcards else { return nil }
+        return FormulaCriterion.cellKey(t)
+    }
+
+    /// So khớp byte-chính-xác như `WildcardPattern.matches` (so từng scalar sau khi `lowercased()`).
+    static func cellKey(_ s: String) -> [UInt8] { Array(s.lowercased().utf8) }
+
+    /// Khoá số cho chỉ mục SUMIF: tiêu chí "=số". Khi đó `matches` đúng khi và chỉ khi ô là `.number(d)`
+    /// với d == n, hoặc `.string(s)` mà `numberKey(s) == n` (xem nhánh `(.number, .string)` ở `matches`).
+    var plainEqualsNumber: Double? {
+        guard op == "=", case .number(let n) = operand else { return nil }
+        return n
+    }
+
+    /// Giá trị số của ô chữ theo ĐÚNG điều kiện ở `matches` (chuỗi số viết thẳng); nil = không khớp số nào.
+    static func numberKey(_ s: String) -> Double? {
+        guard isPlainNumber(s) else { return nil }
+        return Double(s.trimmingCharacters(in: .whitespaces))
+    }
+
     static func isPlainNumber(_ s: String) -> Bool {
         s.unicodeScalars.allSatisfy { "0123456789.+-eE".unicodeScalars.contains($0) }
     }
@@ -118,7 +143,8 @@ struct FormulaCriterion {
             return op == "<>"
         case (.text(let t), .string(let s)):
             if op == "=" || op == "<>" {
-                let eq = wildcard!.matches(s)
+                // Tiêu chí là giá trị lỗi (ví dụ ô #N/A) thì wildcard = nil: lỗi không bao giờ bằng ô văn bản.
+                let eq = wildcard?.matches(s) ?? false
                 return op == "=" ? eq : !eq
             }
             let o = s.compare(t, options: [.caseInsensitive])

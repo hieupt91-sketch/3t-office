@@ -1,5 +1,5 @@
 /**
- * VN Office — Hộp thoại Chỉnh sửa liên kết (Edit Links Dialog) cho VN Sheet.
+ * 3T Office — Hộp thoại Chỉnh sửa liên kết (Edit Links Dialog) cho VN Sheet.
  * Cung cấp giao diện quản lý liên kết ngoài tới các sổ làm việc khác:
  *  - Liệt kê danh sách các tệp nguồn, loại, chế độ cập nhật, trạng thái.
  *  - Cập nhật giá trị (Update Values): cập nhật giá trị cache từ tệp nguồn.
@@ -283,7 +283,7 @@ export class EditLinksDialog {
 
     btnPrompt.addEventListener("click", () => {
       window.alert?.(
-        t("sheetDialogs.editLinks.startupNotice", "Tùy chọn lời nhắc khi mở sổ làm việc: Mặc định VN Office không tự động cập nhật liên kết ngoài để đảm bảo an toàn bảo mật ngoại tuyến.")
+        t("sheetDialogs.editLinks.startupNotice", "Tùy chọn lời nhắc khi mở sổ làm việc: Mặc định 3T Office không tự động cập nhật liên kết ngoài để đảm bảo an toàn bảo mật ngoại tuyến.")
       );
     });
 
