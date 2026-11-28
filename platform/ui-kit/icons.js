@@ -7,16 +7,17 @@ export const ICONS = {
   // Thương hiệu 3T Office
   brandLogo: `<svg viewBox="0 0 32 32" width="22" height="22" fill="none">
     <defs>
-      <linearGradient id="vnoBrandGrad" x1="0" y1="0" x2="0.6" y2="1">
-        <stop offset="0" stop-color="#FF9A00"/>
-        <stop offset="0.5" stop-color="#FF6200"/>
-        <stop offset="1" stop-color="#E63500"/>
+      <linearGradient id="vnoTileBg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#F4F2FC"/>
+        <stop offset="1" stop-color="#E6E9F5"/>
       </linearGradient>
-      <clipPath id="vnoBrandClip"><rect x="1" y="1" width="30" height="30" rx="7"/></clipPath>
     </defs>
-    <rect x="1" y="1" width="30" height="30" rx="7" fill="url(#vnoBrandGrad)"/>
-    <path d="M32 21 L32 32 L21 32 Z" fill="#1A5FE8" opacity="0.7" clip-path="url(#vnoBrandClip)"/>
-    <text x="16" y="22.5" font-family="'Segoe UI','Arial Black',Arial,sans-serif" font-size="15" font-weight="900" fill="#FFFFFF" text-anchor="middle" letter-spacing="-1.2">3T</text>
+    <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#vnoTileBg)" stroke="#D7DAEC" stroke-width="0.75"/>
+    <g transform="rotate(-15 13 17)"><rect x="7.6" y="9.6" width="10.8" height="14.8" rx="2" fill="#3C4FC6"/></g>
+    <g transform="rotate(15 19 17)"><rect x="13.6" y="9.6" width="10.8" height="14.8" rx="2" fill="#E8534E"/></g>
+    <rect x="10" y="8.4" width="12" height="16" rx="2" fill="#FFFFFF" stroke="#E2E4F0" stroke-width="0.5"/>
+    <path d="M10 10.4 Q10 8.4 12 8.4 H20 Q22 8.4 22 10.4 V12.2 H10 Z" fill="#17A89A"/>
+    <text x="16" y="21.2" font-family="'Segoe UI','Arial Black',Arial,sans-serif" font-size="8" font-weight="900" fill="#F15A24" text-anchor="middle" letter-spacing="-0.8">3T</text>
   </svg>`,
 
   // App Logos
