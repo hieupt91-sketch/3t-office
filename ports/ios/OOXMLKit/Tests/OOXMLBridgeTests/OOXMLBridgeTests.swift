@@ -176,6 +176,19 @@ final class OOXMLBridgeTests: XCTestCase {
         XCTAssertEqual(re.last?["text"] as? String, "Dòng mới qua cầu nối")
     }
 
+    func testDocTextboxParagraphsThroughBridge() throws {
+        let h = try openFixture("docx/rich-word.docx")
+        let r = try call("doc.textboxParagraphs", ["handle": h])
+        XCTAssertEqual(r["total"] as? Int, 2, "1 VML + 1 DrawingML")
+        let ps = r["paragraphs"] as! [[String: Any]]
+        XCTAssertEqual(ps.map { $0["text"] as? String }, ["Nội dung hộp văn bản", "Nội dung hộp văn bản"])
+        // doc.replace đã phủ textbox từ trước: thay qua cầu nối phải đổi cả 2 bản.
+        let n = try call("doc.replace", ["handle": h, "find": "Nội dung hộp văn bản", "replace": "Nội dung hộp văn bản (CẦU NỐI)"])["count"] as! Int
+        XCTAssertEqual(n, 2)
+        let re = try call("doc.textboxParagraphs", ["handle": h])["paragraphs"] as! [[String: Any]]
+        XCTAssertEqual(re.map { $0["text"] as? String }, ["Nội dung hộp văn bản (CẦU NỐI)", "Nội dung hộp văn bản (CẦU NỐI)"])
+    }
+
     // MARK: PPTX
 
     func testPresentationThroughBridge() throws {

@@ -1730,3 +1730,23 @@ RISKS: Lich su nhanh VM (4 commit Bridge) da lech voi remote (1 commit gop 85930
 DEPENDENCIES/BLOCKERS: Day nhanh numbering qua Mac (patch + script da chuan bi); kiem chung C2 Mac (script ~/Developer/verify-c2.command) truoc khi merge C2 vao vn-main.
 CORE PATCH ID (if any): None.
 NEXT ACTION: Chay script day nhanh numbering tren Mac; sau do tiep tuc chuong trinh 1-4 (muc 3 parity, muc 4 cat LibreOffice khi du 4 cong + quyet dinh cua chu).
+
+---
+
+# Agent Handoff
+TASK: OOXMLKit textbox DOCX (liet ke + sua chu, dong bo 2 ban VML/DrawingML)
+AGENT/ROLE: Muse / Lead Agent (overall ownership 3t-office)
+BRANCH: muse/ooxmlkit-textbox-2510 (chua day, 1 commit tu remote numbering 1354d7ec)
+WORKTREE: ~/workspace/3t-office-textbox (VM Muse)
+OBJECTIVE: Sua d24 parity edit FAIL (chu nam trong textbox, op chi thu doan body) bang API liet ke doan textbox + kiem chung sua dong bo 2 ban + op Bridge doc + op parity fallback sang textbox.
+FINDINGS: d24 (file LAN user gui): 18 doan body deu rong/chi break qua paragraphText, 0 bang, 498 textbox (249 VML v:textbox + 249 DrawingML wps:txbx, multiset hash noi dung hai nhom giong het nhau), 79 anh. Story.replaceText da phu textbox + dong bo 2 ban tu truoc (comment trong code: "ca Choice va Fallback de hai ban luon khop"); thieu duy nhat API liet ke doan textbox. Fixture rich-word.docx da co san 1 cap hop (1 VML + 1 DrawingML, cung chu "Noi dung hop van ban") nen khong can fixture moi.
+IMPLEMENTATION SUMMARY: Chi sua ports/ios/OOXMLKit + docs/sync/LIBRARY-CHANGELOG.md + handoff. Them WordStory.textboxParagraphs (descendants txbxContent -> descendants w:p, dung thu tu tai lieu, cung tap doan replaceText duyet) + WordDocument.textboxParagraphs + Bridge op doc.textboxParagraphs (total + paragraphs[index, text]). Khong doi semantics save(); khong dung Q67/Q68/Q69, khong dung main.py hay adapter JS. Op parity fallback (tools/parity main.swift: thu body that bai thi lay prefix tu doan textbox dau tien roi thay qua story bodyOnly) KHONG commit vao nhanh nay — giao Win dang patch rieng de chay lai stage ooxml.
+FILES CHANGED: ports/ios/OOXMLKit/Sources/OOXMLWord/WordDocument.swift; Sources/OOXMLWord/WordDocumentModel.swift; Sources/OOXMLBridge/OOXMLBridge.swift; Tests/OOXMLWordTests/WordTextboxTests.swift (moi); Tests/OOXMLBridgeTests/OOXMLBridgeTests.swift; docs/sync/LIBRARY-CHANGELOG.md.
+COMMANDS RUN: swiftc -parse 5 file sua/moi (sach); swift test tren ban copy ~/workspace/ooxmlkit-textbox-test (do swift test trong workspace hay loi copy Fixtures 513).
+BUILD RESULT: NOT RUN — khong doi build system.
+TEST RESULTS: PASS — toan suite 237/237, 0 failure (232 nen + 5 moi: 4 WordTextboxTests — liet ke, story replace dong bo 2 ban, replace theo doan, setText theo doan — + 1 Bridge doc.textboxParagraphs/doc.replace).
+KNOWN FAILURES: Nhanh chua day len GitHub. d24 chua chay lai (cho Win ap patch + chay stage ooxml). Textbox trong header/footer story ngoai pham vi (chi story chinh).
+RISKS: Khi story bi danh dau modified, ca part document.xml se serialize lai tu DOM — voi file nhieu textbox/anh (d24: 498 hop, 79 anh) can Win chay lai + LO/COM mo lai file da sua de chac chan drawing XML giu nguyen (RoundTrip.verify chi bao ve fixture nho).
+DEPENDENCIES/BLOCKERS: Win: ap patch nhanh + patch op, build lai ParityCLI, chay stage ooxml (d24 phai PASS); day nhanh (user tu Win/Mac, VM khong day duoc).
+CORE PATCH ID (if any): None.
+NEXT ACTION: Giao patch cho Win chay lai stage ooxml; sau do xet full lo/mso (can ~5 GB trong) va merge cac nhanh dot thieu + textbox khi co duyet.

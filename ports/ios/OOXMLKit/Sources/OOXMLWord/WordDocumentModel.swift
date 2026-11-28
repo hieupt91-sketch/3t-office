@@ -68,6 +68,7 @@ public final class WordDocument {
 
     public var paragraphs: [Paragraph] { body.paragraphs }
     public var tables: [Table] { body.tables }
+    public var textboxParagraphs: [Paragraph] { body.textboxParagraphs }
     public var text: String { body.text }
 
     public var styles: [WordStyle] {
