@@ -230,7 +230,7 @@ export function showTextEffectsDialog({
         <div style="background:var(--vno-bg-surface-secondary, #F8FAFC);border:1px solid var(--vno-border-default, #CBD5E1);border-radius:6px;padding:16px;text-align:center">
           <div style="font-size:12px;color:var(--vno-text-secondary, #64748B);margin-bottom:6px">Xem trước</div>
           <div id="vno-txfx-preview" style="font-size:26px;font-weight:bold;color:#1E293B;transition:all 0.15s ease">
-            VN Office — Văn bản mẫu
+            3T Office — Văn bản mẫu
           </div>
         </div>
 

@@ -6,9 +6,17 @@
 export const ICONS = {
   // Thương hiệu 3T Office
   brandLogo: `<svg viewBox="0 0 32 32" width="22" height="22" fill="none">
-    <rect width="32" height="32" rx="7" fill="#C01E17"/>
-    <path d="M7 9L16 25L25 9H20L16 17.5L12 9H7Z" fill="#F5B800"/>
-    <path d="M16 5L17.5 8.5L21 9L18.5 11.5L19 15L16 13L13 15L13.5 11.5L11 9L14.5 8.5L16 5Z" fill="#FFFFFF" opacity="0.95"/>
+    <defs>
+      <linearGradient id="vnoBrandGrad" x1="0" y1="0" x2="0.6" y2="1">
+        <stop offset="0" stop-color="#FF9A00"/>
+        <stop offset="0.5" stop-color="#FF6200"/>
+        <stop offset="1" stop-color="#E63500"/>
+      </linearGradient>
+      <clipPath id="vnoBrandClip"><rect x="1" y="1" width="30" height="30" rx="7"/></clipPath>
+    </defs>
+    <rect x="1" y="1" width="30" height="30" rx="7" fill="url(#vnoBrandGrad)"/>
+    <path d="M32 21 L32 32 L21 32 Z" fill="#1A5FE8" opacity="0.7" clip-path="url(#vnoBrandClip)"/>
+    <text x="16" y="22.5" font-family="'Segoe UI','Arial Black',Arial,sans-serif" font-size="15" font-weight="900" fill="#FFFFFF" text-anchor="middle" letter-spacing="-1.2">3T</text>
   </svg>`,
 
   // App Logos
