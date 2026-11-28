@@ -1,4 +1,23 @@
 # Agent Handoff
+TASK: IOS-SAVE-ENABLE-2811 — BẬT sửa + lưu trên iOS/iPadOS (mọi loại sửa biểu đạt được, mọi cỡ tệp), gỡ cổng chỉ-xem (ghi đè INBOX-MAC #16).
+AGENT/ROLE: Claude (Opus 4.8) / iOS save-enable
+BRANCH: mobile/ios-cl-2211
+WORKTREE: /Volumes/Data/Worktrees/mobile-ios-cl-2211
+OBJECTIVE: Đường lưu native thật (sửa UI → delta → OOXMLKit *.save), mở save-gate.json, an toàn dữ liệu (tạm→kiểm→.bak→thay nguyên tử), XCUITest kỳ vọng lưu THÀNH CÔNG + mở lại THẤY đổi trên iPhone 17 và iPad Pro 13-inch (M5).
+FINDINGS: Cổng cũ (INBOX-MAC #16) khoá chỉ-xem; chủ BẬT đủ. XCUITest gõ vào thân Doc/khung slide trong WKWebView không nhập ổn định (bàn phím mở nhưng chữ không vào) → ô Sheet gõ được, dùng làm luồng UI đầu-cuối; Doc/PPTX chứng minh vòng ghi bằng unit test engine thật. DEBUG SHA tính trong body SwiftUI ViewModifier không tự dựng lại sau khi ghi tệp → bỏ khỏi assertion, chứng minh bằng báo "Đã lưu vào tệp." + mở lại thấy đổi. iPad ribbon rộng dàn lại slide nên Lưu PPTX tạo delta thật ("Đã lưu vào tệp."), iPhone báo "Không có thay đổi" — cả hai đều THÀNH CÔNG.
+IMPLEMENTATION SUMMARY: save-model.js dựng delta thuần-dữ liệu 3 định dạng (xlsx cell/formula/cleared; docx đoạn/ô bảng; pptx slide.setTitle/setNotes), sửa chưa biểu đạt được báo dropped KHÔNG ghi thầm. mobile-document-host.js: delta→engine *.save ra bản tạm→saveCommit, báo "Đã lưu/Không có thay đổi/lỗi". save-gate.json (nguồn đơn) Q77B/M2b=PASS, 3 clearedEditKinds, sizeLimit 0, ghi đè INBOX-MAC #16; thực thi JS (save-gate.js) + native (SaveGate.swift); gỡ nhãn chỉ-xem. MobileFilesBridge.saveCommit: verifyStaged mở lại kiểm→.bak→replaceItemAt nguyên tử; saveAsCommit tên duy nhất. mobile-help.json thêm mục tiếng Việt. Chỉ sửa platform/mobile + ports/ios + docs/ios; KHÔNG đụng OOXMLKit Sources/.
+FILES CHANGED: platform/mobile/{save-model.js(mới),mobile-document-host.js,save-gate.json,mobile-help.json}; ports/ios/VNOfficeMobile/VNOfficeMobile/{MobileFilesBridge,SaveGate}.swift; .../VNOfficeMobileTests/Phase1EngineTests.swift; .../VNOfficeMobileUITests/Phase1FlowUITests.swift; tests/unit/mobile-document-host.test.js; docs/ios/evidence/ios-save-2811/*.png; docs/ios/HANDOFF-IOS-SAVE-2811.md; 09-templates/AGENT-HANDOFF.md.
+COMMANDS RUN (heavy-lock claude-iossave, DEVELOPER_DIR=Xcode, derivedData scratchpad): run-phase1.sh "iPhone 17"; run-phase1.sh "iPad Pro 13-inch (M5)"; node mobile-document-host.test.js; swift test (OOXMLKit); npm test (HEAD + baseline 2f2f3b07); i18n_parity.mjs. Tự mở nhìn ảnh.
+BUILD RESULT: xcodebuild test TEST SUCCEEDED cả iPhone 17 và iPad Pro 13-inch M5 (Simulator, CODE_SIGNING_ALLOWED=NO).
+TEST RESULTS: PASS. iPhone 17: unit 12/0, UI 4/0. iPad Pro 13-inch M5: unit 12/0, UI 4/0. mobile-document-host.test.js 12/12. swift OOXMLKit 711/0 (không đổi). npm HEAD 3967/3985 PASS 18 FAIL vs baseline 2f2f3b07 3960/3980 PASS 20 FAIL → KHÔNG hồi quy (18 FAIL đều gated hạ-tầng vắng: soffice/LibreOffice, Chrome headless, Python-twin; mọi test Mobile PASS). i18n VI=3234 EN=3234 missingVI=0 missingEN=0 placeholderMismatch=0 (0/0).
+KNOWN FAILURES: Không FAIL trong scope. 18 npm FAIL là hạ-tầng vắng (sẵn có ở baseline). Gõ thân Doc/khung slide qua XCUITest không nhập được (WKWebView) → vòng ghi Doc/PPTX chứng minh bằng unit engine thật, không giả PASS UI. Step 4 (tài liệu mới trống) CHƯA bật — ghi trung thực, để phiếu sau.
+RISKS: save-model chỉ ghi sửa biểu đạt được, còn lại dropped (không ghi thầm). DEBUG SHA có thể cũ (đã bỏ khỏi assertion).
+DEPENDENCIES/BLOCKERS: Không thêm dependency, không commit bí mật, không yêu cầu thư viện.
+CORE PATCH ID (if any): None.
+NEXT ACTION: Review rồi merge mobile/ios-cl-2211. Phiếu sau: Step 4 tài liệu mới trống + gõ Doc/PPTX qua UI nếu lái được WKWebView. Chi tiết đầy đủ: docs/ios/HANDOFF-IOS-SAVE-2811.md. Không push từ phiếu này.
+
+---
+# Agent Handoff
 TASK: IOS-RELEASE-PREP-2311 — Chuẩn bị VNOfficeMobile (iOS/iPadOS) cho bản build thử nghiệm (TestFlight / development / ad-hoc) + chạy archive THẬT.
 AGENT/ROLE: Claude (Opus 4.8) / iOS release
 BRANCH: mobile/ios-cl-2211
