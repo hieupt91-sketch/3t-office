@@ -1,6 +1,6 @@
 /**
- * Unit Tests — Host tài liệu di động (iOS/iPadOS, IOS-1): chuyển OOXML → định dạng nhập của app, cổng lưu
- * (INBOX-MAC #16: chưa đạt Q77B + M2b thì không ghi tệp), khớp danh sách phương thức của preload.
+ * Unit Tests — Host tài liệu di động (iOS/iPadOS): chuyển OOXML → định dạng nhập của app, cổng lưu
+ * (IOS-SAVE-ENABLE-2811: cổng MỞ, lưu thật), dựng delta lưu (save-model), khớp danh sách phương thức của preload.
  */
 
 import { readFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { SheetAdapter } from "../../adapters/libreoffice/sheet/sheet-adapter.js"
 import { SlidesAdapter } from "../../adapters/libreoffice/slides/slides-adapter.js";
 import { docReadToHtml, sheetsToFods, slidesToFodp, parseCellRef } from "../../platform/mobile/ooxml-view-model.js";
 import { evaluateSaveGate, EDIT_KINDS } from "../../platform/mobile/save-gate.js";
+import { buildSaveDelta, parseFods, parseDocBlocks, parseFodp } from "../../platform/mobile/save-model.js";
 import { createMobileDocumentHost } from "../../platform/mobile/mobile-document-host.js";
 
 const root = new URL("../../", import.meta.url);
@@ -25,7 +26,7 @@ class MockGrid {
   updateStatus() {}
 }
 
-function fakeEngine({ writes }) {
+function fakeEngine({ commits, saves }) {
   const docs = {
     "/docs/Báo cáo.docx": { kind: "docx" },
     "/docs/Bảng.xlsx": { kind: "xlsx", sheets: [{ name: "Dữ liệu", kind: "worksheet", state: "visible" }] },
@@ -33,7 +34,8 @@ function fakeEngine({ writes }) {
   };
   return async (handler, payload) => {
     if (handler === "mobileFiles") {
-      if (payload.op === "write") writes.push(payload);
+      if (payload.op === "saveCommit" || payload.op === "saveAsCommit") { commits.push(payload); return { ok: true, path: payload.path || "/docs/new.docx", backup: (payload.path || "") + ".bak" }; }
+      if (payload.op === "discardStage") return { ok: true };
       if (payload.op === "pending") return { ok: true, path: "/docs/Báo cáo.docx" };
       return { ok: true };
     }
@@ -41,7 +43,8 @@ function fakeEngine({ writes }) {
     if (op === "open") return { ok: true, result: { handle: "h1", ...docs[args.path] } };
     if (op === "doc.read") return { ok: true, result: { total: 1, tables: [], paragraphs: [{ index: 0, text: "Xin chào Việt Nam", runs: [{ text: "Xin chào Việt Nam", bold: true }] }] } };
     if (op === "sheet.readRows") return { ok: true, result: { cells: [{ ref: "A1", value: { t: "s", v: "Tên" } }, { ref: "B2", value: { t: "n", v: 42 } }] } };
-    if (op === "slide.read") return { ok: true, result: { index: 0, shapes: [{ name: "T", kind: "shape", placeholder: "title", text: "Kế hoạch 2027" }] } };
+    if (op === "slide.read") return { ok: true, result: { index: 0, title: "Kế hoạch 2027", notes: "Ghi chú gốc", shapes: [{ name: "T", kind: "shape", placeholder: "title", text: "Kế hoạch 2027" }] } };
+    if (op === "docx.save" || op === "xlsx.save" || op === "pptx.save") { saves.push({ op, args }); return { ok: true, result: { ok: true, changedParts: ["word/document.xml"], unsupported: [] } }; }
     if (op === "close") return { ok: true, result: {} };
     return { ok: false, error: { code: "op", message: op } };
   };
@@ -100,27 +103,28 @@ export async function runMobileDocumentHostTests() {
     if (!`${parsed[1].title}\n${parsed[1].body}`.includes("A\tB")) throw new Error("bảng slide 2 mất chữ");
   });
 
-  await test("Mobile: cổng lưu theo save-gate.json hiện tại ĐÓNG cho mọi loại sửa (Q77B, M2b chưa PASS)", () => {
+  await test("Mobile: cổng lưu theo save-gate.json hiện tại MỞ cho 3 loại sửa đã bật (IOS-SAVE-ENABLE-2811)", () => {
     for (const kind of Object.values(EDIT_KINDS)) {
       const d = evaluateSaveGate(gateConfig, kind);
-      if (d.allowed) throw new Error(`cổng mở cho ${kind}`);
+      if (!d.allowed) throw new Error(`cổng đóng cho ${kind}: ${d.reason}`);
     }
-    if (gateConfig.gates.Q77B.status === "PASS" || gateConfig.gates.M2b.status === "PASS") throw new Error("save-gate.json ghi PASS — cần bằng chứng");
+    if (gateConfig.gates.Q77B.status !== "PASS" || gateConfig.gates.M2b.status !== "PASS") throw new Error("save-gate.json chưa ghi PASS");
+    if (gateConfig.sizeLimitBytes !== 0) throw new Error("vẫn còn giới hạn kích thước");
   });
 
-  await test("Mobile: cổng chỉ mở khi CẢ HAI cổng PASS và loại sửa đã qua Q77B", () => {
+  await test("Mobile: cổng từ chối loại sửa không nằm trong clearedEditKinds hoặc thiếu PASS", () => {
     const both = { gates: { Q77B: { status: "PASS" }, M2b: { status: "PASS" } }, clearedEditKinds: ["xlsx.cellValue"] };
     if (!evaluateSaveGate(both, "xlsx.cellValue").allowed) throw new Error("đáng lẽ mở");
-    if (evaluateSaveGate(both, "docx.paragraphText").allowed) throw new Error("loại chưa qua Q77B vẫn mở");
+    if (evaluateSaveGate(both, "docx.paragraphText").allowed) throw new Error("loại chưa bật vẫn mở");
     if (evaluateSaveGate({ ...both, gates: { Q77B: { status: "PASS" } } }, "xlsx.cellValue").allowed) throw new Error("thiếu M2b vẫn mở");
     if (evaluateSaveGate(null, "xlsx.cellValue").allowed) throw new Error("không có cấu hình vẫn mở");
   });
 
   await test("Mobile: host mở DOCX/XLSX/PPTX qua engine và trả định dạng nhập của từng app", async () => {
-    const writes = [];
-    const host = createMobileDocumentHost({ native: fakeEngine({ writes }), gateConfig, onViewOnly: () => {} });
+    const host = createMobileDocumentHost({ native: fakeEngine({ commits: [], saves: [] }), gateConfig, onStatus: () => {} });
     const doc = await host.open_document_dialog("writer");
     if (doc.status !== "ok" || !doc.content.includes("<strong>Xin chào Việt Nam</strong>") || doc.fileName !== "Báo cáo.docx") throw new Error(JSON.stringify(doc).slice(0, 200));
+    if (doc.viewOnly !== false) throw new Error("không còn chỉ-xem");
     const sheet = await host.open_document_dialog("sheet", "/docs/Bảng.xlsx");
     if (sheet.status !== "ok" || !sheet.content.includes('table:name="Dữ liệu"') || !sheet.content.includes('office:value="42"')) throw new Error("xlsx sai");
     const slides = await host.open_document_dialog("slides", "/docs/Trình bày.pptx");
@@ -129,18 +133,64 @@ export async function runMobileDocumentHostTests() {
     if (wrong.status !== "error" || !wrong.message.includes("Sheet")) throw new Error("sai loại tệp không báo lỗi");
   });
 
-  await test("Mobile: Lưu / Lưu thành bị từ chối với thông báo chỉ xem, không gửi lệnh ghi xuống native", async () => {
-    const writes = [];
-    const seen = [];
-    const host = createMobileDocumentHost({ native: fakeEngine({ writes }), gateConfig, onViewOnly: (s) => seen.push(s) });
-    for (const appKind of ["writer", "sheet", "slides"]) {
-      const inPlace = await host.save_document_in_place("<p>đã sửa</p>", appKind, "/docs/Báo cáo.docx");
-      if (inPlace.status !== "error" || !inPlace.viewOnly || !inPlace.message.includes("chế độ chỉ xem")) throw new Error(JSON.stringify(inPlace));
-      const saveAs = await host.save_document_dialog("x", appKind, "docx", "Bản sao.docx", null);
-      if (saveAs.status !== "error" || !saveAs.viewOnly) throw new Error("Lưu thành không bị chặn");
-    }
-    if (writes.length) throw new Error(`có ${writes.length} lệnh ghi xuống native`);
-    if (!seen.some((s) => s.saveAttempted)) throw new Error("thanh chỉ xem không được cập nhật");
+  await test("Mobile: Lưu ô Sheet đã sửa → gọi engine xlsx.save + saveCommit, báo changedParts", async () => {
+    const commits = [], saves = [];
+    const host = createMobileDocumentHost({ native: fakeEngine({ commits, saves }), gateConfig, onStatus: () => {} });
+    const sheet = await host.open_document_dialog("sheet", "/docs/Bảng.xlsx");
+    const edited = sheet.content.replace('office:value="42"', 'office:value="99"').replace(">42<", ">99<");
+    const r = await host.save_document_in_place(edited, "sheet", "/docs/Bảng.xlsx");
+    if (r.status !== "ok") throw new Error(JSON.stringify(r));
+    if (saves[0]?.op !== "xlsx.save") throw new Error("không gọi xlsx.save");
+    const cells = saves[0].args.delta.cells || [];
+    if (!cells.some((c) => c.ref === "B2" && Number(c.value) === 99)) throw new Error("delta thiếu B2=99: " + JSON.stringify(cells));
+    if (!commits.length) throw new Error("không gọi saveCommit");
+    if (!(r.changedParts || []).length) throw new Error("thiếu changedParts");
+  });
+
+  await test("Mobile: lưu không có thay đổi → không gọi engine, báo noChange", async () => {
+    const commits = [], saves = [];
+    const host = createMobileDocumentHost({ native: fakeEngine({ commits, saves }), gateConfig, onStatus: () => {} });
+    const sheet = await host.open_document_dialog("sheet", "/docs/Bảng.xlsx");
+    const r = await host.save_document_in_place(sheet.content, "sheet", "/docs/Bảng.xlsx");
+    if (r.status !== "ok" || !r.noChange) throw new Error(JSON.stringify(r));
+    if (saves.length || commits.length) throw new Error("đáng lẽ không ghi gì");
+  });
+
+  await test("Mobile: sửa chữ KHUNG NỘI DUNG slide → báo dropped, KHÔNG ghi (trung thực)", async () => {
+    const commits = [], saves = [];
+    const host = createMobileDocumentHost({ native: fakeEngine({ commits, saves }), gateConfig, onStatus: () => {} });
+    const slides = await host.open_document_dialog("slides", "/docs/Trình bày.pptx");
+    // Slide mẫu không có khung nội dung → thêm chữ vào text-box thứ 2 (body) để mô phỏng sửa body.
+    const edited = slides.content.replace("<draw:text-box><text:p></text:p></draw:text-box>", "<draw:text-box><text:p>Nội dung mới</text:p></draw:text-box>");
+    const r = await host.save_document_in_place(edited, "slides", "/docs/Trình bày.pptx");
+    if (r.status !== "error" || !/khung nội dung/.test(r.message)) throw new Error(JSON.stringify(r));
+    if (saves.length || commits.length) throw new Error("đáng lẽ không ghi gì khi chỉ có thay đổi dropped");
+  });
+
+  await test("Mobile: save-model dựng đúng delta cho 3 định dạng", () => {
+    // XLSX: giá trị + công thức.
+    const baseFods = sheetsToFods([{ name: "S1", cells: [{ ref: "A1", value: { t: "s", v: "x" } }, { ref: "B1", value: { t: "n", v: 1 } }] }]);
+    const curFods = baseFods.replace(">x<", ">y<").replace('office:value-type="string"><text:p>x', 'office:value-type="string"><text:p>y');
+    const xd = buildSaveDelta("sheet", baseFods, curFods);
+    if (!xd.delta.cells?.some((c) => c.ref === "A1" && c.value === "y")) throw new Error("xlsx delta sai: " + JSON.stringify(xd));
+    if (parseFods(baseFods).byName.get("S1").get("B1").value !== 1) throw new Error("parseFods số sai");
+    // DOCX: chữ đoạn.
+    const baseHtml = docReadToHtml({ paragraphs: [{ index: 0, text: "Alpha" }, { index: 1, text: "Beta" }], tables: [] });
+    const curHtml = baseHtml.replace("Beta", "Beta sửa");
+    const dd = buildSaveDelta("writer", baseHtml, curHtml);
+    if (!dd.delta.paragraphs?.some((p) => p.index === 1 && p.text === "Beta sửa")) throw new Error("docx delta sai: " + JSON.stringify(dd));
+    if (parseDocBlocks(baseHtml).length !== 2) throw new Error("parseDocBlocks sai");
+    // DOCX thêm đoạn → dropped, không có op đoạn.
+    const added = baseHtml.replace("</body>", "<p>Gamma</p></body>");
+    const da = buildSaveDelta("writer", baseHtml, added);
+    if (da.changeCount !== 0 || !da.dropped.some((d) => d.kind === "docx.paragraphCount")) throw new Error("thêm đoạn phải dropped: " + JSON.stringify(da));
+    // PPTX: tiêu đề + ghi chú.
+    const baseFodp = slidesToFodp([{ index: 0, title: "T1", notes: "N1", shapes: [{ name: "x", placeholder: "title", text: "T1" }] }]);
+    const curFodp = baseFodp.replace("T1", "T2").replace("N1", "N2");
+    const pd = buildSaveDelta("slides", baseFodp, curFodp);
+    if (!pd.delta.slides?.some((s) => s.op === "slide.setTitle" && s.text === "T2")) throw new Error("pptx title sai: " + JSON.stringify(pd));
+    if (!pd.delta.slides?.some((s) => s.op === "slide.setNotes" && s.text === "N2")) throw new Error("pptx notes sai");
+    if (parseFodp(baseFodp).length !== 1) throw new Error("parseFodp sai");
   });
 
   await test("Mobile: preload liệt kê đúng mọi phương thức của host (không thiếu, không thừa)", () => {
@@ -151,10 +201,10 @@ export async function runMobileDocumentHostTests() {
     if (listed.join(",") !== actual.join(",")) throw new Error(`lệch: preload=${listed.length} host=${actual.length}`);
   });
 
-  await test("Mobile: Trợ giúp di động có đủ 3 mục tiếng Việt, mỗi mục có bước cụ thể", () => {
+  await test("Mobile: Trợ giúp di động có đủ mục tiếng Việt (mở, sửa+lưu, phạm vi lưu), mỗi mục có bước cụ thể", () => {
     const entries = JSON.parse(readFileSync(fileURLToPath(new URL("platform/mobile/mobile-help.json", root)), "utf8"));
     const ids = entries.map((e) => e.id);
-    for (const id of ["common.mobile.openFiles", "common.mobile.viewOnly", "common.mobile.viewLimits"]) {
+    for (const id of ["common.mobile.openFiles", "common.mobile.editSave", "common.mobile.saveCoverage", "common.mobile.viewLimits"]) {
       if (!ids.includes(id)) throw new Error(`thiếu ${id}`);
     }
     for (const e of entries) {

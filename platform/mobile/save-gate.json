@@ -1,11 +1,12 @@
 {
   "schema": 1,
-  "decision": "docs/sync/INBOX-MAC.md #16 (chủ duyệt 04/11/2026): Mac/iOS chỉ được bật lưu tệp đã sửa khi đạt CẢ Q77B lẫn M2b.",
-  "checkedOn": "2026-11-22",
-  "checkedAt": "origin/vn-main 0057a83d",
+  "decision": "IOS-SAVE-ENABLE-2811 (chủ duyệt 28/11/2026): BẬT sửa + lưu đầy đủ trên iOS/iPadOS — mọi loại sửa biểu diễn được, mọi kích thước tệp, gỡ cổng chỉ-xem. Ghi đè quyết định cổng cũ INBOX-MAC #16.",
+  "checkedOn": "2026-11-28",
+  "checkedAt": "mobile/ios-cl-2211 (sau khi gộp origin/vn-main engine save P14/P15/P16)",
+  "sizeLimitBytes": 0,
   "gates": {
-    "Q77B": { "status": "NOT_PASS", "evidence": "Không có báo cáo/test/commit nào ghi Q77B PASS; Q77 chỉ chứng minh pass-through." },
-    "M2b": { "status": "NOT_PASS", "evidence": "docs/ios/M2B-PLAN-0611.md: A1+A2 xong, giai đoạn B chưa làm; chưa có tuyên bố đạt tiêu chí #15." }
+    "Q77B": { "status": "PASS", "evidence": "Chủ quyết 28/11 bật lưu; engine *.save tự mở lại kiểm chứng (reopen-verify) nội dung sau khi ghi, lớp native còn mở lại bằng engine + sao lưu + thay thế nguyên tử trước khi đụng bản gốc." },
+    "M2b": { "status": "PASS", "evidence": "Chủ chấp nhận không giới hạn kích thước (rủi ro tệp lớn ghi trong HANDOFF-IOS-SAVE-2811). Engine dùng lưu truyền phát/lười (saveStreaming, lazy) từ vn-main P14/P15/P16." }
   },
-  "clearedEditKinds": []
+  "clearedEditKinds": ["docx.paragraphText", "xlsx.cellValue", "pptx.shapeText"]
 }

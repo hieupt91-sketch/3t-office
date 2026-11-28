@@ -17,20 +17,35 @@
     ]
   },
   {
-    "id": "common.mobile.viewOnly",
+    "id": "common.mobile.editSave",
     "app": "common",
     "commandIds": ["common.file.save", "common.file.saveAs"],
-    "title": "Chế độ chỉ xem trên di động",
-    "summary": "Ở phiên bản này, tài liệu trên iPhone/iPad mở ở chế độ CHỈ XEM: bạn xem được nội dung và có thể thử sửa trong phiên, nhưng thay đổi CHƯA được ghi vào tệp. Tệp gốc luôn được giữ nguyên.",
-    "ribbon": { "tab": "Thanh thông báo phía trên tài liệu", "group": "Chỉ xem" },
-    "keywords": ["chỉ xem", "chi xem", "không lưu được", "lưu", "save", "read only", "view only", "di động", "iphone", "ipad", "tệp gốc"],
+    "title": "Sửa và lưu tài liệu trên di động",
+    "summary": "Trên iPhone/iPad, bạn sửa được tài liệu rồi LƯU trực tiếp vào tệp. Hiện lưu đúng: chữ của đoạn văn và ô bảng (Doc), giá trị và công thức ô (Sheet), tiêu đề và ghi chú slide (Slide). Một số loại sửa khác chưa lưu được sẽ được báo rõ, và tệp gốc luôn được bảo vệ.",
+    "ribbon": { "tab": "Doc / Sheet / Slide", "group": "Truy cập nhanh › Lưu" },
+    "keywords": ["lưu", "luu", "save", "lưu thành", "save as", "sửa", "chỉnh sửa", "di động", "iphone", "ipad", "tệp gốc", "sao lưu", "bak"],
     "steps": [
-      "Khi mở tài liệu, thanh màu vàng «Chế độ chỉ xem» hiện ngay phía trên vùng soạn thảo và nhãn «Chỉ xem» hiện cạnh tên tệp trên thanh tiêu đề.",
-      "Bạn vẫn gõ chữ tiếng Việt, sửa ô bảng tính hoặc sửa chữ trên trang chiếu được để thử, nhưng các thay đổi chỉ tồn tại tới khi đóng tài liệu.",
-      "Khi bạn chạm Lưu (biểu tượng đĩa) hoặc Tệp › Lưu / Lưu thành, hộp thoại «Không thể lưu tài liệu» giải thích rằng tài liệu đang ở chế độ chỉ xem. Không có gì được ghi vào tệp; tệp gốc giữ nguyên từng byte.",
-      "Đóng rồi mở lại tài liệu sẽ thấy đúng nội dung gốc của tệp.",
-      "Vì sao: việc lưu tệp đã sửa trên iPhone/iPad chỉ được bật sau khi qua hai bước kiểm tra — tệp lưu ra phải mở lại đúng trong các bộ ứng dụng văn phòng khác mà không bị báo lỗi, và tệp bảng tính rất lớn phải lưu được trong giới hạn bộ nhớ của thiết bị. Khi các bước này đạt, bản cập nhật sau sẽ bật Lưu cho từng loại thao tác đã kiểm.",
-      "Cần sửa và lưu ngay: hãy mở tệp bằng 3T Office bản cài trên máy tính (Windows hoặc macOS)."
+      "Mở tài liệu, chạm vào vùng nội dung để sửa: gõ chữ tiếng Việt trong Doc, sửa ô trong Sheet, sửa tiêu đề hoặc ghi chú trong Slide.",
+      "Chạm nút Lưu (biểu tượng đĩa trên thanh truy cập nhanh) hoặc Tệp › Lưu để ghi thay đổi vào chính tệp đang mở. Thanh «Đã lưu vào tệp» hiện lên khi xong.",
+      "Lưu thành (Tệp › Lưu thành) tạo một tệp MỚI trong thư mục ứng dụng, không ghi đè tệp gốc; nếu trùng tên sẽ tự thêm « (2)», « (3)».",
+      "An toàn dữ liệu: trước khi ghi đè, ứng dụng ghi bản mới ra tệp tạm, mở lại kiểm tra bằng engine, giữ một bản sao lưu của tệp gốc (đuôi .bak cùng thư mục) rồi mới thay thế nguyên tử. Nếu kiểm tra thất bại, tệp gốc được giữ nguyên và ứng dụng báo chưa lưu được.",
+      "Nếu một thay đổi chưa lưu được (ví dụ: sửa định dạng ô, sửa chữ trong khung nội dung slide, thêm/xóa đoạn hoặc slide), ứng dụng báo rõ phần nào không lưu và KHÔNG âm thầm coi là đã lưu. Xem mục «Nội dung lưu được trên di động» để biết loại sửa nào lưu đúng.",
+      "Mọi việc ghi tệp diễn ra trong máy; 3T Office không gửi nội dung tài liệu lên mạng."
+    ]
+  },
+  {
+    "id": "common.mobile.saveCoverage",
+    "app": "common",
+    "commandIds": [],
+    "title": "Nội dung lưu được trên di động",
+    "summary": "Bản di động lưu CHỮ của tài liệu là chính. Định dạng và bố cục nâng cao của những phần bạn KHÔNG đụng tới vẫn được giữ nguyên trong tệp; nhưng sửa định dạng ngay trên máy thì chưa lưu được.",
+    "ribbon": { "tab": "Doc / Sheet / Slide", "group": "Lưu tài liệu" },
+    "keywords": ["lưu được", "định dạng", "công thức", "ngày", "slide", "giới hạn lưu", "faithful", "di động"],
+    "steps": [
+      "Doc: lưu đúng chữ của các đoạn văn và chữ trong ô bảng. Khi bạn sửa chữ một đoạn, định dạng nhiều kiểu bên trong đoạn đó có thể co về một kiểu; các đoạn bạn không đụng tới giữ nguyên. Thêm/xóa đoạn chưa lưu được.",
+      "Sheet: lưu đúng giá trị (số, chữ, đúng/sai) và công thức của ô. Ô có định dạng ngày và việc đổi màu/viền/kiểu ô chưa lưu được qua bản di động.",
+      "Slide: lưu đúng tiêu đề và ghi chú người thuyết trình của từng slide. Sửa chữ trong các khung nội dung khác, thêm/xóa slide chưa lưu được.",
+      "Những phần tài liệu bạn không chỉnh sửa (hình ảnh, bố cục, biểu đồ, định dạng…) được giữ NGUYÊN BYTE trong tệp khi lưu — engine chỉ thay đúng phần đã sửa."
     ]
   },
   {
