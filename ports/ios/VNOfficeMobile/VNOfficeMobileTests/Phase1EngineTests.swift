@@ -2,10 +2,11 @@ import XCTest
 import OOXMLBridge
 @testable import VNOfficeMobile
 
-/// Test chạy trong app trên Simulator (host = VNOfficeMobile.app):
-/// - cổng lưu đóng theo save-gate.json đóng gói (INBOX-MAC #16) và native từ chối ghi, tệp giữ nguyên byte;
-/// - đường engine OOXMLKit (sửa → exportBytes → mở lại) đúng trên BẢN SAO TẠM — sẵn sàng cho khi cổng mở,
-///   không ghi vào tài liệu của người dùng.
+/// Test chạy trong app trên Simulator (host = VNOfficeMobile.app), đúng cổng lưu MỞ của chủ
+/// (IOS-SAVE-ENABLE-2811 — Q77B, M2b PASS):
+/// - cổng lưu đóng gói MỞ cho cả ba loại sửa; thiếu cấu hình vẫn phải là cổng đóng (an toàn);
+/// - đường lưu native (engine `*.save` delta → bản tạm → kiểm lại → sao lưu .bak → thay thế nguyên tử) ghi
+///   THẬT vào bản sao mẫu rồi mở lại THẤY thay đổi; bản tạm hỏng bị từ chối, bản gốc giữ nguyên byte.
 @MainActor
 final class Phase1EngineTests: XCTestCase {
     private var work: URL!
@@ -28,13 +29,13 @@ final class Phase1EngineTests: XCTestCase {
         return r["result"] as? [String: Any] ?? [:]
     }
 
-    func testBundledSaveGateIsClosedForEveryEditKind() {
+    func testBundledSaveGateIsOpenForEveryEditKind() {
         let gate = SaveGate.bundled
-        XCTAssertNotEqual(gate.q77b, "PASS", "save-gate.json ghi Q77B PASS — cần bằng chứng trước khi bật lưu")
-        XCTAssertNotEqual(gate.m2b, "PASS")
-        XCTAssertTrue(gate.isViewOnlyForAllEdits)
-        for kind in SaveGate.EditKind.allCases { XCTAssertFalse(gate.allows(kind), kind.rawValue) }
-        XCTAssertTrue(SaveGate.load(from: nil).isViewOnlyForAllEdits, "thiếu cấu hình phải là cổng đóng")
+        XCTAssertEqual(gate.q77b, "PASS", "save-gate.json phải ghi Q77B PASS (IOS-SAVE-ENABLE-2811 bật lưu)")
+        XCTAssertEqual(gate.m2b, "PASS")
+        XCTAssertFalse(gate.isViewOnlyForAllEdits)
+        for kind in SaveGate.EditKind.allCases { XCTAssertTrue(gate.allows(kind), kind.rawValue) }
+        XCTAssertTrue(SaveGate.load(from: nil).isViewOnlyForAllEdits, "thiếu cấu hình phải là cổng đóng (an toàn)")
     }
 
     func testGateOpensOnlyWithBothGatesAndClearedKind() {
@@ -44,17 +45,100 @@ final class Phase1EngineTests: XCTestCase {
         XCTAssertFalse(SaveGate(q77b: "PASS", m2b: "NOT_PASS", clearedEditKinds: ["xlsx.cellValue"]).allows(.xlsxCellValue))
     }
 
-    func testNativeWriteIsRefusedAndFileStaysByteIdentical() throws {
-        for name in DocumentLibrary.sampleNames {
-            let url = try sample(name)
-            let before = DocumentLibrary.sha256(of: url)
-            let kind = ["docx": "docx.paragraphText", "xlsx": "xlsx.cellValue", "pptx": "pptx.shapeText"][url.pathExtension]!
-            let reply = MobileFilesBridge.write(body: ["op": "write", "path": url.path, "editKind": kind,
-                                                       "base64": Data("đã sửa".utf8).base64EncodedString()], gate: .bundled)
-            XCTAssertEqual(reply["ok"] as? Bool, false)
-            XCTAssertEqual(reply["viewOnly"] as? Bool, true)
-            XCTAssertEqual(DocumentLibrary.sha256(of: url), before, "\(name) bị đổi byte")
-        }
+    /// Dựng bản tạm bằng đúng đường delta-save của engine (như host JS gọi): source + target + delta → ok.
+    private func stageDelta(_ op: String, source: URL, delta: [String: Any], name: String) throws -> URL {
+        let staged = work.appendingPathComponent("staged-\(name)")
+        let bridge = OOXMLBridge()
+        let r = try call(bridge, op, ["source_document_path": source.path, "target_path": staged.path, "delta": delta])
+        XCTAssertEqual(r["ok"] as? Bool, true, "\(op) phải thành công: \(r)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path), "chưa ghi bản tạm")
+        return staged
+    }
+
+    /// Lưu THẬT qua đường native: delta-save → bản tạm → saveCommit (kiểm lại + .bak + thay nguyên tử).
+    /// Mở lại tệp đích thấy thay đổi; tệp đổi byte; .bak giữ bản gốc.
+    func testSaveCommitDeltaRoundTripDocx() throws {
+        let url = try sample("Mẫu - Báo cáo.docx")
+        let before = DocumentLibrary.sha256(of: url)
+        let staged = try stageDelta("docx.save", source: url,
+            delta: ["paragraphs": [["op": "setText", "index": 1, "text": "Xin chào Việt Nam — đã lưu trên iPhone"]]],
+            name: "bao-cao.docx")
+        let reply = MobileFilesBridge.saveCommit(body: ["op": "saveCommit", "path": url.path, "staged": staged.path,
+                                                        "editKind": "docx.paragraphText"], gate: .bundled)
+        XCTAssertEqual(reply["ok"] as? Bool, true, "saveCommit lỗi: \(reply)")
+        XCTAssertNotEqual(DocumentLibrary.sha256(of: url), before, "tệp đích phải đổi byte sau khi lưu")
+        let bak = try XCTUnwrap(reply["backup"] as? String)
+        XCTAssertEqual(DocumentLibrary.sha256(of: URL(fileURLWithPath: bak)), before, ".bak phải giữ bản gốc")
+        // Mở lại tệp đích: thấy thay đổi, đoạn 0 còn nguyên.
+        let bridge = OOXMLBridge()
+        let h = try XCTUnwrap(try call(bridge, "open", ["path": url.path])["handle"] as? String)
+        let read = try call(bridge, "doc.read", ["handle": h, "from": 0, "count": 3])
+        let texts = (read["paragraphs"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
+        XCTAssertEqual(texts[1], "Xin chào Việt Nam — đã lưu trên iPhone")
+        XCTAssertEqual(texts[0], "BÁO CÁO TỔNG KẾT NĂM 2026")
+    }
+
+    func testSaveCommitDeltaRoundTripXlsx() throws {
+        let url = try sample("Mẫu - Bảng tính.xlsx")
+        let before = DocumentLibrary.sha256(of: url)
+        let probe = OOXMLBridge()
+        let opened = probe.perform(op: "open", args: ["path": url.path, "lazy": true])["result"] as? [String: Any] ?? [:]
+        let sheetName = ((opened["sheets"] as? [[String: Any]])?.first?["name"] as? String) ?? "Sheet1"
+        let staged = try stageDelta("xlsx.save", source: url,
+            delta: ["cells": [["sheet": sheetName, "ref": "B2", "type": "string", "value": "Giấy A4 — Việt Nam"]]],
+            name: "bang-tinh.xlsx")
+        let reply = MobileFilesBridge.saveCommit(body: ["op": "saveCommit", "path": url.path, "staged": staged.path,
+                                                        "editKind": "xlsx.cellValue"], gate: .bundled)
+        XCTAssertEqual(reply["ok"] as? Bool, true, "saveCommit lỗi: \(reply)")
+        XCTAssertNotEqual(DocumentLibrary.sha256(of: url), before)
+        let bridge = OOXMLBridge()
+        let h = try XCTUnwrap(try call(bridge, "open", ["path": url.path, "lazy": true])["handle"] as? String)
+        let rows = try call(bridge, "sheet.readRows", ["handle": h, "sheetIndex": 0, "range": "A1:C3"])
+        let cells = rows["cells"] as? [[String: Any]] ?? []
+        let b2 = (cells.first { $0["ref"] as? String == "B2" }?["value"] as? [String: Any])?["v"] as? String
+        XCTAssertEqual(b2, "Giấy A4 — Việt Nam")
+    }
+
+    func testSaveCommitDeltaRoundTripPptx() throws {
+        let url = try sample("Mẫu - Trình chiếu.pptx")
+        let before = DocumentLibrary.sha256(of: url)
+        let staged = try stageDelta("pptx.save", source: url,
+            delta: ["slides": [["op": "slide.setTitle", "slide": 0, "text": "Chiến lược Việt Nam 2027 — đã lưu"]]],
+            name: "trinh-chieu.pptx")
+        let reply = MobileFilesBridge.saveCommit(body: ["op": "saveCommit", "path": url.path, "staged": staged.path,
+                                                        "editKind": "pptx.shapeText"], gate: .bundled)
+        XCTAssertEqual(reply["ok"] as? Bool, true, "saveCommit lỗi: \(reply)")
+        XCTAssertNotEqual(DocumentLibrary.sha256(of: url), before)
+        let bridge = OOXMLBridge()
+        let h = try XCTUnwrap(try call(bridge, "open", ["path": url.path])["handle"] as? String)
+        let slide = try call(bridge, "slide.read", ["handle": h, "index": 0])
+        XCTAssertEqual(slide["title"] as? String, "Chiến lược Việt Nam 2027 — đã lưu")
+        XCTAssertNotNil(slide["notes"] as? String, "ghi chú phải còn nguyên")
+    }
+
+    /// An toàn dữ liệu: bản tạm hỏng (không mở lại được) → saveCommit TỪ CHỐI, tệp gốc giữ nguyên byte.
+    func testSaveCommitRejectsCorruptStagedAndKeepsOriginal() throws {
+        let url = try sample("Mẫu - Báo cáo.docx")
+        let before = DocumentLibrary.sha256(of: url)
+        let staged = work.appendingPathComponent("corrupt.docx")
+        try Data("đây không phải tệp OOXML".utf8).write(to: staged)
+        let reply = MobileFilesBridge.saveCommit(body: ["op": "saveCommit", "path": url.path, "staged": staged.path,
+                                                        "editKind": "docx.paragraphText"], gate: .bundled)
+        XCTAssertEqual(reply["ok"] as? Bool, false, "bản tạm hỏng phải bị từ chối")
+        XCTAssertEqual(DocumentLibrary.sha256(of: url), before, "tệp gốc không được đổi khi kiểm bản tạm thất bại")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path), "bản tạm hỏng phải được dọn")
+    }
+
+    /// Cổng đóng (hoặc loại sửa chưa mở) → saveCommit từ chối dù bản tạm hợp lệ; tệp gốc giữ nguyên.
+    func testSaveCommitRefusedWhenGateClosed() throws {
+        let url = try sample("Mẫu - Báo cáo.docx")
+        let before = DocumentLibrary.sha256(of: url)
+        let staged = try stageDelta("docx.save", source: url,
+            delta: ["paragraphs": [["op": "setText", "index": 1, "text": "thử"]]], name: "bao-cao-closed.docx")
+        let reply = MobileFilesBridge.saveCommit(body: ["op": "saveCommit", "path": url.path, "staged": staged.path,
+                                                        "editKind": "docx.paragraphText"], gate: .closed)
+        XCTAssertEqual(reply["ok"] as? Bool, false, "cổng đóng phải từ chối ghi")
+        XCTAssertEqual(DocumentLibrary.sha256(of: url), before, "cổng đóng: tệp gốc giữ nguyên")
     }
 
     private func exportAndReopen(_ bridge: OOXMLBridge, handle: String, name: String) throws -> (OOXMLBridge, String, URL) {

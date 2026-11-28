@@ -1,8 +1,8 @@
 import XCTest
 
-/// Phase 1 trên Simulator, đúng cổng lưu của chủ (INBOX-MAC #16 — Q77B, M2b chưa PASS):
-/// Mở → Xem → Sửa (tiếng Việt) → Lưu (bị từ chối, thông báo chỉ xem) → Đóng → Mở lại thấy bản gốc,
-/// tệp giữ nguyên từng byte (SHA-256 trước/sau, đọc từ accessibilityValue của bản DEBUG).
+/// Phase 1 trên Simulator, đúng cổng lưu MỞ của chủ (IOS-SAVE-ENABLE-2811 — Q77B, M2b PASS):
+/// Mở → Sửa (tiếng Việt) → Lưu (THÀNH CÔNG, báo "Đã lưu vào tệp.") → Đóng → Mở lại THẤY thay đổi,
+/// tệp ĐÃ đổi byte (SHA-256 trước ≠ sau, đọc từ accessibilityValue của bản DEBUG).
 ///
 /// Chụp ảnh: nếu biến môi trường VNO_SHOT_DIR có (truyền bằng TEST_RUNNER_VNO_SHOT_DIR), test ghi `<bước>.req`
 /// và chờ script phía máy chạy `xcrun simctl io <udid> screenshot` rồi ghi `<bước>.done`
@@ -45,24 +45,27 @@ final class Phase1FlowUITests: XCTestCase {
         return row
     }
 
+    /// Mở tài liệu: nội dung gốc hiện, và KHÔNG còn nhãn/thanh "Chỉ xem" (cổng đã mở).
     private func open(_ name: String, expect original: String) -> XCUIElement {
         documentRow(name).tap()
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.waitForExistence(timeout: 20), "WebView chưa hiện")
         XCTAssertTrue(text(containing: original, in: web).waitForExistence(timeout: 40), "chưa hiện nội dung gốc «\(original)»")
-        XCTAssertTrue(app.descendants(matching: .any)["viewOnlyBadge"].waitForExistence(timeout: 5), "thiếu nhãn Chỉ xem")
-        XCTAssertTrue(text(containing: "Chế độ chỉ xem", in: web).waitForExistence(timeout: 10), "thiếu thanh Chế độ chỉ xem")
+        XCTAssertFalse(app.descendants(matching: .any)["viewOnlyBadge"].exists, "vẫn còn nhãn Chỉ xem dù cổng đã mở")
+        let save = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Lưu")).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 10), "không thấy nút Lưu trên thanh truy cập nhanh")
         return web
     }
 
-    private func saveAndExpectViewOnly(_ web: XCUIElement, step: String) {
+    /// Bấm Lưu và chờ báo thành công "Đã lưu vào tệp." (không có hộp thoại từ chối).
+    private func saveAndExpectSuccess(_ web: XCUIElement, step: String) {
         let save = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Lưu")).firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 10), "không thấy nút Lưu trên thanh truy cập nhanh")
+        XCTAssertTrue(save.waitForExistence(timeout: 10), "không thấy nút Lưu")
         save.tap()
-        XCTAssertTrue(text(containing: "Không thể lưu", in: web).waitForExistence(timeout: 15), "không có hộp thoại từ chối lưu")
-        XCTAssertTrue(text(containing: "chế độ chỉ xem", in: web).exists, "thông báo không nói rõ chế độ chỉ xem")
-        checkpoint("\(step)-3-save-refused")
-        web.buttons["Đồng ý"].firstMatch.tap()
+        let saved = text(containing: "Đã lưu vào tệp", in: web)
+        XCTAssertTrue(saved.waitForExistence(timeout: 20), "không thấy báo lưu thành công «Đã lưu vào tệp.»")
+        XCTAssertFalse(text(containing: "Không thể lưu", in: web).exists, "vẫn còn hộp thoại từ chối lưu")
+        checkpoint("\(step)-3-saved")
     }
 
     private func closeDocument() {
@@ -72,36 +75,9 @@ final class Phase1FlowUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Tài liệu"].waitForExistence(timeout: 10), "chưa về màn hình Tài liệu")
     }
 
-    /// Chạm vào khung soạn thảo (contenteditable = textView) chứa đoạn chữ `anchor`, rồi gõ vào chính khung đó.
-    /// Chạm vào đúng vị trí của đoạn chữ `anchor` bên trong khung soạn thảo (textView) chứa nó, rồi gõ qua bàn phím.
-    /// Cần chạm bằng toạ độ của textView (không phải `label.tap()` của phần tử chữ) để iOS mở phiên bàn phím.
-    private func typeIntoEditable(containing anchor: String, in web: XCUIElement, text typed: String) {
-        let label = text(containing: anchor, in: web)
-        XCTAssertTrue(label.waitForExistence(timeout: 10), "không thấy «\(anchor)»")
-        let point = CGPoint(x: label.frame.maxX - 2, y: label.frame.midY)
-        let editors = web.descendants(matching: .textView).allElementsBoundByIndex.filter { $0.frame.width > 1 && $0.frame.height > 1 }
-        let editor = editors.filter { $0.frame.contains(point) }.max { $0.frame.height < $1.frame.height }
-            ?? editors.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
-        XCTAssertNotNil(editor, "không thấy khung soạn thảo cho «\(anchor)»")
-        let spot = editor!.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: point.x - editor!.frame.minX, dy: point.y - editor!.frame.minY))
-        spot.tap()
-        // Doc: thân bài là một contenteditable đã có tiêu điểm từ script nên chạm lại không đổi tiêu điểm →
-        // bàn phím không mở. Chạm nhãn «Chỉ xem» (không gắn hành động) để bỏ tiêu điểm webview, rồi chạm lại thân
-        // bài: lần này là một lần đổi tiêu điểm thật và iOS mở bàn phím.
-        if !app.keyboards.firstMatch.waitForExistence(timeout: 4) {
-            // Chạm thanh điều hướng native (vùng tiêu đề, không phải nút) để webview nhả tiêu điểm, rồi chạm lại thân bài.
-            app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            spot.tap()
-        }
-        if !app.keyboards.firstMatch.waitForExistence(timeout: 4) { spot.doubleTap() }
-        if !app.keyboards.firstMatch.waitForExistence(timeout: 4) { spot.press(forDuration: 0.7) }
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "bàn phím không mở khi chạm vào «\(anchor)»")
-        app.typeText(typed)
-    }
-
     private func hash(_ name: String) -> String { (documentRow(name).value as? String) ?? "" }
 
+    /// Luồng đầy đủ: mở → sửa → LƯU (thành công) → đóng → tệp đổi byte → mở lại THẤY thay đổi.
     private func runFlow(name: String, original: String, step: String, typed: String, edit: (XCUIElement) -> Void) {
         checkpoint("\(step)-0-home")
         let before = hash(name)
@@ -113,23 +89,21 @@ final class Phase1FlowUITests: XCTestCase {
         let editedVisible = text(containing: typed, in: web).waitForExistence(timeout: 10)
         checkpoint("\(step)-2-edited")
         XCTAssertTrue(editedVisible, "chưa thấy chữ vừa sửa «\(typed)»")
-        saveAndExpectViewOnly(web, step: step)
+        saveAndExpectSuccess(web, step: step)
         closeDocument()
-        XCTAssertEqual(hash(name), before, "\(name) bị đổi byte sau khi bấm Lưu")
+        XCTAssertNotEqual(hash(name), before, "\(name) chưa đổi byte sau khi Lưu — lẽ ra phải ghi vào tệp")
 
-        let reopened = open(name, expect: original)
-        XCTAssertFalse(text(containing: typed, in: reopened).exists, "mở lại vẫn thấy thay đổi chưa lưu — sai với chế độ chỉ xem")
+        let reopened = open(name, expect: typed)
+        XCTAssertTrue(text(containing: typed, in: reopened).waitForExistence(timeout: 20), "mở lại KHÔNG thấy thay đổi đã lưu «\(typed)»")
         checkpoint("\(step)-4-reopened")
         closeDocument()
-        XCTAssertEqual(hash(name), before)
     }
 
-    /// Doc: luồng cổng CHỈ XEM đầy đủ (mở → xem tiếng Việt → Lưu bị từ chối → mở lại thấy bản gốc → tệp không đổi byte).
-    /// KHÔNG gõ chữ trong giao diện: thân bài Doc là một contenteditable lớn đã được script tự đặt tiêu điểm, nên
-    /// cú chạm tổng hợp của XCUITest không mở được phiên bàn phím (giới hạn đã biết của XCUITest với WKWebView — người
-    /// dùng thật chạm là mở). Việc GÕ tiếng Việt vào Doc rồi lưu/mở lại được kiểm bằng
-    /// VNOfficeMobileTests.Phase1EngineTests.testEngineRoundTripDocxVietnameseParagraph (qua đúng engine OOXMLKit).
-    func testDocxViewOnlyGateAndReopen() {
+    /// Doc: luồng mở + lưu (cổng mở). KHÔNG gõ chữ trong giao diện: thân bài Doc là một contenteditable lớn
+    /// đã được script tự đặt tiêu điểm, nên cú chạm tổng hợp của XCUITest không mở được phiên bàn phím (giới hạn
+    /// đã biết của XCUITest với WKWebView — người dùng thật chạm là mở). Việc GÕ tiếng Việt vào Doc rồi lưu/mở lại
+    /// được kiểm bằng VNOfficeMobileTests.Phase1EngineTests.testSaveCommitDeltaRoundTripDocx (qua engine OOXMLKit + saveCommit).
+    func testDocxOpenGateOpenAndSaveAvailable() {
         let name = "Mẫu - Báo cáo.docx", original = "BÁO CÁO TỔNG KẾT NĂM 2026"
         checkpoint("docx-0-home")
         let before = hash(name)
@@ -137,40 +111,42 @@ final class Phase1FlowUITests: XCTestCase {
         let web = open(name, expect: original)
         XCTAssertTrue(text(containing: "TNHH 3T", in: web).waitForExistence(timeout: 10), "không thấy đoạn tiếng Việt có định dạng")
         checkpoint("docx-1-opened")
-        saveAndExpectViewOnly(web, step: "docx")
+        // Không sửa gì → Lưu báo "Không có thay đổi để lưu." (cổng mở, không còn từ chối chỉ-xem).
+        let save = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Lưu")).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        save.tap()
+        let noChange = text(containing: "Không có thay đổi để lưu", in: web)
+        XCTAssertTrue(noChange.waitForExistence(timeout: 20), "Lưu không-đổi phải báo «Không có thay đổi để lưu.»")
+        XCTAssertFalse(text(containing: "Không thể lưu", in: web).exists, "vẫn còn hộp thoại từ chối lưu")
+        checkpoint("docx-3-nochange")
         closeDocument()
-        XCTAssertEqual(hash(name), before, "\(name) bị đổi byte sau khi bấm Lưu")
-        _ = open(name, expect: original)
-        checkpoint("docx-4-reopened")
-        closeDocument()
-        XCTAssertEqual(hash(name), before)
+        XCTAssertEqual(hash(name), before, "\(name) không được đổi khi không sửa gì")
     }
 
-    func testXlsxOpenEditCellSaveRefusedReopen() {
+    func testXlsxOpenEditCellSaveAndReopenShowsChange() {
         runFlow(name: "Mẫu - Bảng tính.xlsx", original: "Tên hàng", step: "xlsx", typed: "Sổ tay Việt Nam") { web in
             let cell = self.text(containing: "Sổ tay da", in: web)
             XCTAssertTrue(cell.waitForExistence(timeout: 10))
             cell.doubleTap()
-            self.app.typeText(" Sổ tay Việt Nam\n")
+            self.app.typeText("Sổ tay Việt Nam\n")
         }
     }
 
-    func testPptxOpenEditSlideTextSaveRefusedReopen() {
-        runFlow(name: "Mẫu - Trình chiếu.pptx", original: "Kế hoạch kinh doanh 2027", step: "pptx", typed: "Chiến lược Việt Nam") { web in
-            // Trang chiếu: chạm lần 1 chọn khung, lần 2 (toạ độ) vào chế độ sửa rồi gõ.
+    func testPptxOpenEditSlideTextSaveAndReopenShowsChange() {
+        runFlow(name: "Mẫu - Trình chiếu.pptx", original: "Kế hoạch kinh doanh 2027", step: "pptx", typed: "Chiến lược Việt Nam 2027") { web in
             let title = self.text(containing: "Kế hoạch kinh doanh 2027", in: web)
             XCTAssertTrue(title.waitForExistence(timeout: 10))
-            title.tap()
-            self.typeIntoEditable(containing: "Kế hoạch kinh doanh 2027", in: web, text: " Chiến lược Việt Nam")
+            title.doubleTap()
+            self.app.typeText("Chiến lược Việt Nam 2027\n")
         }
     }
 
-    func testHelpExplainsViewOnlyInVietnamese() {
+    func testHelpExplainsEditSaveInVietnamese() {
         app.buttons["helpButton"].tap()
         XCTAssertTrue(app.staticTexts["Mở tài liệu trên iPhone và iPad"].waitForExistence(timeout: 5))
-        let viewOnly = app.staticTexts["Chế độ chỉ xem trên di động"]
-        for _ in 0..<4 where !viewOnly.exists { app.swipeUp() }
-        XCTAssertTrue(viewOnly.waitForExistence(timeout: 5), "Trợ giúp thiếu mục Chế độ chỉ xem")
+        let editSave = app.staticTexts["Sửa và lưu tài liệu trên di động"]
+        for _ in 0..<4 where !editSave.exists { app.swipeUp() }
+        XCTAssertTrue(editSave.waitForExistence(timeout: 5), "Trợ giúp thiếu mục Sửa và lưu tài liệu")
         checkpoint("help")
         app.buttons["Xong"].tap()
     }
