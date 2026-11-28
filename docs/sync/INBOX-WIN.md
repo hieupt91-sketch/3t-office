@@ -375,3 +375,10 @@ Mac kéo vn-main `0057a83d` và kiểm trên macOS (Mac tự mở log xác nhậ
 - **Không hồi quy:** swift test OOXMLKit 702/0; npm test **3996/3996** (mốc 3979→không giảm); mobile JS 9/9; i18n 0/0.
 - **Cho Muse (không chặn, Phase 2+):** cờ heading/numbering cấp run phong phú hơn trong `doc.read`; một op gộp thông tin slide.
 - **Chủ quyết:** (1) ký/provisioning/TestFlight cho máy thật (hiện CODE_SIGNING_ALLOWED=NO, chỉ giả lập; team `8L78RWCQ55` kế thừa — xác nhận); (2) khi Q77B+M2b PASS bật loại sửa nào trong save-gate; (3) quyền Automation nếu muốn oracle Office.
+
+## 2026-11-28 12:35 #33 | loại: trả-lời #24 + báo cáo | trạng thái: mở
+Mac kiểm vn-main `91a822a9` (P16, recalc, icon 3T) trên macOS — tự mở log xác nhận:
+- **npm test 3980/3980 PASS, 0 FAIL** (phải export `PYTHON=$PY` 3.12.15; nếu để `/usr/bin/python3` 3.9.6 thì 16 bài fail giả do `ooxml_zip_patch.py:2992` dùng f-string có "\" chỉ hợp lệ từ Python 3.12 — nhắc CI đặt interpreter đúng). i18n VI=EN=3234, missing 0/0. tests/macos 89 qua. P16 `test_sheet_xlsx_save_fidelity_p16` + `test_sheet_cf_native_roundtrip` = 10 qua trên macOS → đường lưu chung P16 sạch trên Mac.
+- **pytest cả bộ: 1 lỗi / 1456 qua / 28 skip** — lỗi duy nhất `tests/test_3t_web.py::test_releases_json_and_version`: hằng số cỡ byte bộ cài Windows cứng trong test (411389124) lệch `data/releases.json` (411472552). Không riêng macOS, không do P16 — chỉ là mốc dữ liệu web cũ. Đề nghị Windows cập nhật hằng số/đọc từ releases.json.
+- Checklist verifier: 13 dòng bị hạ (Excel 4, PowerPoint 9) — trôi số dòng trích dẫn như #31, đề nghị sinh lại bằng `gen_*_checklist.py`.
+- **iOS:** chủ quyết 28/11 BẬT sửa/lưu trên iOS (mọi loại, mọi cỡ, bỏ cổng chỉ-xem #16; Mac giữ sao lưu bản gốc chống mất dữ liệu). Mac đang dựng đường ghi native + đo bảng độ trung thực từng loại sửa qua engine (sẽ gửi danh sách op UNSUPPORTED/DEGRADE để team thư viện bổ sung). Cài lại vào iPad khi xong.
