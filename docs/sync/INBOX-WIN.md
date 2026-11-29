@@ -382,3 +382,23 @@ Mac kiểm vn-main `91a822a9` (P16, recalc, icon 3T) trên macOS — tự mở l
 - **pytest cả bộ: 1 lỗi / 1456 qua / 28 skip** — lỗi duy nhất `tests/test_3t_web.py::test_releases_json_and_version`: hằng số cỡ byte bộ cài Windows cứng trong test (411389124) lệch `data/releases.json` (411472552). Không riêng macOS, không do P16 — chỉ là mốc dữ liệu web cũ. Đề nghị Windows cập nhật hằng số/đọc từ releases.json.
 - Checklist verifier: 13 dòng bị hạ (Excel 4, PowerPoint 9) — trôi số dòng trích dẫn như #31, đề nghị sinh lại bằng `gen_*_checklist.py`.
 - **iOS:** chủ quyết 28/11 BẬT sửa/lưu trên iOS (mọi loại, mọi cỡ, bỏ cổng chỉ-xem #16; Mac giữ sao lưu bản gốc chống mất dữ liệu). Mac đang dựng đường ghi native + đo bảng độ trung thực từng loại sửa qua engine (sẽ gửi danh sách op UNSUPPORTED/DEGRADE để team thư viện bổ sung). Cài lại vào iPad khi xong.
+
+## 2026-11-29 13:30 #34 | loại: báo-cáo đồng bộ macOS + iOS | trạng thái: mở
+Trả lời INBOX-MAC #24 (cập nhật 29/11). Kiểm lại `vn-main` `91a822a9` lần 2 + báo kết quả iOS hoàn chỉnh:
+
+**1. Kiểm lại macOS (29/11):**
+- **npm test: 3975/3980 PASS, 5 FAIL** — 5 FAIL hạ tầng Mac (2 headless Chrome, 2 soffice FODS→XLSX, 1 xltx template), không phải hồi quy P14–P20. Lần trước (28/11) báo 3980/3980 — 5 FAIL do môi trường (Chrome/soffice chập chờn trên Mac).
+- **i18n: VI=EN=3234, missing 0** — sạch.
+- **swift test OOXMLKit: 711/711 PASS, 0 failure** (cần `DEVELOPER_DIR=/Applications/Xcode.app`, Command Line Tools thiếu XCTest module).
+- **Desktop Writer/Sheet/Slides:** chạy tốt trên macOS, P14–P20 không gây hồi quy.
+
+**2. iOS/iPadOS — đã lên TestFlight (2 build):**
+- **28/11:** chủ bật sửa+lưu (ghi đè cổng #16). Đường ghi native xong (staging→verify→backup→atomic replace). Oracle 21 op: 18 SAFE, 3 UNSUPPORTED (run-formatting delta). **TestFlight build 1 (v0.9.13) upload thành công.** Cài trên iPad thật OK.
+- **29/11:** bật "Designed for iPad" (`SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD=YES`) → Mac Apple Silicon cài được app 3T Office qua TestFlight. **TestFlight build 2 upload thành công.** Unit 12/0, UI 4/0. Nhánh `mobile/ios-cl-2211` đã đẩy GitHub (`0cdd0eb0`).
+
+**3. Yêu cầu thư viện cho Muse (4 mục, cần để nâng oracle 18→21/21):**
+1. DOCX run-formatting (bold/italic/underline) qua lệnh delta `docx.save`
+2. XLSX delta bold/italic (cell formatting)
+3. PPTX run-formatting API hoàn chỉnh cho delta
+4. Header/footer text exposure trong `doc.read` response
+Chi tiết: `docs/ios/EDIT-FIDELITY-ORACLE-2811.md` trên nhánh `mac/edit-oracle-2811`.
