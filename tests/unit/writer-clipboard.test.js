@@ -168,5 +168,53 @@ export async function runWriterClipboardTests() {
     }
   });
 
+  await test("INT-01: Dán HTML giàu định dạng từ 3T Sheet chỉ chèn 1 bảng (preventDefault đồng bộ)", async () => {
+    // Tái hiện đường code dán chéo app: HTML kiểu 3T Sheet có mso-number-format nhưng
+    // KHÔNG có khối <style> => _pasteEventHandler đi vào nhánh đọc clipboard hệ thống (await).
+    // Trước khi sửa, preventDefault() nằm SAU await nên trình duyệt đã tự dán mặc định 1 bảng,
+    // cộng với lần chèn tường minh thành 2 bảng (bug INT-01). Sau khi sửa, preventDefault phải
+    // chạy ĐỒNG BỘ trước await để chỉ còn đúng 1 bảng.
+    const pasteAdapter = Object.create(WriterAdapter.prototype);
+    const noopRoot = { addEventListener() {} };
+    pasteAdapter.headerDom = noopRoot;
+    pasteAdapter.bodyDom = noopRoot;
+    pasteAdapter.footerDom = noopRoot;
+    pasteAdapter._clipboardMemory = null;
+
+    let prevented = false;
+    let insertCount = 0;
+    let nativeReadCalled = false;
+    let preventedBeforeNativeRead = null;
+    pasteAdapter._insertClipboardContent = () => { insertCount += 1; return true; };
+    pasteAdapter._readClipboardFromSystem = async () => {
+      nativeReadCalled = true;
+      preventedBeforeNativeRead = prevented;
+      return null;
+    };
+    pasteAdapter._bindClipboardEvents();
+
+    const sheetHtml = '<table style="border-collapse:collapse"><tr>'
+      + '<td style="mso-number-format:\'0.00\'" x:num="1">1,00</td><td>B</td></tr></table>';
+    const event = {
+      clipboardData: {
+        types: ["text/html", "text/plain"],
+        getData(type) {
+          if (type === "text/html") return sheetHtml;
+          if (type === "text/plain") return "1,00\tB";
+          return "";
+        }
+      },
+      preventDefault() { prevented = true; }
+    };
+
+    const promise = pasteAdapter._pasteEventHandler(event);
+    // ĐỒNG BỘ (ngay sau khi gọi, trước await): preventDefault phải đã được gọi.
+    assert.equal(prevented, true, "preventDefault phải gọi đồng bộ trước mọi await để chặn thao tác dán mặc định của trình duyệt (nếu không sẽ thành 2 bảng)");
+    await promise;
+    assert.equal(nativeReadCalled, true, "HTML Sheet có mso nhưng không có <style> phải đọc clipboard hệ thống (đi vào nhánh await)");
+    assert.equal(preventedBeforeNativeRead, true, "preventDefault phải xảy ra TRƯỚC khi đọc clipboard bất đồng bộ");
+    assert.equal(insertCount, 1, "Một sự kiện dán chỉ chèn nội dung đúng 1 lần (1 bảng), không nhân đôi");
+  });
+
   return results;
 }

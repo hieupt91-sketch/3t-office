@@ -22228,6 +22228,12 @@ export class WriterAdapter {
         eventHtml = this._clipboardMemory.html || "";
         eventText = this._clipboardMemory.text || "";
       }
+      // INT-01: preventDefault() PHẢI gọi ĐỒNG BỘ (trước mọi await) khi chính sự kiện
+      // đã mang nội dung dán được. Nếu đợi đọc clipboard hệ thống (await) rồi mới
+      // preventDefault, trình duyệt đã tự chạy thao tác dán mặc định của nó trước đó —
+      // cộng thêm lần chèn tường minh bên dưới thành 2 bảng/đoạn giống hệt (bug nhân đôi
+      // khi dán giàu định dạng từ 3T Sheet có mso-number-format, không có khối <style>).
+      if ((eventHtml || eventText) && event?.preventDefault) event.preventDefault();
       if (globalThis.window?.__vnoClipboardDiagnostics) console.info("__VNO_CLIPBOARD_DIAG__" + JSON.stringify({ phase: "writer-paste-event", types: Array.from(clipboard?.types || []), textLength: eventText.length, htmlLength: eventHtml.length, htmlHasStyle: /<style\b/i.test(eventHtml) }));
       const needsNativeHtml = !eventHtml || (/\bMso[a-z0-9_-]+\b/i.test(eventHtml) && !/<style\b/i.test(eventHtml));
       const native = needsNativeHtml ? await this._readClipboardFromSystem() : null;
