@@ -23789,7 +23789,12 @@ def _writer_offset_num_ids(xml: str, offset: int) -> str:
 
 def _merge_writer_numbering(source_numbering: str, converted_numbering: str, offset: int) -> str:
     """W35b: numbering.xml = nguồn + abstractNum/num của LibreOffice với id dời +offset (đoạn chưa sửa dùng numPr
-    nguồn → đúng lvlText/ind của Word; đoạn mới/sửa vẫn trỏ vào danh sách LibreOffice đã dời)."""
+    nguồn → đúng lvlText/ind của Word; đoạn mới/sửa vẫn trỏ vào danh sách LibreOffice đã dời).
+
+    DOC-S01 (P0, mất dữ liệu): mỗi lần Lưu-khi-đã-sửa, source_docx chính là bản đã lưu lần trước nên đã chứa các
+    abstractNum/num đã dời (id >= offset) từ lần gộp trước. Phải THAY các khối đã dời cũ bằng bản mới (lọc bỏ khối
+    nguồn có id trùng với khối converted sắp chèn) thay vì chèn thêm — nếu không numbering.xml phình tuyến tính mỗi
+    lần lưu tới mức .docx không mở lại được. Lọc-rồi-chèn bảo đảm round-trip idempotent."""
     abstract_re = re.compile(r"<w:abstractNum\b[^>]*>[\s\S]*?</w:abstractNum\s*>", re.IGNORECASE)
     num_re = re.compile(r"<w:num\b(?![A-Za-z])[^>]*>[\s\S]*?</w:num\s*>", re.IGNORECASE)
     shifted_abstract = [
@@ -23802,7 +23807,26 @@ def _merge_writer_numbering(source_numbering: str, converted_numbering: str, off
                           else f"{m.group(4)}{int(m.group(5)) + offset}{m.group(6)}"), block)
         for block in num_re.findall(converted_numbering)
     ]
+
+    def _abstract_id(block: str) -> int | None:
+        m = re.search(r'w:abstractNumId="(\d+)"', block)
+        return int(m.group(1)) if m else None
+
+    def _num_id(block: str) -> int | None:
+        m = re.match(r'<w:num\b[^>]*?\bw:numId="(\d+)"', block, re.IGNORECASE)
+        return int(m.group(1)) if m else None
+
+    incoming_abstract_ids = {i for i in (_abstract_id(b) for b in shifted_abstract) if i is not None}
+    incoming_num_ids = {i for i in (_num_id(b) for b in shifted_num) if i is not None}
+
+    # DOC-S01: bỏ các khối đã dời từ lần Lưu trước (id trùng với khối sắp chèn) để không gộp trùng vô hạn.
     out = source_numbering
+    if incoming_abstract_ids:
+        out = abstract_re.sub(
+            lambda m: "" if _abstract_id(m.group(0)) in incoming_abstract_ids else m.group(0), out)
+    if incoming_num_ids:
+        out = num_re.sub(lambda m: "" if _num_id(m.group(0)) in incoming_num_ids else m.group(0), out)
+
     first_num = re.search(r"<w:num\b(?![A-Za-z])", out, re.IGNORECASE)
     insert_abstract_at = first_num.start() if first_num else out.rfind("</w:numbering>")
     if insert_abstract_at < 0:
