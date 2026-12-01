@@ -340,6 +340,7 @@ import { runSlidesP15SaveFidelityTests } from "./unit/slides-p15-save-fidelity.t
 import { runDocumentFontStackTests } from "./unit/document-font-stack.test.js";
 import { runSlides23110Tests } from "./unit/slides-2-3110.test.js";
 import { runSlidesP19ViewTests } from "./unit/slides-p19-view.test.js";
+import { runWriterFontColorPaletteTests } from "./unit/writer-font-color-palette.test.js";
 
 async function runAll() {
   console.log("==================================================");
@@ -689,7 +690,8 @@ async function runAll() {
     { title: "279. Unit Tests — Q84 Sửa 4 lỗi giao diện từ đợt rà Q81", runner: runQ84UiPolishTests },
     { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests },
     { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests },
-    { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests }
+    { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests },
+    { title: "283. Unit Tests — U-L2 Bảng chọn Màu chữ (Split Color Picker) cho VN Writer", runner: runWriterFontColorPaletteTests }
   ];
 
   for (const suite of suites) {

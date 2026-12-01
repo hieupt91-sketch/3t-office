@@ -9501,10 +9501,20 @@ export class WriterAdapter {
         dispatchResult = true;
         break;
 
-      case "writer.color.text":
-        document.execCommand("foreColor", false, args || "#dc2626");
+      case "writer.color.text": {
+        const chosen = (typeof args === "string" && args.trim()) ? args.trim() : (this._currentFontColor || "#dc2626");
+        if (chosen === "auto" || chosen === "automatic") {
+          const defaultStyle = typeof window !== "undefined" ? window.getComputedStyle?.(this.bodyDom) : null;
+          document.execCommand("foreColor", false, defaultStyle?.color || "#000000");
+          this._currentFontColor = "auto";
+        } else {
+          document.execCommand("foreColor", false, chosen);
+          this._currentFontColor = chosen;
+        }
+        globalCommandBus?.updateState?.("writer.color.text", { currentColor: this._currentFontColor });
         dispatchResult = true;
         break;
+      }
 
       case "writer.color.highlight":
         document.execCommand("hiliteColor", false, args || "#ffcd00");

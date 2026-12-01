@@ -2136,5 +2136,34 @@ export const viStrings = {
     fillMonths: "Điền tháng",
     fillYears: "Điền năm",
     flashFill: "Điền nhanh"
+  },
+  colorPicker: {
+    automatic: "Tự động",
+    themeColors: "Màu chủ đề",
+    standardColors: "Màu chuẩn",
+    recentColors: "Màu vừa dùng",
+    moreColors: "Màu khác…",
+    paletteLabel: "Bảng chọn màu",
+    openPalette: "Mở bảng chọn màu",
+    customTitle: "Màu tùy chỉnh",
+    customHexLabel: "Mã màu Hex:",
+    customPickLabel: "Chọn màu:",
+    customPreview: "Xem trước",
+    customInvalidHex: "Nhập mã màu hex hợp lệ (ví dụ #DC2626).",
+    apply: "Áp dụng",
+    cancel: "Hủy",
+    close: "Đóng",
+    colorNames: {
+      darkRed: "Đỏ sẫm",
+      red: "Đỏ",
+      orange: "Cam",
+      yellow: "Vàng",
+      lightGreen: "Xanh lá nhạt",
+      green: "Xanh lá",
+      lightBlue: "Xanh da trời",
+      blue: "Xanh dương",
+      darkBlue: "Xanh dương đậm",
+      purple: "Tím"
+    }
   }
 };

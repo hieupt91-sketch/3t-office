@@ -3,7 +3,13 @@
  * Quản lý kết cấu Ribbon động theo app context và cơ chế tự co giãn (adaptive scaling) chuẩn Office
  */
 
-import { createCommandButton, createSelect, createDropdownButton, closeActiveDropdown } from "../ui-kit/components.js";
+import {
+  createCommandButton,
+  createSelect,
+  createDropdownButton,
+  createSplitColorButton,
+  closeActiveDropdown
+} from "../ui-kit/components.js";
 import { t } from "../i18n/i18n.js";
 import { ICONS } from "../ui-kit/icons.js";
 import { globalCommandBus } from "../commands/command-bus.js";
@@ -281,43 +287,58 @@ export class RibbonHost {
       itemsEl.setAttribute("aria-label", group.label);
 
       const isShowGroup = groupId === "show";
-
-      // Render items trong group
-      group.items.forEach(item => {
-        if (item.type === "about-button" || item.action === "about") {
+      const renderLeafItem = (leaf) => {
+        if (leaf.type === "about-button" || leaf.action === "about") {
           const btn = createCommandButton({
             commandId: "common.help.about",
-            isLarge: item.isLarge ?? true,
-            iconOnly: item.iconOnly,
-            customLabel: item.label || t("common.help.about") || "Giới thiệu 3T Office",
+            isLarge: leaf.isLarge ?? true,
+            iconOnly: leaf.iconOnly,
+            customLabel: leaf.label || t("common.help.about") || "Giới thiệu 3T Office",
             customIcon: "help"
           });
           btn.addEventListener("click", () => showAboutDialog());
-          itemsEl.appendChild(btn);
-        } else if (item.type === "button" || item.type === "checkbox") {
-          itemsEl.appendChild(createCommandButton({
-            commandId: item.commandId,
-            isLarge: item.isLarge,
-            iconOnly: item.iconOnly,
-            customLabel: item.label,
-            customIcon: item.icon,
-            customAriaLabel: item.ariaLabelKey ? t(item.ariaLabelKey) : item.ariaLabel,
-            isCheckbox: item.isCheckbox || item.type === "checkbox" || isShowGroup
-          }));
-        } else if (item.type === "dropdown") {
-          itemsEl.appendChild(createDropdownButton({
-            id: item.id,
-            label: item.labelKey ? t(item.labelKey, item.label) : item.label,
-            labelKey: item.labelKey,
-            icon: item.icon,
-            isLarge: item.isLarge,
-            iconOnly: item.iconOnly,
-            ariaLabel: item.ariaLabel,
-            items: item.items
-          }));
-        } else if (item.type === "select") {
-          itemsEl.appendChild(createSelect(item));
-        } else if (item.type === "column") {
+          return btn;
+        }
+        if (leaf.type === "dropdown") {
+          return createDropdownButton({
+            id: leaf.id,
+            label: leaf.labelKey ? t(leaf.labelKey, leaf.label) : leaf.label,
+            labelKey: leaf.labelKey,
+            icon: leaf.icon,
+            isLarge: leaf.isLarge,
+            iconOnly: leaf.iconOnly,
+            ariaLabel: leaf.ariaLabel,
+            items: leaf.items
+          });
+        }
+        if (leaf.type === "splitButton") {
+          return createSplitColorButton({
+            commandId: leaf.commandId,
+            label: leaf.labelKey ? t(leaf.labelKey, leaf.label) : leaf.label,
+            labelKey: leaf.labelKey,
+            icon: leaf.icon,
+            defaultColor: leaf.defaultColor,
+            ariaLabel: leaf.ariaLabelKey ? t(leaf.ariaLabelKey) : leaf.ariaLabel,
+            themeColors: leaf.themeColors
+          });
+        }
+        if (leaf.type === "select") {
+          return createSelect(leaf);
+        }
+        return createCommandButton({
+          commandId: leaf.commandId,
+          isLarge: leaf.isLarge,
+          iconOnly: leaf.iconOnly,
+          customLabel: leaf.label,
+          customIcon: leaf.icon,
+          customAriaLabel: leaf.ariaLabelKey ? t(leaf.ariaLabelKey) : leaf.ariaLabel,
+          isCheckbox: leaf.isCheckbox || leaf.type === "checkbox" || isShowGroup
+        });
+      };
+
+      // Render items trong group
+      group.items.forEach(item => {
+        if (item.type === "column") {
           const colEl = document.createElement("div");
           colEl.className = "vno-ribbon-group-column";
           item.items.forEach(subItem => {
@@ -325,56 +346,16 @@ export class RibbonHost {
               const rowEl = document.createElement("div");
               rowEl.className = "vno-ribbon-group-row";
               subItem.items.forEach(rowItem => {
-                if (rowItem.type === "select") {
-                  rowEl.appendChild(createSelect(rowItem));
-                } else if (rowItem.type === "dropdown") {
-                  rowEl.appendChild(createDropdownButton({
-                    id: rowItem.id,
-                    label: rowItem.labelKey ? t(rowItem.labelKey, rowItem.label) : rowItem.label,
-                    labelKey: rowItem.labelKey,
-                    icon: rowItem.icon,
-                    isLarge: rowItem.isLarge,
-                    iconOnly: rowItem.iconOnly,
-                    ariaLabel: rowItem.ariaLabel,
-                    items: rowItem.items
-                  }));
-                } else {
-                  rowEl.appendChild(createCommandButton({
-                    commandId: rowItem.commandId,
-                    isLarge: rowItem.isLarge,
-                    iconOnly: rowItem.iconOnly,
-                    customLabel: rowItem.label,
-                    customIcon: rowItem.icon,
-                    isCheckbox: rowItem.isCheckbox || rowItem.type === "checkbox" || isShowGroup
-                  }));
-                }
+                rowEl.appendChild(renderLeafItem(rowItem));
               });
               colEl.appendChild(rowEl);
-            } else if (subItem.type === "dropdown") {
-              colEl.appendChild(createDropdownButton({
-                id: subItem.id,
-                label: subItem.labelKey ? t(subItem.labelKey, subItem.label) : subItem.label,
-                labelKey: subItem.labelKey,
-                icon: subItem.icon,
-                isLarge: subItem.isLarge,
-                iconOnly: subItem.iconOnly,
-                ariaLabel: subItem.ariaLabel,
-                items: subItem.items
-              }));
-            } else if (subItem.type === "select") {
-              colEl.appendChild(createSelect(subItem));
             } else {
-              colEl.appendChild(createCommandButton({
-                commandId: subItem.commandId,
-                isLarge: subItem.isLarge,
-                iconOnly: subItem.iconOnly,
-                customLabel: subItem.label,
-                customIcon: subItem.icon,
-                isCheckbox: subItem.isCheckbox || subItem.type === "checkbox" || isShowGroup
-              }));
+              colEl.appendChild(renderLeafItem(subItem));
             }
           });
           itemsEl.appendChild(colEl);
+        } else {
+          itemsEl.appendChild(renderLeafItem(item));
         }
       });
 

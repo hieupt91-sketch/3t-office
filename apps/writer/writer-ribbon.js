@@ -121,7 +121,7 @@ export const WRITER_RIBBON_TABS = [
                   { type: "button", commandId: "writer.format.textEffects", iconOnly: true },
                   { type: "button", commandId: "writer.text.clearFormat", iconOnly: true },
                   { type: "button", commandId: "writer.color.highlight", iconOnly: true },
-                  { type: "button", commandId: "writer.color.text", iconOnly: true }
+                  { type: "splitButton", commandId: "writer.color.text", iconOnly: true, defaultColor: "#dc2626" }
                 ]
               }
             ]

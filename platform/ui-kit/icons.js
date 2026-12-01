@@ -160,7 +160,7 @@ export const ICONS = {
   subscript: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#0F172A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="5" x2="13" y2="17"/><line x1="13" y1="5" x2="4" y2="17"/><path d="M16 14.5c.2-.9 1-1.5 2-1.5 1.1 0 2 .8 2 1.8 0 1.2-1.2 2-2.2 2.8l-1.8 1.4h4" stroke-width="1.8"/></svg>`,
   superscript: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#0F172A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="13" y2="19"/><line x1="13" y1="7" x2="4" y2="19"/><path d="M16 5.5c.2-.9 1-1.5 2-1.5 1.1 0 2 .8 2 1.8 0 1.2-1.2 2-2.2 2.8l-1.8 1.4h4" stroke-width="1.8"/></svg>`,
   clearFormat: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none"><path d="M3 3l18 18M7 7l5-5 7 7-5 5" stroke="#EF4444" stroke-width="2"/><path d="M2 20h14" stroke="#475569" stroke-width="2"/></svg>`,
-  colorText: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path d="M6 17l6-13 6 13M8 13h8" stroke="#0F172A" stroke-width="2"/><rect x="2" y="19" width="20" height="3" rx="1" fill="#C01E17"/></svg>`,
+  colorText: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path d="M6 17l6-13 6 13M8 13h8" stroke="#0F172A" stroke-width="2"/><rect x="2" y="19" width="20" height="3" rx="1" fill="#C01E17" data-color-indicator="true"/></svg>`,
   colorHighlight: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path d="M9 11l-6 6v3h3l6-6" stroke="#D97706" stroke-width="1.8"/><path d="M22 7l-5-5-7 7 5 5 7-7z" fill="#FCD34D" stroke="#D97706" stroke-width="1.2"/><rect x="2" y="19" width="20" height="3" rx="1" fill="#F5B800"/></svg>`,
 
   // Căn lề & Đoạn văn

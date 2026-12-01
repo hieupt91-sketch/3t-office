@@ -2153,5 +2153,34 @@ export const enStrings = {
     fillMonths: "Fill Months",
     fillYears: "Fill Years",
     flashFill: "Flash Fill"
+  },
+  colorPicker: {
+    automatic: "Automatic",
+    themeColors: "Theme Colors",
+    standardColors: "Standard Colors",
+    recentColors: "Recent Colors",
+    moreColors: "More Colors…",
+    paletteLabel: "Color Palette",
+    openPalette: "Open color palette",
+    customTitle: "Custom Color",
+    customHexLabel: "Hex color:",
+    customPickLabel: "Pick color:",
+    customPreview: "Preview",
+    customInvalidHex: "Enter a valid hex color (for example #DC2626).",
+    apply: "Apply",
+    cancel: "Cancel",
+    close: "Close",
+    colorNames: {
+      darkRed: "Dark Red",
+      red: "Red",
+      orange: "Orange",
+      yellow: "Yellow",
+      lightGreen: "Light Green",
+      green: "Green",
+      lightBlue: "Light Blue",
+      blue: "Blue",
+      darkBlue: "Dark Blue",
+      purple: "Purple"
+    }
   }
 };
