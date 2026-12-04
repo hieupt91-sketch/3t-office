@@ -6,6 +6,7 @@
 import { runCommandBusTests } from "./unit/command-bus.test.js";
 import { runSaveExternalChangeTests } from "./unit/save-external-change.test.js";
 import { runWriterInteractiveRulerTests } from "./unit/writer-interactive-ruler.test.js";
+import { runWriterFloatImageXmlnsTests } from "./unit/writer-float-image-xmlnsa.test.js";
 import { runWriterNavigationPaneTests } from "./unit/writer-nav-pane.test.js";
 import { runNumericDialogValidationTests } from "./unit/numeric-dialog-validation.test.js";
 import { runAdapterMappingTests } from "./unit/adapter-mapping.test.js";
@@ -630,6 +631,7 @@ async function runAll() {
     { title: "233b. Unit Tests — Sheet cảnh báo hàm chưa có ở phiên bản cũ", runner: runSheetLegacyFunctionWarningTests },
     { title: "233. Unit Tests — Shared Context Menu & Submenus (Doc & Sheet)", runner: runContextMenuUnitTests },
     { title: "234. Unit Tests — VN Writer interactive ruler", runner: runWriterInteractiveRulerTests },
+    { title: "RT-DOC-01 Unit Tests — Writer float image DOCX XML namespace safety", runner: runWriterFloatImageXmlnsTests },
     { title: "235. Unit Tests — Sheet auto-fit date/time on default column & currency symbol on status bar", runner: runSheetOverlapAutofitStatusTests },
     { title: "236. Unit Tests — Sheet Formula IntelliSense, Vietnamese hints & Composing visual", runner: runSheetFormulaHintsTests },
     { title: "237. Unit Tests — Sheet payload P2 equivalence and legacy rollback", runner: runSheetPayloadP2EquivalenceTests },

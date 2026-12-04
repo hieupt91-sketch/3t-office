@@ -1,11 +1,19 @@
 import unittest
+import xml.etree.ElementTree as ET
 
-from adapters.libreoffice.common.ooxml_zip_patch import _writer_restore_created_image_layout
+from adapters.libreoffice.common.ooxml_zip_patch import (
+    _writer_repair_float_drawing_namespaces,
+    _writer_restore_created_image_layout,
+)
 
 
 def drawing(name: str) -> str:
     return (
-        '<wp:inline distT="0" distB="0" distL="0" distR="0">'
+        '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'distT="0" distB="0" distL="0" distR="0">'
         '<wp:extent cx="533400" cy="304800"/>'
         '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
         f'<wp:docPr id="1" name="{name}"/>'
@@ -16,6 +24,41 @@ def drawing(name: str) -> str:
 
 
 class WriterCreatedImageLayoutTests(unittest.TestCase):
+    def test_existing_float_anchor_gets_namespaces_without_payload_change(self):
+        xml = (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:p><w:r><w:drawing><wp:anchor>'
+            '<wp:extent cx="533400" cy="304800"/>'
+            '<a:graphic><a:graphicData><pic:pic/></a:graphicData></a:graphic>'
+            '</wp:anchor></w:drawing></w:r></w:p></w:document>'
+        )
+        reference = drawing("inline-reference")
+
+        result = _writer_repair_float_drawing_namespaces(xml, reference)
+
+        ET.fromstring(result)
+        self.assertIn('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"', result)
+        self.assertIn('xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"', result)
+        self.assertIn('<wp:extent cx="533400" cy="304800"/>', result)
+        self.assertIn('<a:graphic><a:graphicData><pic:pic/></a:graphicData></a:graphic>', result)
+
+    def test_restored_float_copies_inline_drawing_namespaces_and_is_wellformed(self):
+        xml = (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f'<w:p><w:r><w:drawing>{drawing("float")}</w:drawing></w:r></w:p>'
+            '</w:document>'
+        )
+        source = '<img src="float.png" data-vno-wrap="square" data-vno-layout-edited="true">'
+
+        result = _writer_restore_created_image_layout(xml, source)
+
+        ET.fromstring(result)
+        drawing_start = result.index("<w:drawing")
+        drawing_block = result[drawing_start:result.index("</w:drawing>", drawing_start)]
+        self.assertIn('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"', drawing_block)
+        self.assertIn('xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"', drawing_block)
+        self.assertIn('xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"', drawing_block)
+
     def test_restores_wrap_and_named_page_position(self):
         xml = (
             f"<w:document>{drawing('one')}{drawing('two')}"

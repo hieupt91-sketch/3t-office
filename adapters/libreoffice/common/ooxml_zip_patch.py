@@ -25404,6 +25404,9 @@ def postprocess_writer_docx(
     # CSS restoration can reintroduce pageBreakBefore on an empty paragraph
     # immediately before a source manual break, so collapse only after that pass.
     new_xml = _writer_collapse_consecutive_page_breaks(new_xml, original_xml)
+    # RT-DOC-01: source float anchors can be copied under a converted document
+    # root that lacks the inline path's local DrawingML namespace declarations.
+    new_xml = _writer_repair_float_drawing_namespaces(new_xml, original_xml)
     if new_xml != converted_xml:
         replacements["word/document.xml"] = new_xml.encode("utf-8")
 
@@ -26706,6 +26709,79 @@ def _writer_restore_created_vertical_alignment(document_xml: str, source_html: s
     return document_xml
 
 
+_WRITER_DRAWING_NS_FALLBACKS = {
+    "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
+    "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+    "wpg": "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+}
+_WRITER_XMLNS_DECL_RE = re.compile(
+    r"(?P<decl>\s+xmlns(?::(?P<prefix>[A-Za-z_][\w.-]*))?\s*=\s*"
+    r"(?P<quote>[\"'])(?P<uri>.*?)(?P=quote))",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _writer_drawing_namespace_declarations(reference_xml: str) -> dict[str, str]:
+    """Reuse namespace declarations from the valid inline DrawingML path first."""
+    declarations: dict[str, str] = {}
+    contexts: list[str] = []
+    inline = re.search(
+        r"<wp:inline\b[\s\S]*?</wp:inline\s*>", reference_xml or "", re.IGNORECASE,
+    )
+    root = re.search(r"<w:document\b[^>]*>", reference_xml or "", re.IGNORECASE)
+    if inline:
+        contexts.append(inline.group(0))
+    if root:
+        contexts.append(root.group(0))
+    contexts.append(reference_xml or "")
+    for context in contexts:
+        for match in _WRITER_XMLNS_DECL_RE.finditer(context):
+            prefix = (match.group("prefix") or "").lower()
+            if prefix and prefix not in declarations:
+                declarations[prefix] = match.group("decl").strip()
+    for prefix, uri in _WRITER_DRAWING_NS_FALLBACKS.items():
+        declarations.setdefault(prefix, f'xmlns:{prefix}="{uri}"')
+    return declarations
+
+
+def _writer_repair_float_drawing_namespaces(
+    document_xml: str, reference_xml: str | None = None,
+) -> str:
+    """Keep float drawings namespace-safe without changing DrawingML payloads."""
+    declarations = _writer_drawing_namespace_declarations(reference_xml or document_xml)
+
+    def repair(match: re.Match) -> str:
+        drawing = match.group(0)
+        if not re.search(r"<wp:anchor\b", drawing, re.IGNORECASE):
+            return drawing
+        opening = re.match(r"<w:drawing\b[^>]*>", drawing, re.IGNORECASE)
+        if not opening:
+            return drawing
+        missing: list[str] = []
+        for prefix, declaration in declarations.items():
+            if not re.search(rf"(?<![\w.-]){re.escape(prefix)}:", drawing, re.IGNORECASE):
+                continue
+            if re.search(rf"\bxmlns:{re.escape(prefix)}\s*=", drawing, re.IGNORECASE):
+                continue
+            missing.append(declaration)
+        if not missing:
+            return drawing
+        opening_xml = opening.group(0)
+        opening_xml = opening_xml[:-1] + "".join(f" {item}" for item in missing) + ">"
+        return opening_xml + drawing[opening.end():]
+
+    return re.sub(
+        r"<w:drawing\b[^>]*>[\s\S]*?</w:drawing\s*>",
+        repair,
+        document_xml,
+        flags=re.IGNORECASE,
+    )
+
+
 def _writer_restore_created_image_layout(document_xml: str, source_html: str) -> str:
     """Restore Writer image wrap and page-position choices lost by HTML import.
 
@@ -26720,6 +26796,7 @@ def _writer_restore_created_image_layout(document_xml: str, source_html: str) ->
         match = re.search(rf"\b{re.escape(name)}\s*=\s*([\"'])(.*?)\1", attrs, re.IGNORECASE | re.DOTALL)
         return html.unescape(match.group(2)) if match else ""
 
+    namespace_reference_xml = document_xml
     replacements: list[tuple[int, int, str]] = []
     page = re.search(r"<w:sectPr\b[^>]*>[\s\S]*?</w:sectPr\s*>", document_xml, re.IGNORECASE)
     page_size = re.search(r"<w:pgSz\b([^>]*)/?>", page.group(0), re.IGNORECASE) if page else None
@@ -26807,7 +26884,7 @@ def _writer_restore_created_image_layout(document_xml: str, source_html: str) ->
 
     for start, end, replacement in reversed(replacements):
         document_xml = document_xml[:start] + replacement + document_xml[end:]
-    return document_xml
+    return _writer_repair_float_drawing_namespaces(document_xml, namespace_reference_xml)
 
 
 class _WriterExportListParser(HTMLParser):
