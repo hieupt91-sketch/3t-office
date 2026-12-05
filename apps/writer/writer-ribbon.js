@@ -4,6 +4,7 @@
  */
 
 import { t } from "../../platform/i18n/i18n.js";
+import { WRITER_LIST_GALLERY } from "./writer-list-gallery.js";
 
 export const WRITER_RIBBON_TABS = [
   {
@@ -141,8 +142,24 @@ export const WRITER_RIBBON_TABS = [
               {
                 type: "row",
                 items: [
-                  { type: "button", commandId: "writer.list.bullet", iconOnly: true },
-                  { type: "button", commandId: "writer.list.numbered", iconOnly: true },
+                  {
+                    type: "dropdown",
+                    id: "writer.list.bullet",
+                    commandId: "writer.list.bullet",
+                    icon: "listBullet",
+                    iconOnly: true,
+                    ariaLabel: "Thư viện dấu đầu dòng",
+                    items: WRITER_LIST_GALLERY.bullet
+                  },
+                  {
+                    type: "dropdown",
+                    id: "writer.list.numbered",
+                    commandId: "writer.list.numbered",
+                    icon: "listNumber",
+                    iconOnly: true,
+                    ariaLabel: "Thư viện đánh số",
+                    items: WRITER_LIST_GALLERY.numbering
+                  },
                   {
                     type: "dropdown",
                     id: "writer.para.multilevelList",

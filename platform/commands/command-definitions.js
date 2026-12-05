@@ -146,6 +146,7 @@ export const WRITER_COMMANDS = [
   { id: "writer.para.firstLineIndent", category: "paragraph", label: "Thụt đầu dòng", icon: "indentInc", tooltip: "Đặt khoảng thụt của dòng đầu đoạn văn" },
   { id: "writer.list.bullet", category: "paragraph", label: "Dấu đầu dòng", shortcut: "Ctrl+Shift+L", icon: "listBullet", tooltip: "Tạo danh sách dấu chấm tròn (Ctrl+Shift+L)", isToggle: true },
   { id: "writer.list.numbered", category: "paragraph", label: "Đánh số", icon: "listNumber", tooltip: "Tạo danh sách đánh số thứ tự", isToggle: true },
+  { id: "writer.list.none", category: "paragraph", label: "Không", icon: "clearFormat", tooltip: "Bỏ dấu đầu dòng và đánh số khỏi đoạn đang chọn" },
   { id: "writer.list.restartNumbering", category: "paragraph", label: "Đánh số lại từ 1", icon: "listNumber", tooltip: "Bắt đầu lại việc đánh số thứ tự từ 1" },
   { id: "writer.list.continueNumbering", category: "paragraph", label: "Tiếp tục đánh số", icon: "listNumber", tooltip: "Tiếp tục đánh số từ danh sách trước đó" },
   { id: "writer.para.multilevelList", category: "paragraph", label: "Danh sách đa cấp", icon: "listMultilevel", tooltip: "Danh sách nhiều cấp (1. / 1.1. / 1.1.1., 1. / a. / i., Điều / Khoản / Điểm)" },

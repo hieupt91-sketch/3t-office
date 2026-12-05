@@ -58,6 +58,14 @@ function resolveGroupIcon(groupId, label) {
   return ICONS.chevronDown || `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="12" cy="12" r="4"/></svg>`;
 }
 
+function localizeDropdownItems(items = []) {
+  return items.map(item => ({
+    ...item,
+    label: item.labelKey ? t(item.labelKey, item.label) : item.label,
+    items: Array.isArray(item.items) ? localizeDropdownItems(item.items) : item.items
+  }));
+}
+
 export class RibbonHost {
   /**
    * @param {HTMLElement} container
@@ -308,7 +316,7 @@ export class RibbonHost {
             isLarge: leaf.isLarge,
             iconOnly: leaf.iconOnly,
             ariaLabel: leaf.ariaLabel,
-            items: leaf.items
+            items: localizeDropdownItems(leaf.items)
           });
         }
         if (leaf.type === "splitButton") {

@@ -258,7 +258,28 @@ const WRITER_MULTILEVEL_BY_CLASS = Object.fromEntries(
 const WRITER_MULTILEVEL_BY_STYLE = Object.fromEntries(
   Object.values(WRITER_MULTILEVEL_PRESETS).map((preset) => [preset.styleName, preset.className])
 );
-const WRITER_LIST_STYLE_NAMES = new Set(["LBullet", "LNumber", ...Object.keys(WRITER_MULTILEVEL_BY_STYLE)]);
+const WRITER_LIST_GALLERY_PRESETS = Object.freeze({
+  disc: { kind: "bullet", className: "vno-list-bullet-disc", styleName: "LBulletDisc", cssType: "disc" },
+  square: { kind: "bullet", className: "vno-list-bullet-square", styleName: "LBulletSquare", cssType: "square" },
+  dash: { kind: "bullet", className: "vno-list-bullet-dash", styleName: "LBulletDash", cssType: '"– "', bullet: "–" },
+  arrow: { kind: "bullet", className: "vno-list-bullet-arrow", styleName: "LBulletArrow", cssType: '"→ "', bullet: "→" },
+  "decimal-period": { kind: "number", className: "vno-list-number-decimal-period", styleName: "LNumberDecimalPeriod", cssType: "decimal", type: "1", format: "1", suffix: "." },
+  "decimal-paren": { kind: "number", className: "vno-list-number-decimal-paren", styleName: "LNumberDecimalParen", cssType: "none", type: "1", format: "1", suffix: ")", counterStyle: "decimal" },
+  "lower-alpha-paren": { kind: "number", className: "vno-list-number-lower-alpha-paren", styleName: "LNumberLowerAlphaParen", cssType: "none", type: "a", format: "a", suffix: ")", counterStyle: "lower-alpha" },
+  "lower-roman-period": { kind: "number", className: "vno-list-number-lower-roman-period", styleName: "LNumberLowerRomanPeriod", cssType: "lower-roman", type: "i", format: "i", suffix: "." },
+  "upper-alpha-period": { kind: "number", className: "vno-list-number-upper-alpha-period", styleName: "LNumberUpperAlphaPeriod", cssType: "upper-alpha", type: "A", format: "A", suffix: "." }
+});
+const WRITER_LIST_GALLERY_BY_CLASS = Object.fromEntries(
+  Object.values(WRITER_LIST_GALLERY_PRESETS).map((preset) => [preset.className, preset.styleName])
+);
+const WRITER_LIST_GALLERY_BY_STYLE = Object.fromEntries(
+  Object.values(WRITER_LIST_GALLERY_PRESETS).map((preset) => [preset.styleName, preset.className])
+);
+const WRITER_LIST_STYLE_NAMES = new Set([
+  "LBullet", "LNumber",
+  ...Object.keys(WRITER_MULTILEVEL_BY_STYLE),
+  ...Object.keys(WRITER_LIST_GALLERY_BY_STYLE)
+]);
 const WRITER_MULTILEVEL_MAX_DEPTH = 9;
 
 function fodtListLevelNumberXml({ level, format, suffix = ".", prefix = "", displayLevels, spaceBeforeCm }) {
@@ -283,6 +304,16 @@ function fodtMultilevelListStyleXml(styleName) {
   return "";
 }
 
+function fodtGalleryListStyleXml(styleName) {
+  const preset = Object.values(WRITER_LIST_GALLERY_PRESETS).find(item => item.styleName === styleName);
+  if (!preset) return "";
+  const props = '<style:list-level-properties text:space-before="0.635cm" text:min-label-width="0.635cm"/>';
+  if (preset.kind === "bullet") {
+    return `<text:list-style style:name="${preset.styleName}"><text:list-level-style-bullet text:level="1" text:bullet-char="${preset.bullet || "•"}">${props}</text:list-level-style-bullet></text:list-style>`;
+  }
+  return `<text:list-style style:name="${preset.styleName}"><text:list-level-style-number text:level="1" style:num-format="${preset.format}" style:num-suffix="${preset.suffix}">${props}</text:list-level-style-number></text:list-style>`;
+}
+
 function fodtCustomMultilevelListStyleXml(levels, escapeXml) {
   const styles = (levels || []).slice(0, 9).map((level, index) => {
     const levelNumber = index + 1;
@@ -304,6 +335,14 @@ function multilevelStyleFromClass(className) {
   const tokens = String(className || "").split(/\s+/);
   for (const token of tokens) {
     if (WRITER_MULTILEVEL_BY_CLASS[token]) return WRITER_MULTILEVEL_BY_CLASS[token];
+  }
+  return "";
+}
+
+function galleryListStyleFromClass(className) {
+  const tokens = String(className || "").split(/\s+/);
+  for (const token of tokens) {
+    if (WRITER_LIST_GALLERY_BY_CLASS[token]) return WRITER_LIST_GALLERY_BY_CLASS[token];
   }
   return "";
 }
@@ -9609,14 +9648,19 @@ export class WriterAdapter {
         break;
 
       case "writer.list.bullet":
+        if (args) return this.applyListGalleryStyle("bullet", args);
         this._runListCommand("insertUnorderedList");
         dispatchResult = true;
         break;
 
       case "writer.list.numbered":
+        if (args) return this.applyListGalleryStyle("number", args);
         this._runListCommand("insertOrderedList");
         dispatchResult = true;
         break;
+
+      case "writer.list.none":
+        return this.clearListFormatting();
 
       case "writer.list.restartNumbering":
         return this.restartNumbering(args);
@@ -15256,6 +15300,163 @@ export class WriterAdapter {
     this.editorDom?.classList?.remove("vno-format-painter-active");
   }
 
+  _listGalleryPreset(style) {
+    return WRITER_LIST_GALLERY_PRESETS[String(style || "").trim()] || null;
+  }
+
+  _listGallerySelectedBlocks() {
+    const selected = this._getSelectedParagraphBlocks?.() || [];
+    if (selected.length) return selected;
+    if (!this.bodyDom?.querySelectorAll) return [];
+    return Array.from(this.bodyDom.children || []).filter(node => /^(P|H[1-6]|DIV|LI)$/i.test(node.tagName || ""));
+  }
+
+  _listGalleryRoots(blocks) {
+    const roots = new Set();
+    for (const block of blocks || []) {
+      let list = block?.closest?.("ol,ul");
+      if (!list || !this.bodyDom?.contains?.(list)) continue;
+      while (list.parentElement?.closest?.("ol,ul") && this.bodyDom.contains(list.parentElement.closest("ol,ul"))) {
+        list = list.parentElement.closest("ol,ul");
+      }
+      roots.add(list);
+    }
+    return [...roots];
+  }
+
+  _ensureListGalleryStyles() {
+    if (typeof document === "undefined" || !document.head?.appendChild) return;
+    if (document.getElementById?.("vno-writer-list-gallery-styles")) return;
+    const style = document.createElement("style");
+    style.id = "vno-writer-list-gallery-styles";
+    style.textContent = `
+      .vno-writer-body ol.vno-list-number-decimal-paren,
+      .vno-writer-body ol.vno-list-number-lower-alpha-paren { list-style: none; counter-reset: vno-list-gallery; }
+      .vno-writer-body ol.vno-list-number-decimal-paren > li,
+      .vno-writer-body ol.vno-list-number-lower-alpha-paren > li { counter-increment: vno-list-gallery; }
+      .vno-writer-body ol.vno-list-number-decimal-paren > li::before { content: counter(vno-list-gallery, decimal) ") "; margin-right: .35em; }
+      .vno-writer-body ol.vno-list-number-lower-alpha-paren > li::before { content: counter(vno-list-gallery, lower-alpha) ") "; margin-right: .35em; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  _applyListGalleryPresetToList(list, preset) {
+    if (!list || !preset) return false;
+    for (const item of Object.values(WRITER_LIST_GALLERY_PRESETS)) list.classList?.remove(item.className);
+    list.classList?.add(preset.className);
+    if (preset.kind === "number") list.setAttribute?.("type", preset.type);
+    else list.removeAttribute?.("type");
+    if (list.style) list.style.listStyleType = preset.cssType;
+    return true;
+  }
+
+  _wrapBlocksAsList(blocks, tagName) {
+    if (!blocks?.length || !document?.createElement) return null;
+    const first = blocks[0];
+    const parent = first.parentNode;
+    if (!parent) return null;
+    const list = document.createElement(tagName);
+    parent.insertBefore(list, first);
+    for (const block of blocks) {
+      const item = document.createElement("li");
+      while (block.firstChild) item.appendChild(block.firstChild);
+      parent.removeChild(block);
+      list.appendChild(item);
+    }
+    return list;
+  }
+
+  _applyListGalleryToHtml(kind, style) {
+    const preset = this._listGalleryPreset(style);
+    if (!preset || !this.bodyDom || typeof this.bodyDom.innerHTML !== "string") return false;
+    const tag = kind === "number" ? "ol" : "ul";
+    const styleAttr = ` style="list-style-type: ${preset.cssType};"`;
+    const listOpen = `<${tag} class="${preset.className}"${kind === "number" ? ` type="${preset.type}"` : ""}${styleAttr}>`;
+    const paragraphs = [...this.bodyDom.innerHTML.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map(match => match[1]);
+    if (paragraphs.length) {
+      this.bodyDom.innerHTML = `${listOpen}${paragraphs.map(text => `<li>${text}</li>`).join("")}</${tag}>`;
+      return true;
+    }
+    const listRe = new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)<\\/${tag}>`, "i");
+    if (!listRe.test(this.bodyDom.innerHTML)) return false;
+    this.bodyDom.innerHTML = this.bodyDom.innerHTML.replace(listRe, `${listOpen}$2</${tag}>`);
+    return true;
+  }
+
+  applyListGalleryStyle(kind, style) {
+    const preset = this._listGalleryPreset(style);
+    if (!preset || preset.kind !== kind) return false;
+    this.flushTyping();
+    if (!this.bodyDom?.querySelectorAll) {
+      const changed = this._applyListGalleryToHtml(kind, style);
+      if (!changed) return false;
+      this.isDirty = true;
+      this.recordSnapshot("writer.list.gallery");
+      return true;
+    }
+    this._ensureListGalleryStyles();
+    let blocks = this._listGallerySelectedBlocks();
+    let roots = this._listGalleryRoots(blocks);
+    const expectedTag = kind === "number" ? "OL" : "UL";
+    if (!roots.length || roots.some(list => list.tagName !== expectedTag)) {
+      if (typeof document.execCommand === "function") {
+        this._runListCommand(kind === "number" ? "insertOrderedList" : "insertUnorderedList");
+        roots = this._listGalleryRoots(blocks);
+      } else {
+        const list = this._wrapBlocksAsList(blocks, kind === "number" ? "ol" : "ul");
+        roots = list ? [list] : [];
+      }
+    }
+    if (!roots.length) return false;
+    roots.forEach(list => this._applyListGalleryPresetToList(list, preset));
+    this.isDirty = true;
+    this.recordSnapshot("writer.list.gallery");
+    return true;
+  }
+
+  _unwrapListElement(list) {
+    const parent = list?.parentNode;
+    if (!parent) return false;
+    const replacements = [];
+    for (const item of Array.from(list.children || [])) {
+      if (item.tagName !== "LI") continue;
+      const paragraph = document.createElement("p");
+      const nested = [];
+      for (const child of Array.from(item.childNodes || [])) {
+        if (/^(OL|UL)$/i.test(child.tagName || "")) nested.push(child);
+        else paragraph.appendChild(child);
+      }
+      replacements.push(paragraph, ...nested);
+    }
+    for (const replacement of replacements) parent.insertBefore(replacement, list);
+    parent.removeChild(list);
+    return replacements.length > 0;
+  }
+
+  clearListFormatting() {
+    this.flushTyping();
+    if (!this.bodyDom?.querySelectorAll) {
+      if (!this.bodyDom || typeof this.bodyDom.innerHTML !== "string") return false;
+      const before = this.bodyDom.innerHTML;
+      this.bodyDom.innerHTML = before.replace(/<(?:ul|ol)\b[^>]*>([\s\S]*?)<\/(?:ul|ol)>/gi, (_, content) =>
+        content.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, "<p>$1</p>")
+      );
+      if (this.bodyDom.innerHTML === before) return false;
+      this.isDirty = true;
+      this.recordSnapshot("writer.list.none");
+      return true;
+    }
+    const roots = this._listGalleryRoots(this._listGallerySelectedBlocks());
+    if (!roots.length) return false;
+    roots.forEach(list => {
+      Array.from(list.querySelectorAll?.("ol,ul") || []).reverse().forEach(nested => this._unwrapListElement(nested));
+      this._unwrapListElement(list);
+    });
+    this.isDirty = true;
+    this.recordSnapshot("writer.list.none");
+    return true;
+  }
+
   /**
    * Bật/tắt danh sách (đầu dòng hoặc đánh số) bằng execCommand rồi giữ con trỏ đúng chỗ.
    * Sau lệnh này Chrome có thể đặt con trỏ về ĐẦU dòng (danh sách lồng trong <p>) hoặc về đoạn trước
@@ -17414,12 +17615,12 @@ export class WriterAdapter {
     let customListLevels = null;
     const listXml = (node, inheritedStyle) => {
       const ordered = node.name === "ol";
-      const unexpected = Object.keys(node.attrs).filter(name => !["style", "class", "type", "start", "data-vno-multilevel-config"].includes(name));
+      const unexpected = Object.keys(node.attrs).filter(name => !["style", "class", "type", "start", "data-vno-list-style", "data-vno-multilevel-config"].includes(name));
       if (unexpected.length || node.attrs.start || (node.attrs.type && !["1", "a", "A", "i", "I"].includes(node.attrs.type))) {
         throw this._fodtError("thuộc tính danh sách nâng cao");
       }
       this._fodtCssMap(node.attrs.style);
-      const styleNameForList = multilevelStyleFromClass(node.attrs.class) || inheritedStyle || (ordered ? "LNumber" : "LBullet");
+      const styleNameForList = galleryListStyleFromClass(node.attrs.class) || multilevelStyleFromClass(node.attrs.class) || inheritedStyle || (ordered ? "LNumber" : "LBullet");
       if (styleNameForList === "LMultiCustom" && node.attrs["data-vno-multilevel-config"]) {
         try { customListLevels = JSON.parse(decodeURIComponent(node.attrs["data-vno-multilevel-config"])); }
         catch { throw this._fodtError("cấu hình danh sách đa cấp tùy chỉnh không hợp lệ"); }
@@ -17819,6 +18020,10 @@ export class WriterAdapter {
       attrs.push('style:wrap="none"', 'style:vertical-pos="from-top"', 'style:vertical-rel="paragraph"', 'style:horizontal-pos="from-left"', 'style:horizontal-rel="paragraph"');
       return `<style:style style:name="${name}" style:family="graphic"><style:graphic-properties ${attrs.join(" ")}/></style:style>`;
     }).join("");
+    const galleryListStyleXml = [...usedListStyles]
+      .filter((name) => WRITER_LIST_GALLERY_BY_STYLE[name])
+      .map((name) => fodtGalleryListStyleXml(name))
+      .join("");
     const multilevelStyleXml = ["LMultiDecimal", "LMultiLetter", "LMultiNd30"]
       .filter((name) => usedListStyles.has(name))
       .map((name) => fodtMultilevelListStyleXml(name))
@@ -17826,7 +18031,7 @@ export class WriterAdapter {
     const customMultilevelStyleXml = usedListStyles.has("LMultiCustom") && customListLevels
       ? fodtCustomMultilevelListStyleXml(customListLevels, value => this._fodtEscapeXml(value))
       : "";
-    const listStyles = '<text:list-style style:name="LBullet"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:space-before="0.635cm" text:min-label-width="0.635cm"/></text:list-level-style-bullet></text:list-style><text:list-style style:name="LNumber"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."><style:list-level-properties text:space-before="0.635cm" text:min-label-width="0.635cm"/></text:list-level-style-number></text:list-style>' + multilevelStyleXml + customMultilevelStyleXml;
+    const listStyles = '<text:list-style style:name="LBullet"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:space-before="0.635cm" text:min-label-width="0.635cm"/></text:list-level-style-bullet></text:list-style><text:list-style style:name="LNumber"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."><style:list-level-properties text:space-before="0.635cm" text:min-label-width="0.635cm"/></text:list-level-style-number></text:list-style>' + galleryListStyleXml + multilevelStyleXml + customMultilevelStyleXml;
     const pageLayoutXml = [...layoutNames.entries()].map(([signature, name]) => this._fodtPageLayoutXml(name, JSON.parse(signature))).join("");
     const headerWithWatermark = `${watermarkHeaderXml}${headerXml}`;
     const masterPageXml = masters.map(master => this._fodtMasterPageXml(master.name, master.layoutName, headerWithWatermark, footerXml)).join("");
@@ -18112,8 +18317,8 @@ export class WriterAdapter {
     const listHtml = (node, inheritedStyle) => {
       const name = node.attrs["text:style-name"] || inheritedStyle;
       const isKnown = WRITER_LIST_STYLE_NAMES.has(name);
-      const className = isKnown ? WRITER_MULTILEVEL_BY_STYLE[name] : null;
-      const tag = (name === "LBullet" || (!isKnown && /bullet/i.test(name))) ? "ul" : "ol";
+      const className = WRITER_LIST_GALLERY_BY_STYLE[name] || (isKnown ? WRITER_MULTILEVEL_BY_STYLE[name] : null);
+      const tag = (name === "LBullet" || Object.values(WRITER_LIST_GALLERY_PRESETS).some(item => item.styleName === name && item.kind === "bullet") || (!isKnown && /bullet/i.test(name))) ? "ul" : "ol";
       const classAttr = className ? ` class="${className}"` : "";
       const items = node.children.filter(child => !(child.name === "#text" && !child.text.trim()));
       if (items.some(child => child.name !== "text:list-item")) throw this._fodtError("nội dung text:list ngoài text:list-item");

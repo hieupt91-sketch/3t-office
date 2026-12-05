@@ -651,6 +651,21 @@ export const WRITER_HELP_ENTRIES = [
     ]
   },
   {
+    id: "writer.list.gallery",
+    app: "writer",
+    commandIds: ["writer.list.bullet", "writer.list.numbered", "writer.list.none"],
+    title: "Thư viện dấu đầu dòng và đánh số",
+    summary: "Chọn nhanh kiểu dấu đầu dòng hoặc kiểu đánh số cho các đoạn đang chọn, giống thư viện danh sách trong bộ Office; mục Không bỏ toàn bộ dấu và số.",
+    ribbon: { tab: "Trang đầu", tabId: "home", group: "Đoạn văn" },
+    keywords: ["dấu đầu dòng", "bullet", "đánh số", "numbering", "1)", "a)", "i.", "mũi tên", "bỏ danh sách"],
+    steps: [
+      "Đặt con trỏ trong một đoạn hoặc bôi chọn nhiều đoạn. Mở tab Trang đầu, nhóm Đoạn văn; hai nút Dấu đầu dòng và Đánh số ở hàng trên, ngay trước Danh sách đa cấp.",
+      "Nhấp mũi tên của Dấu đầu dòng rồi chọn Dấu chấm tròn (•), Ô vuông (▪), Dấu gạch (–) hoặc Mũi tên (→). Các đoạn đang chọn trở thành một danh sách cùng kiểu.",
+      "Nhấp mũi tên của Đánh số rồi chọn 1. 2. 3., 1) 2) 3), a) b) c), i. ii. iii. hoặc A. B. C. Các mục được đánh số lại theo thứ tự trong vùng chọn.",
+      "Muốn bỏ danh sách, mở một trong hai thư viện và chọn Không. Nội dung đoạn vẫn giữ nguyên, chỉ bỏ dấu hoặc số; Ctrl+Z hoàn tác lựa chọn vừa áp dụng."
+    ]
+  },
+  {
     id: "writer.para.multilevelList",
     app: "writer",
     commandIds: ["writer.para.multilevelList", "writer.para.defineMultilevelList", "writer.para.indentInc", "writer.para.indentDec"],
