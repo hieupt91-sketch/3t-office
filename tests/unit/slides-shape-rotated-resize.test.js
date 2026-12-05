@@ -388,6 +388,36 @@ export async function runSlidesShapeRotatedResizeTests() {
       canvas.redo();
       assert(s.w === afterW && s.h === afterH, `Sau Redo: w=${s.w}, h=${s.h}`);
     });
+
+    // 10. Đường kiểm thử độc lập pointer-capture: resize đăng ký trên document và dọn listener sau mỗi lần kéo.
+    test("Pointer-independent: nhả kéo dọn listener và lần kéo thứ hai vẫn resize được", () => {
+      const canvas = createTestCanvas();
+      const shapeEl = new FakeDomNode("div");
+      const handleEl = new FakeDomNode("div");
+      const shape = { id: "s-second-drag", type: "rect", x: 100, y: 100, w: 160, h: 100 };
+      canvas._attachResizeHandle(handleEl, shapeEl, shape, "se");
+
+      const pointerDown = (x, y) => handleEl.listeners.pointerdown[0]({
+        clientX: x,
+        clientY: y,
+        stopPropagation() {},
+        preventDefault() {}
+      });
+      const pointerUp = () => docListeners.pointerup?.[0]?.();
+
+      pointerDown(200, 200);
+      assert(docListeners.pointermove?.length === 1 && docListeners.pointerup?.length === 1, "pointerdown phải gắn đúng một cặp listener document");
+      pointerUp();
+      assert(!docListeners.pointermove?.length && !docListeners.pointerup?.length, "pointerup phải gỡ listener kể cả khi chưa đủ ngưỡng di chuyển");
+
+      pointerDown(200, 200);
+      const move = docListeners.pointermove?.[0];
+      assert(typeof move === "function", "Lần kéo thứ hai phải đăng ký lại pointermove");
+      move({ clientX: 230, clientY: 220, shiftKey: false });
+      assert(shape.w === 190 && shape.h === 120, `Lần kéo thứ hai phải resize đúng, nhận w=${shape.w}, h=${shape.h}`);
+      pointerUp();
+      assert(!docListeners.pointermove?.length && !docListeners.pointerup?.length, "pointerup lần hai phải dọn sạch listener, không để kéo sau bị kẹt");
+    });
   } finally {
     globalThis.document = oldDoc;
   }
