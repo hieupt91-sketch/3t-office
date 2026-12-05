@@ -751,7 +751,7 @@ export const SHEET_HELP_ENTRIES = [
     app: "sheet",
     commandIds: ["sheet.data.sortAsc", "sheet.data.sortDesc", "sheet.data.filter", "sheet.data.customSort"],
     title: "Sắp xếp và bộ lọc",
-    summary: "Sắp xếp theo giá trị hoặc màu; lọc theo danh sách, điều kiện văn bản, số, ngày, màu ô và màu chữ từ nút ở tiêu đề cột.",
+    summary: "Sắp xếp theo giá trị hoặc màu; lọc theo danh sách và Number/Text Filters: văn bản chứa/không chứa, bắt đầu/kết thúc bằng, bằng; số lớn hơn/nhỏ hơn/bằng/khác, giữa và Top 10; ngoài ra có ngày, màu ô và màu chữ.",
     ribbon: { tab: "Dữ liệu", tabId: "data", group: "Sắp xếp & Lọc" },
     keywords: ["sắp xếp", "a-z", "z-a", "bộ lọc", "autofilter", "lọc", "sort", "filter", "ctrl+shift+l", "sắp xếp tùy chỉnh", "custom sort", "nhiều cột", "multi-level sort"],
     steps: [
@@ -760,7 +760,7 @@ export const SHEET_HELP_ENTRIES = [
       "Sắp xếp tùy chỉnh mở hộp thoại nhiều cấp (như phần mềm bảng tính khác Data > Sort): đánh dấu Dữ liệu có hàng tiêu đề nếu có, chọn cột và thứ tự A→Z/Z→A cho từng cấp «Sắp xếp theo» / «Sau đó theo», bấm + Thêm cấp để thêm tối đa 4 cấp, dấu × để xóa một cấp. Hàng trùng ở cấp trước giữ nguyên thứ tự tương đối và được phân theo cấp sau.",
       "Bộ lọc (Ctrl+Shift+L) bật/tắt nút lọc trên hàng tiêu đề. Nhấn nút của một cột: phía trên có sắp tăng/giảm; nếu cột có màu, các ô màu cho phép đưa màu ô hoặc màu chữ đã chọn lên đầu, hoặc chỉ giữ các hàng có màu đó.",
       "Cột đang dùng định dạng có điều kiện kiểu bộ biểu tượng (đèn giao thông, mũi tên…) có thêm hàng nút biểu tượng ngay dưới các nút màu: bấm một biểu tượng để đưa các hàng mang biểu tượng đó lên đầu, giữ nguyên thứ tự cũ trong từng nhóm. Ctrl+Z hoàn tác.",
-      "Lọc theo điều kiện: chọn Văn bản để dùng chứa, không chứa, bắt đầu bằng, kết thúc bằng, bằng hoặc khác; chọn Số để dùng lớn hơn/nhỏ hơn, giữa hoặc các giá trị lớn nhất; chọn Ngày để dùng hôm nay, tháng này, năm nay, trước/sau hoặc giữa hai ngày. Nhập giá trị rồi bấm Lọc.",
+      "Lọc theo điều kiện: trong menu mũi tên của tiêu đề cột, chọn Văn bản hoặc Số. Với Văn bản dùng Chứa, Không chứa, Bắt đầu bằng, Kết thúc bằng hoặc Bằng (ví dụ Chứa «An»); với Số dùng Lớn hơn, Nhỏ hơn, Bằng, Khác, Giữa (nhập hai mốc, ví dụ 10 và 20) hoặc Top 10 rồi nhập số lượng. Nhập giá trị và bấm Lọc; các hàng không thỏa sẽ bị ẩn.",
       "Lọc theo giá trị: trong menu mở từ mũi tên ở tiêu đề cột, bỏ tích các giá trị muốn ẩn rồi bấm Áp dụng; mục (Trống) điều khiển riêng các hàng có ô rỗng. Dùng Chọn tất cả hoặc Bỏ chọn để thay nhanh toàn bộ danh sách, sau đó tích lại mục cần hiện. Lặp lại ở mũi tên của cột khác để lọc nhiều cột — một hàng chỉ hiện khi thỏa tất cả điều kiện; các lệnh Sắp xếp tăng/giảm trong cùng menu vẫn sắp xếp vùng đang lọc.",
       "Tắt Bộ lọc gỡ điều kiện và hiện lại mọi hàng đã ẩn vì lọc. Ctrl+Z hoàn tác lần sắp hoặc lần bật/tắt lọc."
     ]

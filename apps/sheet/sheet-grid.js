@@ -17553,7 +17553,7 @@ export class SheetGridController {
     const criterion2 = popover.querySelector("#vno-filter-criterion2");
     const operatorOptions = {
       text: [["contains", t("sheetFilter.contains", "chứa")], ["notContains", t("sheetFilter.notContains", "không chứa")], ["startsWith", t("sheetFilter.startsWith", "bắt đầu bằng")], ["endsWith", t("sheetFilter.endsWith", "kết thúc bằng")], ["equal", t("sheetFilter.equals", "bằng")], ["notEqual", t("sheetFilter.notEqual", "khác")]],
-      number: [["greaterThan", t("sheetFilter.greaterThan", "lớn hơn")], ["greaterThanOrEqual", t("sheetFilter.greaterThanOrEqual", "lớn hơn hoặc bằng")], ["lessThan", t("sheetFilter.lessThan", "nhỏ hơn")], ["lessThanOrEqual", t("sheetFilter.lessThanOrEqual", "nhỏ hơn hoặc bằng")], ["equal", t("sheetFilter.equals", "bằng")], ["between", t("sheetFilter.between", "giữa")], ["top10", t("sheetFilter.top10", "10 giá trị lớn nhất")]],
+      number: [["greaterThan", t("sheetFilter.greaterThan", "lớn hơn")], ["greaterThanOrEqual", t("sheetFilter.greaterThanOrEqual", "lớn hơn hoặc bằng")], ["lessThan", t("sheetFilter.lessThan", "nhỏ hơn")], ["lessThanOrEqual", t("sheetFilter.lessThanOrEqual", "nhỏ hơn hoặc bằng")], ["equal", t("sheetFilter.equals", "bằng")], ["notEqual", t("sheetFilter.notEqual", "khác")], ["between", t("sheetFilter.between", "giữa")], ["top10", t("sheetFilter.top10", "10 giá trị lớn nhất")]],
       date: [["today", t("sheetFilter.today", "hôm nay")], ["thisMonth", t("sheetFilter.thisMonth", "tháng này")], ["thisYear", t("sheetFilter.thisYear", "năm nay")], ["equal", t("sheetFilter.equals", "bằng ngày")], ["between", t("sheetFilter.between", "giữa hai ngày")], ["before", t("sheetFilter.before", "trước ngày")], ["after", t("sheetFilter.after", "sau ngày")]]
     };
     const updateAdvancedFilter = () => {
@@ -17660,11 +17660,16 @@ export class SheetGridController {
   }
 
   applyAdvancedFilter(col, criterion, recordUndo = true) {
-    const allowed = new Set();
-    const context = this._filterContext(col, criterion);
-    for (let row = this._filterDataStartRow(); row <= this._filterDataEndRow(); row++) {
-      const cell = this.cellsData.get(`${col}${row}`) || { val: "", style: {} };
-      if (matchesFilterCriterion(cell, criterion, context)) allowed.add(String(cell.val ?? ""));
+    // Keep the value Set and the condition together so both filters can be
+    // active on one column. A new condition without a value filter starts
+    // with every value; the condition itself does the row-level narrowing.
+    const existing = this.activeFilters.get(col);
+    const allowed = existing ? new Set(existing) : new Set();
+    if (!existing) {
+      for (let row = this._filterDataStartRow(); row <= this._filterDataEndRow(); row++) {
+        const cell = this.cellsData.get(`${col}${row}`) || { val: "", style: {} };
+        allowed.add(String(cell.val ?? ""));
+      }
     }
     allowed.criterion = structuredClone(criterion);
     return this.applyFilter(col, allowed, recordUndo);
@@ -17710,7 +17715,14 @@ export class SheetGridController {
 
   applyFilter(col, allowedSet, recordUndo = true) {
     const previous = this._snapshotFilterState();
-    this.activeFilters.set(col, allowedSet);
+    const nextAllowed = cloneFilterValues(allowedSet);
+    const previousAllowed = this.activeFilters.get(col);
+    // Applying the value checklist must not silently discard an existing
+    // condition from the same AutoFilter column.
+    if (!nextAllowed.criterion && previousAllowed?.criterion) {
+      nextAllowed.criterion = structuredClone(previousAllowed.criterion);
+    }
+    this.activeFilters.set(col, nextAllowed);
     this._recomputeFilteredRows();
     if (recordUndo) this._recordHistory({ type: "filter", sheet: this.activeSheet, prevVal: previous, nextVal: this._snapshotFilterState() });
   }
@@ -17726,10 +17738,8 @@ export class SheetGridController {
     if (range && (row <= Math.min(range.start.r, range.end.r) || row > Math.max(range.start.r, range.end.r))) return true;
     for (const [filterCol, allowed] of this.activeFilters.entries()) {
       const item = this.cellsData.get(`${filterCol}${row}`) || { val: "", style: {} };
-      const matches = allowed?.criterion
-        ? matchesFilterCriterion(item, allowed.criterion, this._filterContext(filterCol, allowed.criterion))
-        : allowed.has(String(item.val ?? ""));
-      if (!matches) return false;
+      if (!allowed?.has(String(item.val ?? ""))) return false;
+      if (allowed?.criterion && !matchesFilterCriterion(item, allowed.criterion, this._filterContext(filterCol, allowed.criterion))) return false;
     }
     return true;
   }
