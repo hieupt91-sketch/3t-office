@@ -23,6 +23,7 @@ import { WriterAutoCorrectPreferences, WriterAutoCorrectController } from "./aut
 import { createWriterAutoCorrectOptionsProvider } from "./auto-correct-options.js";
 import { WriterMiniToolbar } from "./writer-mini-toolbar.js";
 import { showTableSizePicker } from "./writer-table-size-picker.js";
+import { showHeaderFooterGallery, getHeaderFooterPresetContent } from "./writer-header-footer-gallery.js";
 
 export class WriterApp {
   constructor(mountElement) {
@@ -257,6 +258,10 @@ export class WriterApp {
     this.adapter.setCommentsPanel(commentsPanel);
     this.adapter.setShell(this.shell);
     this.adapter.attach();
+    // Word-style Header/Footer gallery: keep the ribbon command in WriterApp,
+    // while the actual document mutation remains a public adapter operation.
+    globalCommandBus.bindHandler("writer.header.insert", () => this.openHeaderFooterGallery("header"));
+    globalCommandBus.bindHandler("writer.footer.insert", () => this.openHeaderFooterGallery("footer"));
     globalCommandBus.bindHandler("writer.table.insert", () => {
       const anchor = document.activeElement?.closest?.('[data-command-id="writer.table.insert"]')
         || this.shell?.ribbonHost?.querySelector?.('[data-command-id="writer.table.insert"]');
@@ -334,6 +339,24 @@ export class WriterApp {
     this._setupTextDragDrop(body);
     this.miniToolbar = new WriterMiniToolbar({ body, scrollRoots: [this.canvas?.parentElement, this.canvas].filter(Boolean) }).attach();
     console.log("[WriterApp] Đã khởi tạo 3T Doc chuẩn hóa cao cấp.");
+  }
+
+  openHeaderFooterGallery(zone = "header") {
+    const normalizedZone = zone === "footer" ? "footer" : "header";
+    const targetEl = document.activeElement?.closest?.(`[data-command-id="writer.${normalizedZone}.insert"]`)
+      || this.shell?.ribbonHost?.querySelector?.(`[data-command-id="writer.${normalizedZone}.insert"]`);
+    return showHeaderFooterGallery({
+      zone: normalizedZone,
+      targetEl,
+      onSelect: (payload) => {
+        const content = getHeaderFooterPresetContent(normalizedZone, payload?.presetId);
+        return this.adapter?.applyHeaderFooterContent?.({
+          zone: normalizedZone,
+          html: content.html,
+          snapshot: `writer.${normalizedZone}.gallery.${content.presetId}`
+        }) || false;
+      }
+    });
   }
 
   async _applyTemplate(templateId) {

@@ -1441,8 +1441,8 @@ export const viStrings = {
     "writer.insert.removeCoverPage": { label: "Gỡ trang bìa", tooltip: "Xóa trang bìa và ngắt trang kèm theo khỏi tài liệu" },
     "writer.page.break": { label: "Ngắt trang", tooltip: "Ngắt sang trang mới (Ctrl+Enter)" },
     "writer.page.blank": { label: "Trang trắng", tooltip: "Chèn một trang trắng hoàn toàn tại vị trí con trỏ" },
-    "writer.header.insert": { label: "Đầu trang", tooltip: "Chèn nội dung ở đầu trang" },
-    "writer.footer.insert": { label: "Chân trang", tooltip: "Chèn nội dung ở chân trang" },
+    "writer.header.insert": { label: "Đầu trang", tooltip: "Mở thư viện mẫu Đầu trang để chèn và soạn tiếp" },
+    "writer.footer.insert": { label: "Chân trang", tooltip: "Mở thư viện mẫu Chân trang để chèn và soạn tiếp" },
     "writer.insert.textbox": { label: "Hộp văn bản", tooltip: "Chèn khung có kích thước khởi tạo chuẩn; kéo góc để đổi cỡ" },
     "writer.insert.wordart": { label: "Chữ nghệ thuật", tooltip: "Chèn chữ nghệ thuật với viền, đổ bóng hoặc gradient tại vị trí con trỏ" },
     "writer.format.dropCap": { label: "Chữ đầu đoạn", tooltip: "Phóng to chữ cái đầu đoạn văn (Drop Cap)" },
@@ -1927,6 +1927,22 @@ export const viStrings = {
       quote: { label: "Trích dẫn", sublabel: "Quote", desc: "Kiểu Quote dựng sẵn: chữ nghiêng, căn giữa và thụt lề" },
       listparagraph: { label: "Đoạn danh sách", sublabel: "List Paragraph", desc: "Kiểu List Paragraph dựng sẵn, thụt lề 0,5 inch" },
       emphasis: { label: "Nhấn mạnh", sublabel: "Emphasis", desc: "Đoạn nhấn mạnh: In đậm, in nghiêng, màu sắc nổi bật" }
+    },
+    headerFooterGallery: {
+      title: "Thư viện Đầu trang / Chân trang",
+      hint: "Nhấp để chèn và soạn tiếp",
+      headerTitle: "Mẫu Đầu trang",
+      footerTitle: "Mẫu Chân trang",
+      blank: { label: "Trống", desc: "Xóa nội dung mẫu và mở vùng trống để nhập" },
+      threeColumns: { label: "Ba cột", desc: "Nội dung trái, giữa và phải trên cùng một dòng" },
+      pageCentered: { label: "Số trang căn giữa", desc: "Hiển thị Trang hiện tại / tổng số trang ở giữa" },
+      titleAndPage: { label: "Tiêu đề và số trang", desc: "Tiêu đề bên trái, số trang bên phải" },
+      titleRule: { label: "Tiêu đề có đường kẻ", desc: "Tiêu đề hoặc số trang kèm đường kẻ phân cách" },
+      content: {
+        office: "3T Office",
+        documentTitle: "Tiêu đề tài liệu",
+        date: "Ngày tháng năm"
+      }
     },
     comments: {
       noSelectionTitle: "Chưa chọn văn bản",

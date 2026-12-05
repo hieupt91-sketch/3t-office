@@ -11898,6 +11898,36 @@ export class WriterAdapter {
     return true;
   }
 
+  /**
+   * Apply Writer-owned Header/Footer gallery HTML through the adapter boundary.
+   * The UI supplies a fixed preset payload; this method owns zone activation,
+   * dirty/undo state, and placing the caret at the end for immediate editing.
+   */
+  applyHeaderFooterContent({ zone = "header", html = "", snapshot = "" } = {}) {
+    this.flushTyping();
+    this._initZones();
+    const normalizedZone = zone === "footer" ? "footer" : "header";
+    const target = normalizedZone === "footer" ? this.footerDom : this.headerDom;
+    if (!target) return false;
+
+    this._rememberBodyRangeBeforeZone();
+    target.innerHTML = String(html || "<p style='margin:0;'><br></p>");
+    target.focus?.();
+    if (typeof window !== "undefined" && typeof document !== "undefined" && document.createRange) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(target);
+        range.collapse(false);
+        const selection = window.getSelection?.();
+        selection?.removeAllRanges?.();
+        selection?.addRange?.(range);
+      } catch {}
+    }
+    this.isDirty = true;
+    this.recordSnapshot(snapshot || `writer.${normalizedZone}.gallery`);
+    return true;
+  }
+
   activateHeader() {
     this.flushTyping();
     this._initZones();

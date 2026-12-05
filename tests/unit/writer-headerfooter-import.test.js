@@ -15,6 +15,10 @@ import { fileURLToPath } from "node:url";
 import { WriterAdapter } from "../../adapters/libreoffice/writer/writer-adapter.js";
 import { globalUnoBridge } from "../../adapters/libreoffice/common/uno-bridge.js";
 import { listZipEntries, readZipEntry } from "../helpers/zip-package.mjs";
+import {
+  HEADER_FOOTER_GALLERY_PRESETS,
+  getHeaderFooterPresetContent
+} from "../../apps/writer/writer-header-footer-gallery.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DOCX = path.join(root, "tests", "fixtures", "real-office-samples", "sample-writer-headerfooter.docx");
@@ -139,6 +143,144 @@ export async function runWriterHeaderFooterImportTests() {
       results.push({ name, pass: false, error: error.message });
     }
   };
+
+  test("Header/Footer Gallery: có đủ mẫu và tạo đúng nội dung Header/Footer", () => {
+    const ids = HEADER_FOOTER_GALLERY_PRESETS.map((preset) => preset.id);
+    const expected = ["blank", "threeColumns", "pageCentered", "titleAndPage", "titleRule"];
+    if (JSON.stringify(ids) !== JSON.stringify(expected)) {
+      throw new Error(`Danh sách mẫu gallery sai: ${ids.join(", ")}`);
+    }
+
+    const header = getHeaderFooterPresetContent("header", "threeColumns");
+    if (!/<table\b/i.test(header.html) || !header.html.includes("data-vno-field=\"PAGE\"")) {
+      throw new Error(`Mẫu Header Ba cột thiếu bảng hoặc trường PAGE: ${header.html}`);
+    }
+    const footer = getHeaderFooterPresetContent("footer", "pageCentered");
+    if (!footer.html.includes("data-vno-field=\"PAGE\"") || !footer.html.includes("data-vno-field=\"NUMPAGES\"")) {
+      throw new Error(`Mẫu Footer số trang thiếu PAGE/NUMPAGES: ${footer.html}`);
+    }
+  });
+
+  test("Header/Footer Gallery: adapter chèn vào đúng zone, dirty/undo và caret ở cuối", () => {
+    const focusState = { zone: "" };
+    const header = {
+      innerHTML: "",
+      focus() { focusState.zone = "header"; }
+    };
+    const footer = {
+      innerHTML: "",
+      focus() { focusState.zone = "footer"; }
+    };
+    const selection = {
+      range: null,
+      removeAllRanges() { this.range = null; },
+      addRange(range) { this.range = range; }
+    };
+    const range = {
+      collapsedTo: null,
+      selectNodeContents(target) { this.target = target; },
+      collapse(toEnd) { this.collapsedTo = toEnd; }
+    };
+    const oldDocument = globalThis.document;
+    const oldWindow = globalThis.window;
+    globalThis.document = { createRange: () => range };
+    globalThis.window = { getSelection: () => selection };
+    try {
+      const adapter = Object.create(WriterAdapter.prototype);
+      adapter.headerDom = header;
+      adapter.footerDom = footer;
+      adapter.flushTyping = () => {};
+      adapter._initZones = () => {};
+      adapter._rememberBodyRangeBeforeZone = () => {};
+      adapter.recordSnapshot = (description) => { adapter.snapshot = description; };
+      if (!adapter.applyHeaderFooterContent({ zone: "header", html: "<p>Header gallery</p>", snapshot: "writer.header.gallery.threeColumns" })) {
+        throw new Error("applyHeaderFooterContent(header) trả về false");
+      }
+      if (header.innerHTML !== "<p>Header gallery</p>" || footer.innerHTML || focusState.zone !== "header") {
+        throw new Error("Gallery chèn nhầm vùng Header/Footer");
+      }
+      if (!adapter.isDirty || adapter.snapshot !== "writer.header.gallery.threeColumns") {
+        throw new Error("Gallery không đánh dấu dirty hoặc không ghi snapshot");
+      }
+      if (selection.range !== range || range.target !== header || range.collapsedTo !== false) {
+        throw new Error("Gallery không đặt caret về cuối Header");
+      }
+      adapter.applyHeaderFooterContent({ zone: "footer", html: getHeaderFooterPresetContent("footer", "pageCentered").html });
+      if (!footer.innerHTML.includes("data-vno-field=\"NUMPAGES\"") || focusState.zone !== "footer") {
+        throw new Error("Gallery không chèn mẫu Footer hoặc không focus Footer");
+      }
+    } finally {
+      globalThis.document = oldDocument;
+      globalThis.window = oldWindow;
+    }
+  });
+
+  test("Header/Footer Gallery: nội dung mẫu và field giữ được qua normalize pipeline", () => {
+    const content = getHeaderFooterPresetContent("footer", "pageCentered").html;
+    const normalized = new WriterAdapter(null)._normalizeImportedHtml(
+      `<div title="footer">${content}</div><p>Nội dung thân</p>`
+    );
+    if (!normalized.footer.includes("data-vno-field=\"PAGE\"") || !normalized.footer.includes("data-vno-field=\"NUMPAGES\"")) {
+      throw new Error(`Normalize làm mất field Footer: ${normalized.footer}`);
+    }
+    if (!normalized.body.includes("Nội dung thân") || normalized.body.includes("data-vno-field=\"PAGE\"")) {
+      throw new Error("Header/Footer bị tràn vào body khi normalize");
+    }
+  });
+
+  await asyncTest("Header/Footer Gallery: yêu cầu lưu DOCX và mở lại vẫn giữ mẫu đã chọn", async () => {
+    const sourceDom = makeWriterDom();
+    sourceDom.body.innerHTML = "<p>Nội dung thân</p>";
+    sourceDom.body.innerText = "Nội dung thân";
+    sourceDom.header.innerHTML = getHeaderFooterPresetContent("header", "titleAndPage").html;
+    sourceDom.header.innerText = "3T Office Document title 1 / 1";
+    sourceDom.footer.innerHTML = getHeaderFooterPresetContent("footer", "pageCentered").html;
+    sourceDom.footer.innerText = "Trang 1 / 1";
+    const adapter = new WriterAdapter(sourceDom.editor);
+    adapter.shell = { setStatus() {}, resetDocumentChrome() {} };
+    adapter.isDirty = true;
+    const originalSave = globalUnoBridge.saveRealFile;
+    const originalOpen = globalUnoBridge.openRealFile;
+    let savedContent = "";
+    let savedFormat = "";
+    globalUnoBridge.saveRealFile = async (_app, content, format) => {
+      savedContent = content;
+      savedFormat = format;
+      return { status: "ok", path: "gallery-roundtrip.docx" };
+    };
+    try {
+      if (!(await adapter.saveAs("docx"))) throw new Error("saveAs(docx) trả về false");
+      if (savedFormat !== "docx") throw new Error(`Gallery không yêu cầu lưu DOCX: ${savedFormat}`);
+      if (!savedContent.includes('title="header"') || !savedContent.includes('title="footer"')) {
+        throw new Error("Nội dung lưu không tách Header/Footer khỏi thân trang");
+      }
+      if (!savedContent.includes('data-vno-field="PAGE"') || !savedContent.includes('data-vno-field="NUMPAGES"')) {
+        throw new Error("Nội dung lưu làm mất PAGE/NUMPAGES");
+      }
+
+      const reopenedDom = makeWriterDom();
+      const reopened = new WriterAdapter(reopenedDom.editor);
+      globalUnoBridge.openRealFile = async () => ({
+        status: "ok",
+        content: savedContent,
+        fileName: "gallery-roundtrip.docx"
+      });
+      if (!(await reopened.open())) throw new Error("Mở lại DOCX gallery trả về false");
+      if (!reopenedDom.header.innerHTML.includes("Tiêu đề tài liệu") || !reopenedDom.header.innerHTML.includes('data-vno-field="PAGE"')) {
+        throw new Error(`Mở lại mất nội dung Header gallery: ${reopenedDom.header.innerHTML}`);
+      }
+      if (!reopenedDom.footer.innerHTML.includes('data-vno-field="NUMPAGES"')) {
+        throw new Error(`Mở lại mất field Footer gallery: ${reopenedDom.footer.innerHTML}`);
+      }
+      const visibleBody = reopenedDom.body.innerHTML.replace(/<!--[\s\S]*?-->/g, "");
+      if (visibleBody.includes("Tiêu đề tài liệu") || visibleBody.includes('data-vno-field="NUMPAGES"')) {
+        throw new Error("Mở lại làm tràn Header/Footer vào body");
+      }
+    } finally {
+      globalUnoBridge.saveRealFile = originalSave;
+      globalUnoBridge.openRealFile = originalOpen;
+    }
+  });
 
   test("Fixture độc lập VN Office: FODT có style:header/footer, DOCX có word/header1.xml + footer1.xml", () => {
     if (!fs.existsSync(FODT)) throw new Error("Thiếu sample-writer-headerfooter.fodt");

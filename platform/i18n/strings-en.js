@@ -1442,8 +1442,8 @@ export const enStrings = {
     "writer.insert.removeCoverPage": { label: "Remove Cover Page", tooltip: "Remove cover page and its page break from the document" },
     "writer.page.break": { label: "Page Break", tooltip: "Insert a page break (Ctrl+Enter)" },
     "writer.page.blank": { label: "Blank Page", tooltip: "Insert a completely blank page at the cursor" },
-    "writer.header.insert": { label: "Header", tooltip: "Insert header" },
-    "writer.footer.insert": { label: "Footer", tooltip: "Insert footer" },
+    "writer.header.insert": { label: "Header", tooltip: "Open the Header gallery to insert and keep editing" },
+    "writer.footer.insert": { label: "Footer", tooltip: "Open the Footer gallery to insert and keep editing" },
     "writer.insert.textbox": { label: "Text Box", tooltip: "Insert a text box at its standard starting size; drag a corner to resize" },
     "writer.insert.wordart": { label: "WordArt", tooltip: "Insert stylized decorative text with outline, shadow, or gradient at the cursor" },
     "writer.format.dropCap": { label: "Drop Cap", tooltip: "Enlarge the first letter of the paragraph" },
@@ -1928,6 +1928,22 @@ export const enStrings = {
       quote: { label: "Quote", sublabel: "Quote", desc: "Built-in Quote style with italic, centered, indented text" },
       listparagraph: { label: "List Paragraph", sublabel: "List Paragraph", desc: "Built-in List Paragraph style with a half-inch indent" },
       emphasis: { label: "Emphasis", sublabel: "Emphasis", desc: "Emphasis: Bold, italic, amber color" }
+    },
+    headerFooterGallery: {
+      title: "Header / Footer Gallery",
+      hint: "Click to insert and keep editing",
+      headerTitle: "Header presets",
+      footerTitle: "Footer presets",
+      blank: { label: "Blank", desc: "Clear the preset content and open an empty zone" },
+      threeColumns: { label: "Three columns", desc: "Place left, center, and right content on one line" },
+      pageCentered: { label: "Centered page number", desc: "Show current page / total pages in the center" },
+      titleAndPage: { label: "Title and page number", desc: "Title on the left and page number on the right" },
+      titleRule: { label: "Title with rule", desc: "Title or page number with a separator rule" },
+      content: {
+        office: "3T Office",
+        documentTitle: "Document title",
+        date: "Date"
+      }
     },
     comments: {
       noSelectionTitle: "No Text Selected",
