@@ -167,6 +167,47 @@ class NativeAnimationTimingTests(unittest.TestCase):
         self.assertEqual([n.get("nodeType") for n in effects], ["clickEffect"])
         self.assertEqual(re.findall(r'<p:bldP spid="(\d+)" grpId="(\d+)"', xml), [("4", "0")])
 
+    def test_existing_interactive_effect_is_not_duplicated_into_main_sequence(self):
+        # LibreOffice đã ghi đủ cả dãy chính và dãy trigger.  FODP vẫn là nguồn
+        # duration/order; hiệu ứng interactive đã có không được cộng lại vào
+        # main sequence khi dựng p:timing chuẩn PowerPoint.
+        fodp = (
+            '<draw:page>'
+            '<draw:custom-shape draw:id="a" draw:name="A"/>'
+            '<draw:custom-shape draw:id="b" draw:name="B"/>'
+            '<anim:par smil:begin="indefinite"><anim:par smil:begin="0s" '
+            'presentation:node-type="on-click" presentation:preset-class="entrance" '
+            'presentation:preset-id="ooo-entrance-fade-in"><anim:animate '
+            'smil:targetElement="a" smil:dur="0.7s"/></anim:par></anim:par>'
+            '<anim:seq presentation:node-type="interactive-sequence">'
+            '<anim:par smil:begin="a.click+0s"><anim:par smil:begin="0.1s" '
+            'presentation:node-type="after-previous" presentation:preset-class="entrance" '
+            'presentation:preset-id="ooo-entrance-fade-in"><anim:animate '
+            'smil:targetElement="b" smil:dur="0.5s"/></anim:par></anim:par></anim:seq>'
+            '</draw:page>'
+        )
+        interactive = (
+            '<p:seq><p:cTn id="50" restart="whenNotActive" fill="hold" nodeType="interactiveSeq">'
+            '<p:stCondLst><p:cond delay="0" evt="onClick"><p:tgtEl><p:spTgt spid="4"/></p:tgtEl></p:cond></p:stCondLst>'
+            '<p:childTnLst><p:par><p:cTn id="51" fill="hold">'
+            '<p:stCondLst><p:cond delay="0" evt="onClick"><p:tgtEl><p:spTgt spid="4"/></p:tgtEl></p:cond></p:stCondLst>'
+            f'<p:childTnLst>{soffice_effect(60, "afterEffect", "entr", "10", 5, 500)}</p:childTnLst>'
+            '</p:cTn></p:par></p:childTnLst></p:cTn></p:seq>'
+        )
+        slide = make_slide([soffice_effect(10, "clickEffect", "entr", "10", 4, 700)])
+        marker = '</p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>'
+        self.assertIn(marker, slide)
+        slide = slide.replace(marker, f'</p:seq>{interactive}</p:childTnLst></p:cTn></p:par></p:tnLst>', 1)
+        xml = patcher._apply_slides_native_animation_timing(make_pptx(slide), fodp, None)["ppt/slides/slide1.xml"]
+        root = ET.fromstring(xml)
+        effects = [node for node in root.iter(PFX + "cTn") if node.get("presetClass")]
+        self.assertEqual(len(effects), 2)
+        self.assertIn('<p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="4"/></p:tgtEl></p:cond>', xml)
+        self.assertIn('<p:cTn id="6" dur="700"', xml)
+        self.assertIn('<p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="13" dur="500"', xml)
+        self.assertIn('<p:cond delay="100"', xml)
+        self.assertEqual(xml.count('nodeType="interactiveSeq"'), 1)
+
     def test_pulse_is_recognised_from_the_odf_preset_id_when_soffice_writes_preset_zero(self):
         # soffice ghi presetID="0" cho ooo-emphasis-pulse; nhận lại theo preset-id trong FODP và dựng mẫu PowerPoint (presetID 26).
         fodp = (

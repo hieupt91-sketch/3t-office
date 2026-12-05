@@ -13798,9 +13798,24 @@ def _apply_slides_native_animation_timing(pptx_bytes: bytes, source_fodp: str | 
             continue
         fodp_specs = _slides_animation_specs_from_fodp(source_fodp, xml, page_index)
         if effects is not None:
+            # ``effects`` chỉ là dãy chính; hiệu ứng có trigger đã được tách ra
+            # ở ``interactive_effects``.  Không coi chúng là hiệu ứng bị thiếu,
+            # nếu không bước dựng lại sẽ chép cùng một hiệu ứng vào cả dãy chính
+            # và dãy interactive (mất delay/trigger khi mở lại bằng Impress).
+            existing_effects = effects + [
+                effect
+                for _trigger, block_effects in interactive_effects
+                for effect in block_effects
+            ]
             for spec in fodp_specs:
-                if not any(item.get("spid") == spec["spid"] and item.get("cls") == spec["cls"] and item.get("pid") == spec["pid"] for item in effects):
+                if not any(
+                    item.get("spid") == spec["spid"]
+                    and item.get("cls") == spec["cls"]
+                    and item.get("pid") == spec["pid"]
+                    for item in existing_effects
+                ):
                     effects.append({key: value for key, value in spec.items() if key != "delay"})
+                    existing_effects.append(effects[-1])
         if not effects and not interactive_effects:
             continue
         # begins trong FODP: dãy chính trước, rồi lần lượt các dãy kích hoạt (cùng thứ tự serialize)
