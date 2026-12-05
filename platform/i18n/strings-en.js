@@ -2156,6 +2156,7 @@ export const enStrings = {
   },
   colorPicker: {
     automatic: "Automatic",
+    noHighlight: "No Color",
     themeColors: "Theme Colors",
     standardColors: "Standard Colors",
     recentColors: "Recent Colors",
@@ -2181,6 +2182,24 @@ export const enStrings = {
       blue: "Blue",
       darkBlue: "Dark Blue",
       purple: "Purple"
+    },
+    highlightColors: {
+      yellow: "Yellow",
+      green: "Bright Green",
+      cyan: "Turquoise",
+      magenta: "Pink",
+      blue: "Blue",
+      red: "Red",
+      darkBlue: "Dark Blue",
+      darkCyan: "Teal",
+      darkGreen: "Green",
+      darkMagenta: "Violet",
+      darkRed: "Dark Red",
+      darkYellow: "Dark Yellow",
+      darkGray: "Gray-50%",
+      lightGray: "Gray-25%",
+      black: "Black",
+      white: "White"
     }
   }
 };

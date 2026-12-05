@@ -2139,6 +2139,7 @@ export const viStrings = {
   },
   colorPicker: {
     automatic: "Tự động",
+    noHighlight: "Không tô màu",
     themeColors: "Màu chủ đề",
     standardColors: "Màu chuẩn",
     recentColors: "Màu vừa dùng",
@@ -2164,6 +2165,24 @@ export const viStrings = {
       blue: "Xanh dương",
       darkBlue: "Xanh dương đậm",
       purple: "Tím"
+    },
+    highlightColors: {
+      yellow: "Vàng",
+      green: "Xanh lá sáng",
+      cyan: "Ngọc lam",
+      magenta: "Hồng tươi",
+      blue: "Xanh dương",
+      red: "Đỏ",
+      darkBlue: "Xanh dương đậm",
+      darkCyan: "Xanh cổ vịt",
+      darkGreen: "Xanh lá đậm",
+      darkMagenta: "Tím",
+      darkRed: "Đỏ sẫm",
+      darkYellow: "Vàng sẫm",
+      darkGray: "Xám 50%",
+      lightGray: "Xám 25%",
+      black: "Đen",
+      white: "Trắng"
     }
   }
 };

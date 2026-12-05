@@ -12,7 +12,9 @@ import {
   openColorPickerPopover,
   showCustomColorDialog,
   closeActiveColorPicker,
-  updateColorIconIndicator
+  updateColorIconIndicator,
+  WORD_HIGHLIGHT_COLORS,
+  resolveWordHighlightColor
 } from "./color-picker.js";
 
 const ONE_SHOT_HOVER_COMMANDS = new Set([
@@ -1139,6 +1141,8 @@ export {
   createSplitColorButton,
   openColorPickerPopover,
   showCustomColorDialog,
-  closeActiveColorPicker
+  closeActiveColorPicker,
+  WORD_HIGHLIGHT_COLORS,
+  resolveWordHighlightColor
 };
 

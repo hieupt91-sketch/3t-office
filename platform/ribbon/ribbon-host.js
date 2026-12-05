@@ -319,7 +319,13 @@ export class RibbonHost {
             icon: leaf.icon,
             defaultColor: leaf.defaultColor,
             ariaLabel: leaf.ariaLabelKey ? t(leaf.ariaLabelKey) : leaf.ariaLabel,
-            themeColors: leaf.themeColors
+            themeColors: leaf.themeColors,
+            mode: leaf.mode,
+            fixedPalette: leaf.fixedPalette,
+            hideThemeColors: leaf.hideThemeColors,
+            hideMoreColors: leaf.hideMoreColors,
+            hideAuto: leaf.hideAuto,
+            columns: leaf.columns
           });
         }
         if (leaf.type === "select") {

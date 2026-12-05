@@ -38,6 +38,61 @@ export const STANDARD_PALETTE_COLORS = [
   { hex: "#7030A0", key: "colorPicker.colorNames.purple", fallback: "Tím" }
 ];
 
+/**
+ * 15 màu tô sáng (Highlight) chuẩn Microsoft Word trong popover 5x3 (giá trị OOXML w:highlight cố định).
+ */
+export const WORD_HIGHLIGHT_COLORS = [
+  { name: "yellow", hex: "#FFFF00", key: "colorPicker.highlightColors.yellow", fallback: "Vàng" },
+  { name: "green", hex: "#00FF00", key: "colorPicker.highlightColors.green", fallback: "Xanh lá sáng" },
+  { name: "cyan", hex: "#00FFFF", key: "colorPicker.highlightColors.cyan", fallback: "Ngọc lam" },
+  { name: "magenta", hex: "#FF00FF", key: "colorPicker.highlightColors.magenta", fallback: "Hồng tươi" },
+  { name: "blue", hex: "#0000FF", key: "colorPicker.highlightColors.blue", fallback: "Xanh dương" },
+  { name: "red", hex: "#FF0000", key: "colorPicker.highlightColors.red", fallback: "Đỏ" },
+  { name: "darkBlue", hex: "#000080", key: "colorPicker.highlightColors.darkBlue", fallback: "Xanh dương đậm" },
+  { name: "darkCyan", hex: "#008080", key: "colorPicker.highlightColors.darkCyan", fallback: "Xanh cổ vịt" },
+  { name: "darkGreen", hex: "#008000", key: "colorPicker.highlightColors.darkGreen", fallback: "Xanh lá đậm" },
+  { name: "darkMagenta", hex: "#800080", key: "colorPicker.highlightColors.darkMagenta", fallback: "Tím" },
+  { name: "darkRed", hex: "#800000", key: "colorPicker.highlightColors.darkRed", fallback: "Đỏ sẫm" },
+  { name: "darkYellow", hex: "#808000", key: "colorPicker.highlightColors.darkYellow", fallback: "Vàng sẫm" },
+  { name: "darkGray", hex: "#808080", key: "colorPicker.highlightColors.darkGray", fallback: "Xám 50%" },
+  { name: "lightGray", hex: "#C0C0C0", key: "colorPicker.highlightColors.lightGray", fallback: "Xám 25%" },
+  { name: "black", hex: "#000000", key: "colorPicker.highlightColors.black", fallback: "Đen" }
+];
+
+const WORD_HIGHLIGHT_ALL = [
+  ...WORD_HIGHLIGHT_COLORS,
+  { name: "white", hex: "#FFFFFF", key: "colorPicker.highlightColors.white", fallback: "Trắng" }
+];
+const HIGHLIGHT_BY_LOWER_NAME = new Map(WORD_HIGHLIGHT_ALL.map((item) => [item.name.toLowerCase(), item]));
+const HIGHLIGHT_BY_HEX = new Map([
+  ...WORD_HIGHLIGHT_ALL.map((item) => [item.hex, item]),
+  ["#FFCD00", WORD_HIGHLIGHT_COLORS[0]]
+]);
+
+/**
+ * Chuẩn hóa đối số màu tô sáng về { name, hex, isNone } theo danh sách w:highlight của Word.
+ */
+export function resolveWordHighlightColor(value, fallback = "yellow") {
+  const raw = typeof value === "string" ? value.trim() : "";
+  const lower = raw.toLowerCase();
+  if (lower === "none" || lower === "transparent" || lower === "nocolor") {
+    return { name: "none", hex: "transparent", isNone: true };
+  }
+  if (raw) {
+    const byName = HIGHLIGHT_BY_LOWER_NAME.get(lower);
+    if (byName) return { name: byName.name, hex: byName.hex, isNone: false };
+    const hex = normalizeHexColor(raw);
+    if (hex) {
+      const byHex = HIGHLIGHT_BY_HEX.get(hex);
+      if (byHex) return { name: byHex.name, hex: byHex.hex, isNone: false };
+    }
+  }
+  if (fallback && fallback !== value) {
+    return resolveWordHighlightColor(fallback, "yellow");
+  }
+  return { name: "yellow", hex: "#FFFF00", isNone: false };
+}
+
 const SHADE_FACTORS = [
   [0.8, -0.05, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8],
   [0.6, -0.15, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6],
@@ -123,7 +178,19 @@ export function updateColorIconIndicator(containerEl, color) {
   if (!containerEl?.querySelector) return;
   const indicator = containerEl.querySelector('[data-color-indicator="true"], rect');
   if (!indicator) return;
-  const resolved = color === "auto" ? "#000000" : (normalizeHexColor(color) || color || "#C01E17");
+  const lower = String(color || "").trim().toLowerCase();
+  if (lower === "none" || lower === "transparent") {
+    indicator.setAttribute("fill", "transparent");
+    indicator.setAttribute("stroke", "#94A3B8");
+    indicator.setAttribute("stroke-width", "1");
+    return;
+  }
+  indicator.removeAttribute("stroke");
+  indicator.removeAttribute("stroke-width");
+  const namedHighlight = HIGHLIGHT_BY_LOWER_NAME.get(lower);
+  const resolved = color === "auto"
+    ? "#000000"
+    : (namedHighlight?.hex || normalizeHexColor(color) || color || "#C01E17");
   indicator.setAttribute("fill", resolved);
 }
 
@@ -320,7 +387,9 @@ export function showCustomColorDialog({
 }
 
 /**
- * Mở popover bảng màu (Tự động, Màu chủ đề, Màu chuẩn, Màu vừa dùng, Màu khác...).
+ * Mở popover bảng màu:
+ * - mode = "default": Tự động, Màu chủ đề, Màu chuẩn, Màu vừa dùng, Màu khác...
+ * - mode = "highlight" (hoặc fixedPalette + hideThemeColors + hideMoreColors): lưới màu cố định theo tên + Không tô màu (none).
  */
 export function openColorPickerPopover({
   anchor,
@@ -329,6 +398,12 @@ export function openColorPickerPopover({
   currentColor = "#DC2626",
   themeColors = DEFAULT_OFFICE_THEME_COLORS,
   recentColors,
+  mode = "default",
+  fixedPalette = null,
+  hideThemeColors = false,
+  hideMoreColors = false,
+  hideAuto = false,
+  columns,
   savedRange = null,
   onSelect,
   onClose
@@ -337,65 +412,119 @@ export function openColorPickerPopover({
 
   closeActiveColorPicker();
 
+  const isHighlightMode = mode === "highlight";
+  const paletteItems = Array.isArray(fixedPalette)
+    ? fixedPalette
+    : (isHighlightMode ? WORD_HIGHLIGHT_COLORS : null);
+  const useFixedOnly = Boolean(paletteItems);
+  const showTheme = !useFixedOnly && !hideThemeColors;
+  const showAuto = !useFixedOnly && !hideAuto;
+  const showMore = !useFixedOnly && !hideMoreColors;
+  const showNone = isHighlightMode || useFixedOnly;
+  const gridCols = Number(columns) > 0 ? Number(columns) : (useFixedOnly ? 5 : 10);
+
   const capturedRange = savedRange || captureCurrentSelection();
-  const normalizedCurrent = currentColor === "auto" ? "auto" : (normalizeHexColor(currentColor) || "#DC2626");
-  const themeMatrix = getThemeColorMatrix(themeColors);
-  const recent = Array.isArray(recentColors) ? recentColors : (recentColorsByCommand.get(commandId) || []);
+  const normalizedCurrent = isHighlightMode
+    ? resolveWordHighlightColor(currentColor, "yellow").name
+    : (currentColor === "auto" ? "auto" : (normalizeHexColor(currentColor) || "#DC2626"));
 
   const popover = document.createElement("div");
-  popover.className = "vno-ribbon-dropdown-menu vno-color-popover";
+  popover.className = `vno-ribbon-dropdown-menu vno-color-popover${useFixedOnly ? " vno-color-highlight-popover" : ""}`;
   popover.setAttribute("role", "dialog");
   popover.setAttribute("aria-modal", "false");
   popover.setAttribute("aria-label", tr("colorPicker.paletteLabel", "Bảng chọn màu"));
   popover.dataset.colorPickerPopover = commandId || "color";
 
-  const makeSwatch = (hex, label) => {
-    const selected = normalizedCurrent === normalizeHexColor(hex);
-    return `<button type="button" class="vno-color-swatch" data-color-swatch="${hex}" role="gridcell" tabindex="-1" aria-label="${label}" aria-selected="${selected}" title="${label}" style="background:${hex};"></button>`;
-  };
+  const makeSwatch = (value, hex, label, isSelected) =>
+    `<button type="button" class="vno-color-swatch" data-color-swatch="${value}" role="gridcell" tabindex="-1" aria-label="${label}" aria-selected="${isSelected}" title="${label}" style="background:${hex};"></button>`;
 
-  const themeHtml = themeMatrix
-    .map((row) => row.map((hex) => makeSwatch(hex, hex)).join(""))
-    .join("");
-  const standardHtml = STANDARD_PALETTE_COLORS
-    .map((item) => makeSwatch(item.hex, `${tr(item.key, item.fallback)} (${item.hex})`))
-    .join("");
-  const recentHtml = recent.length > 0
-    ? `<div class="vno-color-section-title">${tr("colorPicker.recentColors", "Màu vừa dùng")}</div>
-       <div class="vno-color-grid vno-color-recent-grid" role="grid" aria-label="${tr("colorPicker.recentColors", "Màu vừa dùng")}">
-         ${recent.map((hex) => makeSwatch(hex, hex)).join("")}
-       </div>`
-    : "";
+  let contentHtml = "";
+  if (useFixedOnly) {
+    const fixedHtml = paletteItems
+      .map((item) => {
+        const val = item.name || item.value || item.hex;
+        const label = item.key ? tr(item.key, item.fallback || val) : (item.fallback || val);
+        const selected = isHighlightMode
+          ? normalizedCurrent === val
+          : (normalizeHexColor(normalizedCurrent) === normalizeHexColor(item.hex) || normalizedCurrent === val);
+        return makeSwatch(val, item.hex, label, selected);
+      })
+      .join("");
+    contentHtml += `
+      <div class="vno-color-grid vno-color-highlight-grid" role="grid" aria-label="${tr("colorPicker.paletteLabel", "Bảng chọn màu")}">
+        ${fixedHtml}
+      </div>
+    `;
+    if (showNone) {
+      contentHtml += `
+        <div class="vno-color-popover-divider" role="separator"></div>
+        <button type="button" class="vno-color-no-btn" data-color-value="none" aria-pressed="${normalizedCurrent === "none"}">
+          <span class="vno-color-no-swatch" aria-hidden="true"></span>
+          <span>${tr("colorPicker.noHighlight", "Không tô màu")}</span>
+        </button>
+      `;
+    }
+  } else {
+    const themeMatrix = getThemeColorMatrix(themeColors);
+    const recent = Array.isArray(recentColors) ? recentColors : (recentColorsByCommand.get(commandId) || []);
+    const themeHtml = showTheme
+      ? themeMatrix
+        .map((row) => row.map((hex) => makeSwatch(hex, hex, hex, normalizedCurrent === normalizeHexColor(hex))).join(""))
+        .join("")
+      : "";
+    const standardHtml = STANDARD_PALETTE_COLORS
+      .map((item) => makeSwatch(item.hex, item.hex, `${tr(item.key, item.fallback)} (${item.hex})`, normalizedCurrent === normalizeHexColor(item.hex)))
+      .join("");
+    const recentHtml = recent.length > 0
+      ? `<div class="vno-color-section-title">${tr("colorPicker.recentColors", "Màu vừa dùng")}</div>
+         <div class="vno-color-grid vno-color-recent-grid" role="grid" aria-label="${tr("colorPicker.recentColors", "Màu vừa dùng")}">
+           ${recent.map((hex) => makeSwatch(hex, hex, hex, normalizedCurrent === normalizeHexColor(hex))).join("")}
+         </div>`
+      : "";
+    const paletteIcon = ICONS.themePalette || `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/></svg>`;
 
-  const paletteIcon = ICONS.themePalette || `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/></svg>`;
+    if (showAuto) {
+      contentHtml += `
+        <button type="button" class="vno-color-auto-btn" data-color-value="auto" aria-pressed="${normalizedCurrent === "auto"}">
+          <span class="vno-color-auto-swatch" aria-hidden="true"></span>
+          <span>${tr("colorPicker.automatic", "Tự động")}</span>
+        </button>
+      `;
+    }
+    if (showTheme) {
+      contentHtml += `
+        <div class="vno-color-section-title">${tr("colorPicker.themeColors", "Màu chủ đề")}</div>
+        <div class="vno-color-grid vno-color-theme-grid" role="grid" aria-label="${tr("colorPicker.themeColors", "Màu chủ đề")}">
+          ${themeHtml}
+        </div>
+      `;
+    }
+    contentHtml += `
+      <div class="vno-color-section-title">${tr("colorPicker.standardColors", "Màu chuẩn")}</div>
+      <div class="vno-color-grid vno-color-standard-grid" role="grid" aria-label="${tr("colorPicker.standardColors", "Màu chuẩn")}">
+        ${standardHtml}
+      </div>
+      ${recentHtml}
+    `;
+    if (showMore) {
+      contentHtml += `
+        <div class="vno-color-popover-divider" role="separator"></div>
+        <button type="button" class="vno-color-more-btn" data-action="more-colors">
+          <span class="vno-color-more-icon" aria-hidden="true">${paletteIcon}</span>
+          <span>${tr("colorPicker.moreColors", "Màu khác…")}</span>
+        </button>
+      `;
+    }
+  }
 
-  popover.innerHTML = `
-    <button type="button" class="vno-color-auto-btn" data-color-value="auto" aria-pressed="${normalizedCurrent === "auto"}">
-      <span class="vno-color-auto-swatch" aria-hidden="true"></span>
-      <span>${tr("colorPicker.automatic", "Tự động")}</span>
-    </button>
-    <div class="vno-color-section-title">${tr("colorPicker.themeColors", "Màu chủ đề")}</div>
-    <div class="vno-color-grid vno-color-theme-grid" role="grid" aria-label="${tr("colorPicker.themeColors", "Màu chủ đề")}">
-      ${themeHtml}
-    </div>
-    <div class="vno-color-section-title">${tr("colorPicker.standardColors", "Màu chuẩn")}</div>
-    <div class="vno-color-grid vno-color-standard-grid" role="grid" aria-label="${tr("colorPicker.standardColors", "Màu chuẩn")}">
-      ${standardHtml}
-    </div>
-    ${recentHtml}
-    <div class="vno-color-popover-divider" role="separator"></div>
-    <button type="button" class="vno-color-more-btn" data-action="more-colors">
-      <span class="vno-color-more-icon" aria-hidden="true">${paletteIcon}</span>
-      <span>${tr("colorPicker.moreColors", "Màu khác…")}</span>
-    </button>
-  `;
+  popover.innerHTML = contentHtml;
 
   document.body.appendChild(popover);
 
   // Định vị bên dưới nút neo, tự tránh tràn viewport
   const rect = anchor?.getBoundingClientRect?.() || { left: 16, right: 56, top: 64, bottom: 88 };
-  const popWidth = popover.offsetWidth || 228;
-  const popHeight = popover.offsetHeight || 270;
+  const popWidth = popover.offsetWidth || (useFixedOnly ? 156 : 228);
+  const popHeight = popover.offsetHeight || (useFixedOnly ? 140 : 270);
   let left = rect.left;
   if (left + popWidth > window.innerWidth - 8) {
     left = Math.max(8, window.innerWidth - popWidth - 8);
@@ -408,18 +537,25 @@ export function openColorPickerPopover({
   popover.style.top = `${Math.max(8, top)}px`;
 
   const autoBtn = popover.querySelector('[data-color-value="auto"]');
+  const noneBtn = popover.querySelector('[data-color-value="none"]');
+  const fixedSwatches = Array.from(popover.querySelectorAll(".vno-color-highlight-grid .vno-color-swatch"));
   const themeSwatches = Array.from(popover.querySelectorAll(".vno-color-theme-grid .vno-color-swatch"));
   const standardSwatches = Array.from(popover.querySelectorAll(".vno-color-standard-grid .vno-color-swatch"));
   const recentSwatches = Array.from(popover.querySelectorAll(".vno-color-recent-grid .vno-color-swatch"));
   const moreBtn = popover.querySelector('[data-action="more-colors"]');
 
   // Dựng lưới 2D cho điều hướng bàn phím thống nhất
-  const navRows = [[autoBtn]];
+  const navRows = [];
+  if (autoBtn) navRows.push([autoBtn]);
+  for (let i = 0; i < fixedSwatches.length; i += gridCols) {
+    navRows.push(fixedSwatches.slice(i, i + gridCols));
+  }
   for (let i = 0; i < themeSwatches.length; i += 10) {
     navRows.push(themeSwatches.slice(i, i + 10));
   }
   if (standardSwatches.length) navRows.push(standardSwatches);
   if (recentSwatches.length) navRows.push(recentSwatches);
+  if (noneBtn) navRows.push([noneBtn]);
   if (moreBtn) navRows.push([moreBtn]);
 
   const findPosition = (el) => {
@@ -524,7 +660,13 @@ export function openColorPickerPopover({
     chooseColor("auto");
   });
 
-  for (const swatch of [...themeSwatches, ...standardSwatches, ...recentSwatches]) {
+  noneBtn?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    chooseColor("none");
+  });
+
+  for (const swatch of [...fixedSwatches, ...themeSwatches, ...standardSwatches, ...recentSwatches]) {
     swatch.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -557,7 +699,12 @@ export function openColorPickerPopover({
     if (!closed) document.addEventListener("mousedown", onOutsideDown, true);
   }, 0);
 
-  const selectedSwatch = popover.querySelector('.vno-color-swatch[aria-selected="true"]') || themeSwatches[0] || autoBtn;
+  const selectedSwatch = popover.querySelector('.vno-color-swatch[aria-selected="true"]')
+    || (normalizedCurrent === "none" ? noneBtn : null)
+    || fixedSwatches[0]
+    || themeSwatches[0]
+    || autoBtn
+    || noneBtn;
   focusItem(selectedSwatch);
   return popover;
 }
@@ -565,7 +712,7 @@ export function openColorPickerPopover({
 /**
  * Tạo nút tách đôi chọn màu (Split Button) trên Ribbon:
  * - Phần chính: áp màu đang chọn hiện tại cho vùng chọn.
- * - Phần mũi tên: mở bảng màu (Chủ đề + Chuẩn + Tự động + Màu khác...).
+ * - Phần mũi tên: mở bảng màu (Chủ đề + Chuẩn + Tự động + Màu khác..., hoặc bảng màu cố định khi mode = "highlight").
  */
 export function createSplitColorButton({
   commandId,
@@ -574,7 +721,13 @@ export function createSplitColorButton({
   icon,
   defaultColor = "#DC2626",
   ariaLabel,
-  themeColors
+  themeColors,
+  mode = "default",
+  fixedPalette = null,
+  hideThemeColors = false,
+  hideMoreColors = false,
+  hideAuto = false,
+  columns
 } = {}) {
   const def = globalCommandBus.getDefinition(commandId);
   const state = globalCommandBus.getState(commandId);
@@ -677,6 +830,12 @@ export function createSplitColorButton({
       commandId,
       currentColor: getCurrentColor(),
       themeColors,
+      mode,
+      fixedPalette,
+      hideThemeColors,
+      hideMoreColors,
+      hideAuto,
+      columns,
       savedRange: rangeToUse,
       onSelect: (chosenColor) => {
         openPopoverEl = null;

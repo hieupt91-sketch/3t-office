@@ -1423,6 +1423,7 @@ body.vno-macro-is-recording #vno-ribbon-tab-view::after {
 }
 
 .vno-color-auto-btn,
+.vno-color-no-btn,
 .vno-color-more-btn {
   display: flex;
   align-items: center;
@@ -1440,15 +1441,18 @@ body.vno-macro-is-recording #vno-ribbon-tab-view::after {
 }
 
 .vno-color-auto-btn:hover,
+.vno-color-no-btn:hover,
 .vno-color-more-btn:hover,
 .vno-color-auto-btn:focus-visible,
+.vno-color-no-btn:focus-visible,
 .vno-color-more-btn:focus-visible {
   background-color: var(--vno-app-current-light, #e7f4ec);
   color: var(--vno-app-current-fg, var(--vno-app-current));
   outline: 1px solid var(--vno-border-focus, #2563eb);
 }
 
-.vno-color-auto-btn[aria-pressed="true"] {
+.vno-color-auto-btn[aria-pressed="true"],
+.vno-color-no-btn[aria-pressed="true"] {
   border-color: var(--vno-border-default, #cbd5e1);
   font-weight: 600;
 }
@@ -1458,6 +1462,15 @@ body.vno-macro-is-recording #vno-ribbon-tab-view::after {
   height: 14px;
   border-radius: 2px;
   background: #000000;
+  border: 1px solid var(--vno-border-strong, #64748b);
+  flex-shrink: 0;
+}
+
+.vno-color-no-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  background: linear-gradient(135deg, transparent 44%, #dc2626 44%, #dc2626 56%, transparent 56%), #ffffff;
   border: 1px solid var(--vno-border-strong, #64748b);
   flex-shrink: 0;
 }
@@ -1474,6 +1487,23 @@ body.vno-macro-is-recording #vno-ribbon-tab-view::after {
   grid-template-columns: repeat(10, 18px);
   gap: 3px;
   justify-content: space-between;
+}
+
+.vno-color-highlight-popover {
+  width: 156px;
+}
+
+.vno-color-highlight-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 22px);
+  gap: 5px;
+  justify-content: space-between;
+  padding: 2px;
+}
+
+.vno-color-highlight-grid .vno-color-swatch {
+  width: 22px;
+  height: 22px;
 }
 
 .vno-color-swatch {
@@ -1577,8 +1607,10 @@ body.vno-macro-is-recording #vno-ribbon-tab-view::after {
 }
 
 [data-theme="dark"] .vno-color-auto-btn:hover,
+[data-theme="dark"] .vno-color-no-btn:hover,
 [data-theme="dark"] .vno-color-more-btn:hover,
 [data-theme="dark"] .vno-color-auto-btn:focus-visible,
+[data-theme="dark"] .vno-color-no-btn:focus-visible,
 [data-theme="dark"] .vno-color-more-btn:focus-visible {
   background-color: #1d4ed8;
   color: #ffffff;

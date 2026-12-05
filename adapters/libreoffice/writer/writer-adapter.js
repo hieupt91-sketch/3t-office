@@ -6,6 +6,7 @@
 import { globalUnoBridge } from "../common/uno-bridge.js";
 import { saveInPlaceCheckingExternalChange } from "../common/save-conflict.js";
 import { showPromptDialog, showFindReplaceDialog, showAlertDialog, showHyperlinkDialog } from "../../../platform/ui-kit/dialogs.js";
+import { resolveWordHighlightColor } from "../../../platform/ui-kit/color-picker.js";
 import { bindNumericDialogValidation } from "../../../platform/ui-kit/numeric-dialog-validation.js";
 import { createMatcher, nodeMatchesFormat } from "../../../platform/find/find-engine.js";
 import { globalCommandBus } from "../../../platform/commands/command-bus.js";
@@ -1572,6 +1573,172 @@ export class WriterAdapter {
       selection?.addRange(next);
     }
     return spans;
+  }
+
+  /** Áp màu tô sáng Word (tên cố định w:highlight hoặc 'none' để gỡ) lên vùng chọn hiện tại. */
+  _applyTextHighlight(colorArg) {
+    const resolved = resolveWordHighlightColor(colorArg, this._currentHighlightColor || "yellow");
+    this._currentHighlightColor = resolved.isNone ? "none" : resolved.name;
+    globalCommandBus?.updateState?.("writer.color.highlight", { currentColor: this._currentHighlightColor });
+
+    if (typeof document === "undefined") return false;
+    if (typeof document.execCommand === "function") {
+      document.execCommand("hiliteColor", false, resolved.isNone ? "transparent" : resolved.hex);
+    }
+
+    if (typeof document.createTreeWalker === "function" && typeof window !== "undefined") {
+      const selection = window.getSelection?.();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (range && !range.collapsed && this.bodyDom?.contains?.(range.commonAncestorContainer)) {
+        this._syncHighlightOnRange(range, resolved);
+      }
+    }
+    return true;
+  }
+
+  _syncHighlightOnRange(range, resolved) {
+    const isHighlightWrapper = (el) => {
+      if (!el || el === this.bodyDom || !this.bodyDom?.contains?.(el)) return false;
+      const tag = el.tagName;
+      if (tag !== "SPAN" && tag !== "MARK" && tag !== "FONT") return false;
+      const tokens = WriterAdapter._fxTokens(el);
+      const bg = String(el.style?.backgroundColor || "").trim().toLowerCase();
+      return tokens.has("hl") || (bg && bg !== "transparent" && bg !== "inherit" && bg !== "initial");
+    };
+
+    const unwrapIfBareHighlight = (el) => {
+      if (!el || !el.parentNode || el === this.bodyDom) return;
+      const tokens = WriterAdapter._fxTokens(el);
+      const styleText = (el.getAttribute?.("style") || "").trim();
+      const hasNonBgAttr = Array.from(el.attributes || []).some((a) => {
+        if (a.name === "style" || a.name === "data-vno-fx") return false;
+        if (a.name === "class" && a.value.trim() === "vno-fx-run") return false;
+        return Boolean(a.value);
+      });
+      if (tokens.size === 0 && !styleText && !hasNonBgAttr) {
+        const parent = el.parentNode;
+        while (el.firstChild) parent.insertBefore(el.firstChild, el);
+        parent.removeChild(el);
+      }
+    };
+
+    const clearElementHighlight = (el) => {
+      const tokens = WriterAdapter._fxTokens(el);
+      tokens.delete("hl");
+      WriterAdapter._fxWrite(el, tokens);
+      if (el.style) el.style.backgroundColor = "";
+      unwrapIfBareHighlight(el);
+    };
+
+    const cloneWrapperAttrs = (src) => {
+      const copy = document.createElement(src.tagName.toLowerCase());
+      for (const attr of Array.from(src.attributes || [])) {
+        copy.setAttribute(attr.name, attr.value);
+      }
+      return copy;
+    };
+
+    // Tách text node ở hai đầu vùng chọn trước để mỗi text node nằm trọn trong hoặc ngoài vùng chọn
+    if (range.endContainer?.nodeType === 3 && range.endOffset < range.endContainer.nodeValue.length) {
+      range.endContainer.splitText(range.endOffset);
+    }
+    if (range.startContainer?.nodeType === 3 && range.startOffset > 0 && range.startOffset < range.startContainer.nodeValue.length) {
+      const right = range.startContainer.splitText(range.startOffset);
+      range.setStart(right, 0);
+    }
+
+    const nodes = this._fontDialogTextNodes(range);
+    if (!nodes.length) return;
+    const firstNode = nodes[0];
+    const lastNode = nodes[nodes.length - 1];
+
+    const ancestors = new Set();
+    for (const node of nodes) {
+      for (let cur = node.parentElement; cur && cur !== this.bodyDom; cur = cur.parentElement) {
+        if (isHighlightWrapper(cur)) ancestors.add(cur);
+      }
+    }
+
+    const canSplitAncestors = typeof document.createRange === "function"
+      && typeof Range !== "undefined"
+      && Range.START_TO_START !== undefined
+      && typeof range.compareBoundaryPoints === "function";
+
+    if (canSplitAncestors) {
+      for (const el of Array.from(ancestors).reverse()) {
+        if (!el.isConnected || !firstNode.isConnected || !lastNode.isConnected) continue;
+        const selRange = document.createRange();
+        selRange.setStartBefore(firstNode);
+        selRange.setEndAfter(lastNode);
+        const elRange = document.createRange();
+        elRange.selectNodeContents(el);
+        const startsBeforeOrAt = selRange.compareBoundaryPoints(Range.START_TO_START, elRange) <= 0;
+        const endsAfterOrAt = selRange.compareBoundaryPoints(Range.END_TO_END, elRange) >= 0;
+        if (startsBeforeOrAt && endsAfterOrAt) {
+          clearElementHighlight(el);
+          continue;
+        }
+        // Chọn một phần của run đang tô sáng: tách phần trước và phần sau để giữ màu cũ ngoài vùng chọn
+        if (selRange.compareBoundaryPoints(Range.START_TO_START, elRange) > 0) {
+          const preRange = document.createRange();
+          preRange.setStart(el, 0);
+          preRange.setEndBefore(firstNode);
+          if (preRange.toString().length > 0) {
+            const preEl = cloneWrapperAttrs(el);
+            preEl.appendChild(preRange.extractContents());
+            el.parentNode.insertBefore(preEl, el);
+          }
+        }
+        if (selRange.compareBoundaryPoints(Range.END_TO_END, elRange) < 0) {
+          const postRange = document.createRange();
+          postRange.setStartAfter(lastNode);
+          postRange.setEnd(el, el.childNodes.length);
+          if (postRange.toString().length > 0) {
+            const postEl = cloneWrapperAttrs(el);
+            postEl.appendChild(postRange.extractContents());
+            el.parentNode.insertBefore(postEl, el.nextSibling);
+          }
+        }
+        clearElementHighlight(el);
+      }
+    } else {
+      for (const el of Array.from(ancestors).reverse()) {
+        if (el.isConnected) clearElementHighlight(el);
+      }
+    }
+
+    const activeRange = typeof document.createRange === "function" ? document.createRange() : range;
+    if (typeof document.createRange === "function" && firstNode.isConnected && lastNode.isConnected) {
+      activeRange.setStart(firstNode, 0);
+      activeRange.setEnd(lastNode, lastNode.nodeValue.length);
+      const selection = window.getSelection?.();
+      selection?.removeAllRanges?.();
+      selection?.addRange?.(activeRange);
+    }
+    if (resolved.isNone) {
+      this._wrapFontDialogRuns(activeRange, clearElementHighlight);
+    } else {
+      const spans = this._wrapFontDialogRuns(activeRange, (span) => {
+        const tokens = WriterAdapter._fxTokens(span);
+        tokens.set("hl", resolved.name);
+        WriterAdapter._fxWrite(span, tokens);
+        span.style.backgroundColor = resolved.hex;
+      });
+      for (const span of spans) {
+        const parent = span.parentElement;
+        if (
+          parent &&
+          parent !== this.bodyDom &&
+          parent.tagName === "SPAN" &&
+          !parent.getAttribute("data-vno-fx") &&
+          !parent.className &&
+          parent.childNodes.length === 1
+        ) {
+          parent.style.backgroundColor = "";
+          unwrapIfBareHighlight(parent);
+        }
+      }
+    }
   }
 
   applyFontDialogChanges(changes, savedRange) {
@@ -9517,7 +9684,7 @@ export class WriterAdapter {
       }
 
       case "writer.color.highlight":
-        document.execCommand("hiliteColor", false, args || "#ffcd00");
+        this._applyTextHighlight(args);
         dispatchResult = true;
         break;
 

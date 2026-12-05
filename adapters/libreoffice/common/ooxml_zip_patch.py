@@ -31867,7 +31867,7 @@ _RUN_FX_HIGHLIGHT_CSS = {
     "yellow": "#FFFF00", "green": "#00FF00", "cyan": "#00FFFF", "magenta": "#FF00FF", "blue": "#0000FF",
     "red": "#FF0000", "darkBlue": "#000080", "darkCyan": "#008080", "darkGreen": "#008000",
     "darkMagenta": "#800080", "darkRed": "#800000", "darkYellow": "#808000", "darkGray": "#808080",
-    "lightGray": "#C0C0C0", "black": "#000000",
+    "lightGray": "#C0C0C0", "black": "#000000", "white": "#FFFFFF",
 }
 _RUN_FX_RPR_ORDER = [
     "w:rStyle", "w:rFonts", "w:b", "w:bCs", "w:i", "w:iCs", "w:caps", "w:smallCaps", "w:strike", "w:dstrike",
