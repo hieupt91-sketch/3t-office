@@ -15082,6 +15082,373 @@ def _strip_slides_internal_group_prefix(
     return replacements
 
 
+_FODP_GROUP_SHAPE_OPEN_RE = re.compile(
+    r"<draw:(?:frame|custom-shape|rect|ellipse|circle|polygon|path|connector|line)\b[^>]*(?:/\s*>|>)",
+    re.IGNORECASE,
+)
+_PPTX_DRAWING_SHAPE_OPEN_RE = re.compile(
+    r"<p:(?:sp|pic|cxnSp|graphicFrame|contentPart)\b[^>]*>",
+    re.IGNORECASE,
+)
+_PPTX_DRAWING_SHAPE_BLOCK_RE = re.compile(
+    r"<p:(?:sp|pic|cxnSp|graphicFrame|contentPart)\b[\s\S]*?</p:(?:sp|pic|cxnSp|graphicFrame|contentPart)\s*>",
+    re.IGNORECASE,
+)
+
+
+def _xml_balanced_blocks(xml: str, tag: str) -> list[dict[str, object]]:
+    """Return balanced blocks for one XML tag without parsing/rewriting its children."""
+    token_re = re.compile(rf"</?{re.escape(tag)}\b[^>]*>", re.IGNORECASE)
+    blocks: list[dict[str, object]] = []
+    stack: list[tuple[int, str]] = []
+    for match in token_re.finditer(xml or ""):
+        token = match.group(0)
+        if token.startswith("</"):
+            if stack:
+                start, attrs = stack.pop()
+                blocks.append({"start": start, "end": match.end(), "attrs": attrs, "xml": xml[start:match.end()]})
+        elif token.rstrip().endswith("/>"):
+            blocks.append({"start": match.start(), "end": match.end(), "attrs": token[1:-2], "xml": token})
+        else:
+            stack.append((match.start(), token[1:-1]))
+    return sorted(blocks, key=lambda block: int(block["start"]))
+
+
+def _group_id_from_name(name: str) -> str:
+    value = html.unescape(str(name or "")).strip()
+    return value[len("VNOfficeGroup:"):].strip() if value.startswith("VNOfficeGroup:") else value
+
+
+def _direct_group_source_records(page_xml: str) -> list[dict]:
+    """Read VN's named draw:g hierarchy and direct child shape names from one FODP page."""
+    group_blocks = _xml_balanced_blocks(page_xml, "draw:g")
+    records: list[dict] = []
+    for block in group_blocks:
+        attrs = str(block["attrs"])
+        group_id = _group_id_from_name(re.search(r'\bdraw:name=["\']([^"\']*)', attrs, re.IGNORECASE).group(1)
+                                      if re.search(r'\bdraw:name=["\']([^"\']*)', attrs, re.IGNORECASE) else "")
+        if not group_id:
+            continue
+        raw = str(block["xml"])
+        inner_match = re.match(r"<draw:g\b[^>]*>([\s\S]*)</draw:g\s*>$", raw, re.IGNORECASE)
+        inner = inner_match.group(1) if inner_match else ""
+        nested = _xml_balanced_blocks(inner, "draw:g")
+        direct = inner
+        for child in reversed(nested):
+            direct = direct[:int(child["start"])] + direct[int(child["end"]):]
+        names = []
+        for shape in _FODP_GROUP_SHAPE_OPEN_RE.finditer(direct):
+            name_match = re.search(r'\bdraw:name=["\']([^"\']*)', shape.group(0), re.IGNORECASE)
+            if name_match:
+                names.append(html.unescape(name_match.group(1)))
+        records.append({"id": group_id, "names": names, "parentId": None})
+    for record, block in zip(records, group_blocks):
+        start, end = int(block["start"]), int(block["end"])
+        parents = []
+        for candidate, candidate_block in zip(records, group_blocks):
+            c_start, c_end = int(candidate_block["start"]), int(candidate_block["end"])
+            if candidate is not record and c_start < start and end < c_end:
+                parents.append((c_end - c_start, candidate))
+        if parents:
+            record["parentId"] = min(parents, key=lambda item: item[0])[1]["id"]
+    return records
+
+
+def _pptx_shape_name(block_xml: str) -> str:
+    match = re.search(r'<p:cNvPr\b[^>]*\bname=["\']([^"\']*)', block_xml or "", re.IGNORECASE)
+    return html.unescape(match.group(1)) if match else ""
+
+
+def _pptx_shape_bounds(block_xml: str) -> tuple[int, int, int, int] | None:
+    xfrm = re.search(r"<a:xfrm\b[\s\S]*?</a:xfrm\s*>", block_xml or "", re.IGNORECASE)
+    if not xfrm:
+        return None
+    off = re.search(r"<a:off\b[^>]*\bx=[\"'](-?\d+)[\"'][^>]*\by=[\"'](-?\d+)[\"']", xfrm.group(0), re.IGNORECASE)
+    ext = re.search(r"<a:ext\b[^>]*\bcx=[\"'](\d+)[\"'][^>]*\bcy=[\"'](\d+)[\"']", xfrm.group(0), re.IGNORECASE)
+    if not off or not ext:
+        return None
+    x, y = int(off.group(1)), int(off.group(2))
+    cx, cy = int(ext.group(1)), int(ext.group(2))
+    return x, y, max(0, cx), max(0, cy)
+
+
+def _group_transform(bounds: list[tuple[int, int, int, int]]) -> str:
+    if not bounds:
+        x = y = cx = cy = 0
+    else:
+        x = min(item[0] for item in bounds)
+        y = min(item[1] for item in bounds)
+        right = max(item[0] + item[2] for item in bounds)
+        bottom = max(item[1] + item[3] for item in bounds)
+        cx = max(0, right - x)
+        cy = max(0, bottom - y)
+    return (
+        f'<p:grpSpPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/>'
+        f'<a:chOff x="{x}" y="{y}"/><a:chExt cx="{cx}" cy="{cy}"/></a:xfrm></p:grpSpPr>'
+    )
+
+
+def _apply_slides_native_groups_from_fodp(
+    pptx_bytes: bytes,
+    source_fodp: str | None,
+    base_replacements: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Materialize VN ``draw:g`` groups as native DrawingML ``p:grpSp`` blocks.
+
+    LibreOffice can flatten the FODP group while exporting PPTX.  Shape names are
+    stable because the adapter writes them explicitly, so grouping by those names
+    is lossless and leaves every child ``a:xfrm`` untouched.
+    """
+    if not source_fodp or "<draw:g" not in source_fodp.lower():
+        return {}
+    pages = _FODP_PAGE_RE.findall(source_fodp)
+    replacements: dict[str, str] = {}
+    for page_index, entry in enumerate(_slide_entries(pptx_bytes)):
+        if page_index >= len(pages):
+            break
+        records = _direct_group_source_records(pages[page_index])
+        if not records:
+            continue
+        original = (base_replacements or {}).get(entry) or (read_zip_entry(pptx_bytes, entry) or b"").decode("utf-8", errors="replace")
+        tree_match = re.search(r"(<p:spTree\b[^>]*>)([\s\S]*?)(</p:spTree\s*>)", original, re.IGNORECASE)
+        if not tree_match or re.search(r"<p:grpSp\b", tree_match.group(2), re.IGNORECASE):
+            continue
+        body = tree_match.group(2)
+        shape_matches = list(_PPTX_DRAWING_SHAPE_BLOCK_RE.finditer(body))
+        if not shape_matches:
+            continue
+        shapes = [{"xml": match.group(0), "name": _pptx_shape_name(match.group(0)), "index": index}
+                  for index, match in enumerate(shape_matches)]
+        by_name = {shape["name"]: shape for shape in shapes if shape["name"]}
+        record_by_id = {str(record["id"]): record for record in records}
+        children_by_parent: dict[str | None, list[dict]] = {}
+        for record in records:
+            children_by_parent.setdefault(record.get("parentId"), []).append(record)
+        next_id = max([int(value) for value in re.findall(r'<p:cNvPr\b[^>]*\bid=["\'](\d+)', original, re.IGNORECASE)] or [0]) + 1
+
+        def descendants(group_id: str) -> set[str]:
+            result: set[str] = set()
+            pending = [group_id]
+            while pending:
+                current = pending.pop()
+                record = record_by_id.get(current)
+                if not record:
+                    continue
+                result.update(str(name) for name in record["names"])
+                pending.extend(str(child["id"]) for child in children_by_parent.get(current, []))
+            return result
+
+        def serialize_group(record: dict) -> tuple[str, tuple[int, int, int, int] | None]:
+            nonlocal next_id
+            entries: list[tuple[int, str, tuple[int, int, int, int] | None]] = []
+            for child in children_by_parent.get(str(record["id"]), []):
+                child_names = descendants(str(child["id"]))
+                child_shapes = [by_name[name] for name in child_names if name in by_name]
+                order = min((int(shape["index"]) for shape in child_shapes), default=10**9)
+                child_xml, child_bounds = serialize_group(child)
+                entries.append((order, child_xml, child_bounds))
+            for name in record["names"]:
+                shape = by_name.get(str(name))
+                if not shape:
+                    continue
+                entries.append((int(shape["index"]), str(shape["xml"]), _pptx_shape_bounds(str(shape["xml"]))))
+            entries.sort(key=lambda item: item[0])
+            bounds = [item[2] for item in entries if item[2] is not None]
+            transform = _group_transform(bounds)
+            group_name = _escape_xml(str(record["id"]))
+            group_xml = (
+                f'<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{next_id}" name="{group_name}"/>'
+                f'<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>{transform}'
+                f'{"".join(item[1] for item in entries)}</p:grpSp>'
+            )
+            next_id += 1
+            group_bounds = None
+            if bounds:
+                x = min(item[0] for item in bounds)
+                y = min(item[1] for item in bounds)
+                group_bounds = (x, y, max(item[0] + item[2] for item in bounds) - x, max(item[1] + item[3] for item in bounds) - y)
+            return group_xml, group_bounds
+
+        roots = [record for record in records if not record.get("parentId")]
+        root_entries: dict[int, str] = {}
+        consumed: set[int] = set()
+        for root in roots:
+            names = descendants(str(root["id"]))
+            matching = [shape for name, shape in by_name.items() if name in names]
+            if not matching:
+                continue
+            first = min(int(shape["index"]) for shape in matching)
+            root_entries[first] = serialize_group(root)[0]
+            consumed.update(int(shape["index"]) for shape in matching)
+        if not root_entries:
+            continue
+        pieces: list[str] = []
+        cursor = 0
+        for index, match in enumerate(shape_matches):
+            pieces.append(body[cursor:match.start()])
+            if index in root_entries:
+                pieces.append(root_entries[index])
+            elif index not in consumed:
+                pieces.append(match.group(0))
+            cursor = match.end()
+        pieces.append(body[cursor:])
+        updated = original[:tree_match.start(2)] + "".join(pieces) + original[tree_match.end(2):]
+        if updated != original:
+            replacements[entry] = updated
+    return replacements
+
+
+def _direct_native_group_records(slide_xml: str) -> list[dict]:
+    """Read native p:grpSp names and direct child shape names from one slide."""
+    group_blocks = _xml_balanced_blocks(slide_xml, "p:grpSp")
+    records: list[dict] = []
+    block_by_id: dict[str, dict] = {}
+    for block in group_blocks:
+        raw = str(block["xml"])
+        group_name = _pptx_shape_name(raw)
+        group_id = _group_id_from_name(group_name)
+        if not group_id:
+            continue
+        inner_match = re.match(r"<p:grpSp\b[^>]*>([\s\S]*)</p:grpSp\s*>$", raw, re.IGNORECASE)
+        inner = inner_match.group(1) if inner_match else ""
+        nested = _xml_balanced_blocks(inner, "p:grpSp")
+        direct = inner
+        for child in reversed(nested):
+            direct = direct[:int(child["start"])] + direct[int(child["end"]):]
+        names = [_pptx_shape_name(match.group(0)) for match in _PPTX_DRAWING_SHAPE_BLOCK_RE.finditer(direct)]
+        record = {"id": group_id, "names": [name for name in names if name], "parentId": None,
+                  "bounds": _pptx_shape_bounds(raw)}
+        records.append(record)
+        block_by_id[group_id] = {"record": record, "block": block}
+    for record in records:
+        block = block_by_id[record["id"]]["block"]
+        start, end = int(block["start"]), int(block["end"])
+        parents = []
+        for candidate in records:
+            if candidate is record:
+                continue
+            candidate_block = block_by_id[candidate["id"]]["block"]
+            c_start, c_end = int(candidate_block["start"]), int(candidate_block["end"])
+            if c_start < start and end < c_end:
+                parents.append((c_end - c_start, candidate))
+        if parents:
+            record["parentId"] = min(parents, key=lambda item: item[0])[1]["id"]
+    return records
+
+
+_FODP_GROUP_SHAPE_BLOCK_RE = re.compile(
+    r"<draw:(frame|custom-shape|rect|ellipse|circle|polygon|path|connector|line)\b[^>]*(?:/\s*>|>[\s\S]*?</draw:\1\s*>)",
+    re.IGNORECASE,
+)
+
+
+def _wrap_fodp_groups_from_native_page(page_xml: str, records: list[dict]) -> str:
+    """Recreate named FODP draw:g containers when native groups were flattened on open."""
+    if not records:
+        return page_xml
+    existing = {
+        _group_id_from_name(match.group(1))
+        for match in re.finditer(r'<draw:g\b[^>]*\bdraw:name=["\']([^"\']*)', page_xml, re.IGNORECASE)
+    }
+    if all(str(record["id"]) in existing for record in records):
+        return page_xml
+    shape_matches = list(_FODP_GROUP_SHAPE_BLOCK_RE.finditer(page_xml))
+    if not shape_matches:
+        return page_xml
+    shapes = [{"xml": match.group(0), "name": html.unescape(re.search(r'\bdraw:name=["\']([^"\']*)', match.group(0), re.IGNORECASE).group(1))
+              if re.search(r'\bdraw:name=["\']([^"\']*)', match.group(0), re.IGNORECASE) else "", "index": index}
+             for index, match in enumerate(shape_matches)]
+    by_name = {shape["name"]: shape for shape in shapes if shape["name"]}
+    children_by_parent: dict[str | None, list[dict]] = {}
+    record_by_id = {str(record["id"]): record for record in records}
+    for record in records:
+        children_by_parent.setdefault(record.get("parentId"), []).append(record)
+
+    def descendants(group_id: str) -> set[str]:
+        result: set[str] = set()
+        pending = [group_id]
+        while pending:
+            current = pending.pop()
+            record = record_by_id.get(current)
+            if not record:
+                continue
+            result.update(str(name) for name in record["names"])
+            pending.extend(str(child["id"]) for child in children_by_parent.get(current, []))
+        return result
+
+    def format_length(value: int) -> str:
+        return f"{value / CM_EMU:.6f}cm"
+
+    def serialize_group(record: dict) -> str:
+        entries: list[tuple[int, str]] = []
+        for child in children_by_parent.get(str(record["id"]), []):
+            child_names = descendants(str(child["id"]))
+            order = min((int(shape["index"]) for name, shape in by_name.items() if name in child_names), default=10**9)
+            entries.append((order, serialize_group(child)))
+        for name in record["names"]:
+            shape = by_name.get(str(name))
+            if shape:
+                entries.append((int(shape["index"]), str(shape["xml"])))
+        entries.sort(key=lambda item: item[0])
+        bounds = record.get("bounds") or (0, 0, 0, 0)
+        x, y, cx, cy = bounds
+        attrs = (
+            f'draw:name="VNOfficeGroup:{_escape_xml(str(record["id"]))}" '
+            f'svg:x="{format_length(x)}" svg:y="{format_length(y)}" '
+            f'svg:width="{format_length(cx)}" svg:height="{format_length(cy)}"'
+        )
+        return f'<draw:g {attrs}>{"".join(item[1] for item in entries)}</draw:g>'
+
+    roots = [record for record in records if not record.get("parentId")]
+    root_entries: dict[int, str] = {}
+    consumed: set[int] = set()
+    for root in roots:
+        names = descendants(str(root["id"]))
+        matching = [shape for name, shape in by_name.items() if name in names]
+        if not matching:
+            continue
+        first = min(int(shape["index"]) for shape in matching)
+        root_entries[first] = serialize_group(root)
+        consumed.update(int(shape["index"]) for shape in matching)
+    if not root_entries:
+        return page_xml
+    pieces: list[str] = []
+    cursor = 0
+    for index, match in enumerate(shape_matches):
+        pieces.append(page_xml[cursor:match.start()])
+        if index in root_entries:
+            pieces.append(root_entries[index])
+        elif index not in consumed:
+            pieces.append(match.group(0))
+        cursor = match.end()
+    pieces.append(page_xml[cursor:])
+    return "".join(pieces)
+
+
+def overlay_fodp_native_groups(pptx_bytes: bytes, fodp_xml: str | None) -> str:
+    """Overlay native PPTX group hierarchy onto FODP before SlidesAdapter parses it."""
+    xml = fodp_xml or ""
+    pages = _FODP_PAGE_RE.findall(xml)
+    entries = _slide_entries(pptx_bytes)
+    if not pages or not entries:
+        return xml
+    updated_pages: list[str] = []
+    changed = False
+    for index, page in enumerate(pages):
+        if index >= len(entries):
+            updated_pages.append(page)
+            continue
+        slide = read_zip_entry(pptx_bytes, entries[index])
+        records = _direct_native_group_records(slide.decode("utf-8", errors="replace") if slide else "")
+        updated = _wrap_fodp_groups_from_native_page(page, records)
+        updated_pages.append(updated)
+        changed = changed or updated != page
+    if not changed:
+        return xml
+    iterator = iter(updated_pages)
+    return _FODP_PAGE_RE.sub(lambda _match: next(iterator), xml)
+
+
 def _apply_slides_native_connectors_from_fodp(
     pptx_bytes: bytes,
     source_fodp: str | None,
@@ -15927,12 +16294,16 @@ def postprocess_slides_pptx(
          **shadow_replacements, **source_transition_replacements, **textbox_replacements,
          **shape_line_replacements},
     )
+    group_prior = {**animation_replacements, **paragraph_level_replacements, **header_footer_replacements,
+                   **transition_replacements, **wordart_replacements, **layout_replacements, **native_timing_replacements,
+                   **shadow_replacements, **source_transition_replacements, **textbox_replacements,
+                   **shape_line_replacements, **picture_replacements}
+    native_group_replacements = _apply_slides_native_groups_from_fodp(
+        pptx_bytes, source_fodp, group_prior
+    )
     group_replacements = _strip_slides_internal_group_prefix(
         pptx_bytes,
-        {**animation_replacements, **paragraph_level_replacements, **header_footer_replacements,
-         **transition_replacements, **wordart_replacements, **layout_replacements, **native_timing_replacements,
-         **shadow_replacements, **source_transition_replacements, **textbox_replacements,
-         **shape_line_replacements, **picture_replacements},
+        {**group_prior, **native_group_replacements},
     )
     connector_prior = {**animation_replacements, **paragraph_level_replacements, **header_footer_replacements,
                        **transition_replacements, **wordart_replacements, **layout_replacements, **native_timing_replacements,
@@ -15954,7 +16325,7 @@ def postprocess_slides_pptx(
          **shadow_replacements, **source_transition_replacements, **textbox_replacements,
          **shape_line_replacements, **picture_replacements, **group_replacements, **connector_replacements},
     )
-    if not apply_logo and not theme_id and not theme_replacements and not apply_sections and not apply_show and not apply_slide_size and not notes_by_slide and not animation_replacements and not paragraph_level_replacements and not header_footer_replacements and not transition_replacements and not wordart_replacements and not layout_replacements and not native_timing_replacements and not shadow_replacements and not source_transition_replacements and not textbox_replacements and not shape_line_replacements and not picture_replacements and not group_replacements and not connector_replacements and not text_fmt_replacements and not restore_masters and not properties_replacements:
+    if not apply_logo and not theme_id and not theme_replacements and not apply_sections and not apply_show and not apply_slide_size and not notes_by_slide and not animation_replacements and not paragraph_level_replacements and not header_footer_replacements and not transition_replacements and not wordart_replacements and not layout_replacements and not native_timing_replacements and not shadow_replacements and not source_transition_replacements and not textbox_replacements and not shape_line_replacements and not picture_replacements and not native_group_replacements and not group_replacements and not connector_replacements and not text_fmt_replacements and not restore_masters and not properties_replacements:
         return pptx_bytes
     replacements.update(animation_replacements)
     replacements.update(paragraph_level_replacements)
@@ -15969,6 +16340,7 @@ def postprocess_slides_pptx(
     replacements.update(textbox_replacements)
     replacements.update(shape_line_replacements)
     replacements.update(picture_replacements)
+    replacements.update(native_group_replacements)
     replacements.update(group_replacements)
     replacements.update(connector_replacements)
     replacements.update(text_fmt_replacements)
@@ -21113,6 +21485,7 @@ def overlay_slides_pptx_fodp(pptx_bytes: bytes, fodp_xml: str | None) -> str:
     xml = overlay_fodp_master_logo(xml, masters)
     xml = overlay_fodp_master_theme_id(xml, masters)
     xml = overlay_fodp_native_slides_theme(xml, pptx_bytes)
+    xml = overlay_fodp_native_groups(pptx_bytes, xml)
     props = read_zip_entry(pptx_bytes, PPTX_PRESPROPS_ENTRY)
     if props:
         xml = overlay_fodp_show_properties(xml, props.decode("utf-8", errors="replace"))
