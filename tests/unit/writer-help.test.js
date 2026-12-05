@@ -276,5 +276,29 @@ export async function runWriterHelpTests() {
     if (HELP_ENTRIES.length !== before) throw new Error("Không gỡ probe test");
   });
 
+  await test("0.9.18 Help & i18n Writer: Header/Footer Gallery và kéo ảnh tự do", () => {
+    const cases = [
+      {
+        id: "writer.headerFooter",
+        commands: ["writer.header.insert", "writer.footer.insert"],
+        phrases: ["Đầu trang / Chân trang", "Gallery", "PAGE / NUMPAGES"]
+      },
+      {
+        id: "writer.image.resizeWrap",
+        commands: ["writer.image.resize", "writer.image.wrap"],
+        phrases: ["Định dạng Hình ảnh", "kéo trực tiếp thân ảnh", "di chuyển tự do"]
+      }
+    ];
+    for (const item of cases) {
+      const entry = WRITER_HELP_ENTRIES.find((candidate) => candidate.id === item.id);
+      if (!entry || !entry.summary?.trim() || entry.steps.length < 3) throw new Error(`Thiếu nội dung Help Writer: ${item.id}`);
+      const text = [entry.title, entry.summary, ...entry.steps].join(" ");
+      for (const phrase of item.phrases) if (!text.includes(phrase)) throw new Error(`${item.id} thiếu hướng dẫn cụ thể: ${phrase}`);
+      for (const command of item.commands) {
+        if (!viStrings.commands[command]?.label || !enStrings.commands[command]?.label) throw new Error(`${item.id} thiếu khóa i18n VI/EN: ${command}`);
+      }
+    }
+  });
+
   return results;
 }

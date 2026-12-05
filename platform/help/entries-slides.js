@@ -802,7 +802,8 @@ export const SLIDES_HELP_ENTRIES = [
     id: "slides.shape.groupUngroup",
     app: "slides",
     commandIds: [
-      "slides.shape.group", "slides.shape.ungroup",
+      "slides.shape.group", "slides.shape.ungroup", "slides.shape.sizeDialog",
+      "slides.arrange.rotate", "slides.arrange.rotateRight90", "slides.arrange.rotateLeft90",
       "slides.arrange.alignLeft", "slides.arrange.alignCenter", "slides.arrange.alignRight",
       "slides.arrange.alignTop", "slides.arrange.alignMiddle", "slides.arrange.alignBottom",
       "slides.arrange.distributeHorizontal", "slides.arrange.distributeVertical", "slides.arrange.alignToSlide",
@@ -811,14 +812,16 @@ export const SLIDES_HELP_ENTRIES = [
     title: "Sắp xếp: sắp lớp, căn chỉnh, phân phối đều, nhóm và bỏ nhóm đối tượng",
     summary: "Tab Trang đầu, nhóm Đối tượng vẽ, nút thả xuống Sắp xếp gồm Đưa lên trên cùng / Đưa lên trên một lớp / Đưa xuống dưới một lớp / Đưa xuống dưới cùng, Căn trái/giữa/phải/trên/giữa dọc/dưới, Phân phối đều ngang/dọc, Căn theo trang chiếu, và Nhóm/Bỏ nhóm (Ctrl+G / Ctrl+Shift+G) — đúng Arrange của phần mềm trình chiếu khác.",
     ribbon: { tab: "Trang đầu", tabId: "home", group: "Đối tượng vẽ" },
-    keywords: ["nhóm", "bỏ nhóm", "group", "ungroup", "ctrl+g", "ctrl+shift+g", "khối hình", "căn chỉnh", "align", "phân phối đều", "distribute", "căn theo trang chiếu", "align to slide", "sắp xếp", "arrange", "sắp lớp", "đưa lên trên", "đưa xuống dưới", "bring to front", "send to back", "bring forward", "send backward", "thứ tự lớp"],
+    keywords: ["nhóm", "bỏ nhóm", "group", "ungroup", "ctrl+g", "ctrl+shift+g", "khối hình", "đổi kích thước nhóm", "xoay nhóm", "8 tay cầm", "±180°", "căn chỉnh", "align", "phân phối đều", "distribute", "căn theo trang chiếu", "align to slide", "sắp xếp", "arrange", "sắp lớp", "đưa lên trên", "đưa xuống dưới", "bring to front", "send to back", "bring forward", "send backward", "thứ tự lớp"],
     steps: [
       "Sắp lớp (hình nào nằm trên hình nào): chọn một hình, mở Trang đầu → Đối tượng vẽ → Sắp xếp rồi chọn Đưa lên trên cùng, Đưa lên trên một lớp, Đưa xuống dưới một lớp hoặc Đưa xuống dưới cùng. Cũng có trong menu chuột phải của hình. Thứ tự lớp được lưu vào tệp PPTX; Ctrl+Z hoàn tác.",
       "Chọn từ hai hình trở lên: giữ Shift rồi nhấp từng hình, hoặc tab Trang đầu → nhóm Chỉnh sửa → Chọn → Chọn tất cả / Chọn đối tượng.",
       "Tab Trang đầu, nhóm Đối tượng vẽ, nút thả xuống Sắp xếp: Căn trái/Căn giữa (ngang)/Căn phải canh theo trục ngang; Căn trên/Căn giữa (dọc)/Căn dưới canh theo trục dọc. Mặc định canh theo đúng khung bao quanh các đối tượng đang chọn (giống các phần mềm trình chiếu khác khi tắt Align to Slide).",
       "Phân phối đều ngang/dọc chia đều khoảng TRỐNG giữa các đối tượng (giữ nguyên hình đầu và cuối theo trục đang phân phối) — cần ít nhất 3 đối tượng để thấy hiệu quả rõ ràng.",
       "Bật Căn theo trang chiếu để mọi lệnh Căn/Phân phối tiếp theo dùng toàn bộ khung trang chiếu làm mốc thay vì khung các đối tượng đang chọn — giống các phần mềm trình chiếu khác thật.",
-      "Ctrl+G nhóm (cần ít nhất hai hình, không tính đường nối); Ctrl+Shift+G bỏ nhóm. Mọi thao tác Căn/Phân phối/Nhóm/Bỏ nhóm đều hoàn tác được bằng Ctrl+Z."
+      "Ctrl+G nhóm (cần ít nhất hai hình, không tính đường nối); Ctrl+Shift+G bỏ nhóm. Mọi thao tác Căn/Phân phối/Nhóm/Bỏ nhóm đều hoàn tác được bằng Ctrl+Z.",
+      "Sau khi nhóm, nhấp vào khối nhóm để hiện một khung bao chung với 8 tay cầm ở bốn góc và bốn cạnh. Kéo một tay cầm để đổi kích thước toàn bộ nhóm; các đối tượng con giữ nguyên vị trí tương đối. Ctrl+Z hoàn tác một lần kéo.",
+      "Để xoay cả nhóm, kéo tay cầm xoay màu xanh phía trên khung bao; có thể kéo theo chiều kim đồng hồ hoặc ngược chiều kim đồng hồ qua góc ±180° (từ −180° đến +180°) mà không làm các hình con tách khỏi nhóm. Hoặc mở tab Định dạng hình > nhóm Sắp xếp > Xoay để xoay 90° phải/trái; nhóm Kích thước > Kích thước và vị trí… cho phép nhập chính xác chiều rộng, chiều cao và góc xoay."
     ]
   },
   {

@@ -260,6 +260,30 @@ export async function runSheetHelpTests() {
     }
   });
 
+  await test("0.9.18 Help & i18n Sheet: lọc theo điều kiện và chart tương tác", () => {
+    const cases = [
+      {
+        id: "sheet.data.sortFilter",
+        commands: ["sheet.data.filter"],
+        phrases: ["Tab Dữ liệu", "Chứa", "Bắt đầu bằng", "Kết thúc bằng", "Lớn hơn", "Nhỏ hơn", "Giữa", "Top 10", "bấm Lọc"]
+      },
+      {
+        id: "sheet.chart.insert",
+        commands: ["sheet.chart.insert"],
+        phrases: ["tab Chèn", "Nhấn vào biểu đồ để chọn", "tám tay nắm", "hoàn tác bằng Ctrl+Z"]
+      }
+    ];
+    for (const item of cases) {
+      const entry = SHEET_HELP_ENTRIES.find((candidate) => candidate.id === item.id);
+      if (!entry || !entry.summary?.trim() || entry.steps.length < 3) throw new Error(`Thiếu nội dung Help Sheet: ${item.id}`);
+      const text = [entry.title, entry.summary, ...entry.steps].join(" ");
+      for (const phrase of item.phrases) if (!text.includes(phrase)) throw new Error(`${item.id} thiếu hướng dẫn cụ thể: ${phrase}`);
+      for (const command of item.commands) {
+        if (!viStrings.commands[command]?.label || !enStrings.commands[command]?.label) throw new Error(`${item.id} thiếu khóa i18n VI/EN: ${command}`);
+      }
+    }
+  });
+
   await test("Help Sheet: hướng dẫn cụ thể các hàm thống kê và ngày nâng cao", () => {
     const entry = getHelpEntryById("sheet.formula.excel2016Functions");
     if (!entry?.keywords?.includes("HYPERLINK")) throw new Error("Excel 2016 function guide should make HYPERLINK searchable.");

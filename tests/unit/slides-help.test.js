@@ -238,5 +238,29 @@ export async function runSlidesHelpTests() {
     }
   });
 
+  await test("0.9.18 Help & i18n Slides: nhóm shape resize/xoay và chuyển cảnh", () => {
+    const cases = [
+      {
+        id: "slides.shape.groupUngroup",
+        commands: ["slides.shape.group", "slides.shape.ungroup", "slides.shape.sizeDialog", "slides.arrange.rotate"],
+        phrases: ["Ctrl+G", "8 tay cầm", "đổi kích thước toàn bộ nhóm", "góc ±180°", "Định dạng hình", "nhóm Sắp xếp"]
+      },
+      {
+        id: "slides.transition.tab",
+        commands: ["slides.transition.set", "slides.transition.preview", "slides.transition.applyAll"],
+        phrases: ["tab Chuyển tiếp", "nhóm Chuyển đến trang này", "Xem trước", "Áp dụng cho tất cả"]
+      }
+    ];
+    for (const item of cases) {
+      const entry = SLIDES_HELP_ENTRIES.find((candidate) => candidate.id === item.id);
+      if (!entry || !entry.summary?.trim() || entry.steps.length < 3) throw new Error(`Thiếu nội dung Help Slides: ${item.id}`);
+      const text = [entry.title, entry.summary, ...entry.steps].join(" ");
+      for (const phrase of item.phrases) if (!text.includes(phrase)) throw new Error(`${item.id} thiếu hướng dẫn cụ thể: ${phrase}`);
+      for (const command of item.commands) {
+        if (!viStrings.commands[command]?.label || !enStrings.commands[command]?.label) throw new Error(`${item.id} thiếu khóa i18n VI/EN: ${command}`);
+      }
+    }
+  });
+
   return results;
 }
