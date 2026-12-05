@@ -2574,3 +2574,14 @@ tr.is-filtered-out {
 .vno-sheet-tab-item.is-dragging { opacity: 0.55; }
 .vno-sheet-tab-item.is-drop-before { box-shadow: inset 3px 0 0 #2563eb; }
 .vno-sheet-tab-item.is-drop-end { box-shadow: inset -3px 0 0 #2563eb; }
+
+.vno-sheet-chart.is-selected {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.vno-sheet-chart.is-dragging,
+.vno-sheet-chart.is-resizing {
+  opacity: 0.86;
+  user-select: none;
+}

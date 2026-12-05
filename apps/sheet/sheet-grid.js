@@ -413,6 +413,7 @@ export class SheetGridController {
     this.conditionalFormattingBySheet = Object.fromEntries(this.sheets.map(name => [name, []]));
     this.dataValidationsBySheet = Object.fromEntries(this.sheets.map(name => [name, []]));
     this.chartsBySheet = Object.fromEntries(this.sheets.map(name => [name, []]));
+    this.selectedChartId = null;
     this.imagesBySheet = Object.fromEntries(this.sheets.map(name => [name, []]));
     this.selectedImageId = null;
     this.textBoxesBySheet = Object.fromEntries(this.sheets.map(name => [name, []]));
@@ -5073,6 +5074,7 @@ export class SheetGridController {
     this.conditionalFormattingBySheet = { [defaultSheetName]: [] };
     this.dataValidationsBySheet = { [defaultSheetName]: [] };
     this.chartsBySheet = { [defaultSheetName]: [] };
+    this.selectedChartId = null;
     this.imagesBySheet = { [defaultSheetName]: [] };
     this.textBoxesBySheet = { [defaultSheetName]: [] };
     this.shapesBySheet = { [defaultSheetName]: [] };
@@ -9887,6 +9889,8 @@ export class SheetGridController {
       range: normalizedRange,
       x: Math.max(0, this.cols.indexOf(normalizedRange.end.c) + 1) * 100 + 46,
       y: Math.max(0, normalizedRange.start.r - 1) * this.rowHeight + 28,
+      w: 520,
+      h: 300,
       title: `Biểu đồ ${this._rangeLabel(normalizedRange)}`,
       labels: [],
       data: []
@@ -9914,9 +9918,166 @@ export class SheetGridController {
     const index = charts.findIndex(chart => chart.id === chartId);
     if (index < 0) return false;
     const [chart] = charts.splice(index, 1);
+    if (this.selectedChartId === chartId) this.selectedChartId = null;
     if (sheetName === this.activeSheet) this.renderCharts();
     if (recordUndo) this._recordHistory({ type: "collection", sheet: sheetName, collection: "chartsBySheet", operation: "delete", index, item: structuredClone(chart) });
     return true;
+  }
+
+  _updateChartSelection() {
+    if (!this.chartLayer) return;
+    const panels = this.chartLayer.querySelectorAll?.(".vno-sheet-chart") || [];
+    for (const panel of panels) {
+      const selected = panel.dataset?.chartId === this.selectedChartId;
+      panel.classList?.toggle?.("is-selected", selected);
+      panel.setAttribute?.("aria-selected", String(selected));
+    }
+  }
+
+  _selectChart(chartId, addToSelection = false) {
+    if (!addToSelection) {
+      this.selectedObjectIds?.clear?.();
+      this.selectedImageId = null;
+      this.selectedTextBoxId = null;
+      this.selectedShapeId = null;
+    }
+    this.selectedChartId = chartId;
+    this._updateImageSelection?.();
+    this._updateTextBoxSelection?.();
+    this._updateShapeSelection?.();
+    this._updateChartSelection();
+  }
+
+  _updateChartGeometry(chart, geometry, recordUndo = true, render = true) {
+    if (!chart || !geometry) return false;
+    const before = structuredClone(chart);
+    for (const key of ["x", "y", "w", "h"]) {
+      if (Object.hasOwn(geometry, key) && Number.isFinite(Number(geometry[key]))) {
+        chart[key] = Math.round(Number(geometry[key]));
+      }
+    }
+    const changed = ["x", "y", "w", "h"].some(key => before[key] !== chart[key]);
+    if (!changed) return chart;
+    if (recordUndo) {
+      this._recordHistory({
+        type: "collection",
+        sheet: this.activeSheet,
+        collection: "chartsBySheet",
+        operation: "update",
+        id: chart.id,
+        before,
+        after: structuredClone(chart),
+        item: structuredClone(chart)
+      });
+    }
+    if (render) this.renderCharts();
+    return chart;
+  }
+
+  _attachChartDrag(panel, chart) {
+    panel.addEventListener("pointerdown", (event) => {
+      if (event.target?.closest?.("button,[data-chart-resize]")) return;
+      if (event.button != null && event.button !== 0) return;
+      this._selectChart(chart.id, event.ctrlKey || event.metaKey || event.shiftKey);
+      try { panel.focus(); } catch (_) { /* ignore */ }
+      if (this._guardProtectedMutation()) return;
+
+      const pointerId = event.pointerId;
+      panel.setPointerCapture?.(pointerId);
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const startLeft = Number.isFinite(Number(chart.x)) ? Number(chart.x) : parseFloat(panel.style.left) || 0;
+      const startTop = Number.isFinite(Number(chart.y)) ? Number(chart.y) : parseFloat(panel.style.top) || 0;
+      let moved = false;
+      let currentLeft = startLeft;
+      let currentTop = startTop;
+      const targetWindow = typeof window !== "undefined" ? window : document;
+
+      const move = (moveEvent) => {
+        const dx = moveEvent.clientX - startX;
+        const dy = moveEvent.clientY - startY;
+        if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+        moved = true;
+        currentLeft = Math.max(0, Math.round(startLeft + dx));
+        currentTop = Math.max(0, Math.round(startTop + dy));
+        panel.style.left = `${currentLeft}px`;
+        panel.style.top = `${currentTop}px`;
+        panel.classList?.add?.("is-dragging");
+      };
+      const up = () => {
+        panel.releasePointerCapture?.(pointerId);
+        targetWindow?.removeEventListener?.("pointermove", move);
+        targetWindow?.removeEventListener?.("pointerup", up);
+        targetWindow?.removeEventListener?.("pointercancel", up);
+        panel.classList?.remove?.("is-dragging");
+        if (moved) this._updateChartGeometry(chart, { x: currentLeft, y: currentTop });
+      };
+      targetWindow?.addEventListener?.("pointermove", move);
+      targetWindow?.addEventListener?.("pointerup", up);
+      targetWindow?.addEventListener?.("pointercancel", up);
+    });
+  }
+
+  _attachChartResize(handleEl, panel, chart, dir) {
+    handleEl.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      if (this._guardProtectedMutation()) return;
+      this._selectChart(chart.id);
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const initialW = Math.max(160, Number(chart.w) || panel.offsetWidth || 520);
+      const initialH = Math.max(100, Number(chart.h) || panel.offsetHeight || 300);
+      const initialLeft = Number.isFinite(Number(chart.x)) ? Number(chart.x) : parseFloat(panel.style.left) || 0;
+      const initialTop = Number.isFinite(Number(chart.y)) ? Number(chart.y) : parseFloat(panel.style.top) || 0;
+      const aspect = initialW / initialH;
+      const pointerId = event.pointerId;
+      handleEl.setPointerCapture?.(pointerId);
+      let resized = false;
+      let finalW = initialW, finalH = initialH, finalLeft = initialLeft, finalTop = initialTop;
+      const targetWindow = typeof window !== "undefined" ? window : document;
+
+      const move = (moveEvent) => {
+        const dx = moveEvent.clientX - startX;
+        const dy = moveEvent.clientY - startY;
+        if (!resized && Math.abs(dx) + Math.abs(dy) < 2) return;
+        resized = true;
+        let w = initialW, h = initialH, left = initialLeft, top = initialTop;
+        if (dir.includes("e")) w = Math.max(160, initialW + dx);
+        if (dir.includes("s")) h = Math.max(100, initialH + dy);
+        if (dir.includes("w")) {
+          const appliedDx = Math.min(dx, initialW - 160);
+          w = initialW - appliedDx;
+          left = Math.max(0, initialLeft + appliedDx);
+        }
+        if (dir.includes("n")) {
+          const appliedDy = Math.min(dy, initialH - 100);
+          h = initialH - appliedDy;
+          top = Math.max(0, initialTop + appliedDy);
+        }
+        if (moveEvent.shiftKey) {
+          h = Math.max(100, Math.round(w / aspect));
+          if (dir.includes("n")) top = Math.max(0, initialTop + initialH - h);
+        }
+        finalW = Math.round(w); finalH = Math.round(h); finalLeft = Math.round(left); finalTop = Math.round(top);
+        panel.style.width = `${finalW}px`;
+        panel.style.height = `${finalH}px`;
+        panel.style.left = `${finalLeft}px`;
+        panel.style.top = `${finalTop}px`;
+        panel.classList?.add?.("is-resizing");
+      };
+      const up = () => {
+        handleEl.releasePointerCapture?.(pointerId);
+        targetWindow?.removeEventListener?.("pointermove", move);
+        targetWindow?.removeEventListener?.("pointerup", up);
+        targetWindow?.removeEventListener?.("pointercancel", up);
+        panel.classList?.remove?.("is-resizing");
+        if (resized) this._updateChartGeometry(chart, { x: finalLeft, y: finalTop, w: finalW, h: finalH });
+      };
+      targetWindow?.addEventListener?.("pointermove", move);
+      targetWindow?.addEventListener?.("pointerup", up);
+      targetWindow?.addEventListener?.("pointercancel", up);
+    });
   }
 
   updateChartType(chartId, type, sheetName = this.activeSheet, recordUndo = true) {
@@ -10131,25 +10292,51 @@ export class SheetGridController {
       const panel = document.createElement("section");
       const colOffset = Number.isFinite(Number(chart.x)) ? Number(chart.x) : Math.max(0, this.cols.indexOf(chart.range.end.c) + 1) * 100 + 46;
       const rowOffset = Number.isFinite(Number(chart.y)) ? Number(chart.y) : Math.max(0, chart.range.start.r - 1) * this.rowHeight + 28;
-      panel.className = "vno-sheet-chart";
+      const isSelected = chart.id === this.selectedChartId;
+      panel.className = isSelected ? "vno-sheet-chart is-selected" : "vno-sheet-chart";
       panel.tabIndex = 0;
       panel.setAttribute?.("aria-label", t("sheetContextMenu.chartArea"));
+      panel.setAttribute?.("aria-selected", String(isSelected));
       panel.dataset.chartId = chart.id;
       panel.dataset.sheet = this.activeSheet;
-      panel.style.cssText = `position:absolute;left:${colOffset}px;top:${rowOffset}px;width:520px;height:300px;background:var(--vno-bg-window,#fff);border:1px solid var(--vno-border-default,#cbd5e1);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.18);pointer-events:auto;overflow:hidden`;
+      const chartWidth = Math.max(160, Number(chart.w) || 520);
+      const chartHeight = Math.max(100, Number(chart.h) || 300);
+      panel.style.cssText = `position:absolute;left:${colOffset}px;top:${rowOffset}px;width:${chartWidth}px;height:${chartHeight}px;background:var(--vno-bg-window,#fff);border:1px solid var(--vno-border-default,#cbd5e1);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.18);pointer-events:auto;overflow:hidden`;
       const axisButton = chart.type === "pie" ? "" : `<button type="button" data-chart-axis-titles aria-label="${t("sheetDialogs.chartAxisTitlesEdit")}" title="${t("sheetDialogs.chartAxisTitlesEdit")}" style="position:absolute;right:34px;top:5px;z-index:1;border:1px solid var(--vno-border-default,#cbd5e1);background:var(--vno-bg-surface,#fff);color:var(--vno-text-primary,#0f172a);border-radius:4px;padding:2px 7px;font-size:11px;cursor:pointer">${t("sheetDialogs.chartAxisTitles")}</button>`;
       const optionButtons = `<div style="position:absolute;left:6px;top:5px;z-index:1;display:flex;gap:4px"><button type="button" class="vno-btn" data-chart-data-labels aria-pressed="${Boolean(chart.dataLabels)}" title="${t("sheetDialogs.chartDataLabels")}">${t("sheetDialogs.chartDataLabelsShort")}</button><button type="button" class="vno-btn" data-chart-switch title="${t("sheetDialogs.chartSwitchRowsColumns")}">${t("sheetDialogs.chartSwitchShort")}</button>${["pie", "radar", "bubble"].includes(chart.type) ? "" : `<button type="button" class="vno-btn" data-chart-trendline aria-pressed="${Boolean(chart.trendline)}" title="${t("sheetDialogs.chartTrendline")}">${t("sheetDialogs.chartTrendlineShort")}</button>`}</div>`;
-      panel.innerHTML = `${optionButtons}${axisButton}<button type="button" data-chart-delete aria-label="${t("sheetDialogs.chartDelete")}" title="${t("sheetDialogs.chartDelete")}" style="position:absolute;right:6px;top:4px;z-index:1;border:0;background:var(--vno-bg-surface,#fff);color:var(--vno-text-primary,#0f172a);border-radius:4px;font-size:18px;cursor:pointer">&times;</button>${this.sheetChartBuilder.generateSvg(chart)}`;
+      const resizeHandles = [
+        ["n", "top:0;left:12px;right:12px;height:7px;cursor:ns-resize"],
+        ["e", "top:12px;right:0;bottom:12px;width:7px;cursor:ew-resize"],
+        ["s", "left:12px;right:12px;bottom:0;height:7px;cursor:ns-resize"],
+        ["w", "top:12px;left:0;bottom:12px;width:7px;cursor:ew-resize"],
+        ["nw", "top:0;left:0;width:12px;height:12px;cursor:nwse-resize"],
+        ["ne", "top:0;right:0;width:12px;height:12px;cursor:nesw-resize"],
+        ["sw", "bottom:0;left:0;width:12px;height:12px;cursor:nesw-resize"],
+        ["se", "right:0;bottom:0;width:12px;height:12px;cursor:nwse-resize"]
+      ].map(([dir, style]) => `<span data-chart-resize="${dir}" aria-hidden="true" style="position:absolute;z-index:3;${style}"></span>`).join("");
+      panel.innerHTML = `${optionButtons}${axisButton}<button type="button" data-chart-delete aria-label="${t("sheetDialogs.chartDelete")}" title="${t("sheetDialogs.chartDelete")}" style="position:absolute;right:6px;top:4px;z-index:4;border:0;background:var(--vno-bg-surface,#fff);color:var(--vno-text-primary,#0f172a);border-radius:4px;font-size:18px;cursor:pointer">&times;</button>${this.sheetChartBuilder.generateSvg(chart)}${resizeHandles}`;
       panel.querySelector("[data-chart-delete]")?.addEventListener("click", () => this.deleteChart(chart.id));
       panel.querySelector("[data-chart-axis-titles]")?.addEventListener("click", () => this.openChartAxisTitles(chart.id));
       panel.querySelector("[data-chart-data-labels]")?.addEventListener("click", () => this.toggleChartDataLabels(chart.id));
       panel.querySelector("[data-chart-switch]")?.addEventListener("click", () => this.switchChartRowsColumns(chart.id));
       panel.querySelector("[data-chart-trendline]")?.addEventListener("click", () => this.toggleChartTrendline(chart.id));
+      panel.querySelectorAll?.("[data-chart-resize]")?.forEach?.(handle => this._attachChartResize(handle, panel, chart, handle.dataset.chartResize));
+      this._attachChartDrag(panel, chart);
       panel.addEventListener("contextmenu", event => {
         const part = event.target.closest?.("[data-value]") ? "series" : (event.target.closest?.("svg") ? "plot" : "area");
         this._showChartContextMenu(event, chart, part);
       });
       panel.addEventListener("keydown", event => {
+        if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          if (this._guardProtectedMutation()) return;
+          const step = event.shiftKey ? 10 : 1;
+          const dx = event.key === "ArrowLeft" ? -step : (event.key === "ArrowRight" ? step : 0);
+          const dy = event.key === "ArrowUp" ? -step : (event.key === "ArrowDown" ? step : 0);
+          this._selectChart(chart.id);
+          this._updateChartGeometry(chart, { x: Math.max(0, Number(chart.x || 0) + dx), y: Math.max(0, Number(chart.y || 0) + dy) });
+          return;
+        }
         if (!(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
         const rect = panel.getBoundingClientRect();
         this._showChartContextMenu({ ...event, currentTarget: panel, clientX: rect.left + 16, clientY: rect.top + 16 }, chart, "area");
