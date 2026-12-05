@@ -170,6 +170,10 @@ export async function runSheetHelpTests() {
     if (byId["sheet.data.sortFilter"].ribbon.tab !== "Dữ liệu") {
       throw new Error("Bài sắp xếp/lọc phải ở tab Dữ liệu");
     }
+    const filterText = [byId["sheet.data.sortFilter"].summary, ...byId["sheet.data.sortFilter"].steps].join(" ");
+    for (const phrase of ["Chứa", "Bắt đầu bằng", "Lớn hơn", "Khác", "Giữa", "Top 10", "mũi tên của tiêu đề cột"]) {
+      if (!filterText.includes(phrase)) throw new Error(`Help lọc thiếu hướng dẫn cụ thể: ${phrase}`);
+    }
   });
 
   await test("Help Sheet Batch 2: có bài công thức nâng cao, dán đặc biệt, in và kiểu ô", () => {

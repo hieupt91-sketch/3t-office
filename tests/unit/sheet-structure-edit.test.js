@@ -9,6 +9,62 @@ function mockContainer() {
 }
 function assert(condition, message) { if (!condition) throw new Error(message); }
 
+function filterMenuDocument() {
+  const body = {
+    children: [],
+    appendChild(node) { node.parentNode = this; this.children.push(node); },
+    querySelector(selector) { return this.children.find(node => selector === ".vno-filter-popover" && node.className === "vno-filter-popover") || null; }
+  };
+  const createElement = tag => {
+    const element = {
+      tagName: String(tag).toUpperCase(),
+      className: "",
+      style: {},
+      value: "text",
+      hidden: false,
+      innerHTML: "",
+      parentNode: null,
+      listeners: {},
+      valueInputs: [],
+      classList: { contains() { return false; } },
+      appendChild(child) { child.parentNode = this; },
+      remove() { this.parentNode?.children?.splice(this.parentNode.children.indexOf(this), 1); },
+      setAttribute() {},
+      addEventListener(type, handler) { this.listeners[type] = handler; },
+      focus() {},
+      contains() { return false; },
+      getBoundingClientRect() { return { bottom: 0, left: 0 }; },
+      querySelector(selector) {
+        if (!this.controls) this.controls = new Map();
+        if (!this.controls.has(selector)) this.controls.set(selector, createElement("div"));
+        return this.controls.get(selector);
+      },
+      querySelectorAll(selector) {
+        if (selector === ".vno-filter-value-row input") return this.valueInputs;
+        if (selector === ".vno-filter-value-row input:checked") return this.valueInputs.filter(input => input.checked);
+        return [];
+      }
+    };
+    let html = "";
+    Object.defineProperty(element, "innerHTML", {
+      get() { return html; },
+      set(value) {
+        html = String(value);
+        element.valueInputs = [...html.matchAll(/<input type="checkbox"[^>]*>/g)].map(match => ({ checked: /\schecked(?:\s|\/>)/.test(match[0]) }));
+      }
+    });
+    return element;
+  };
+  return {
+    body,
+    createElement,
+    querySelector: selector => body.querySelector(selector),
+    addEventListener() {},
+    removeEventListener() {},
+    contains() { return true; }
+  };
+}
+
 function twoSheetGrid() {
   const grid = new SheetGridController(mockContainer());
   grid.setCellValue("A", 1, 1); grid.setCellValue("A", 2, 2); grid.setCellValue("A", 3, 3); grid.setCellValue("A", 4, 4);
@@ -88,6 +144,47 @@ export async function runSheetStructureEditTests() {
     assert(read() === "40,30,100,2,1,30", `Sau khi ẩn tay hàng 2: ${read()}`);
     grid.unhideRows([2]); grid.clearAllFilters();
     assert(read() === "100,100,100,4,4,100", `Sau khi bỏ lọc: ${read()}`);
+  });
+
+  await test("AutoFilter theo giá trị: danh sách duy nhất, Trống, Chọn tất cả, giao nhiều cột và sort giữ đúng hàng", () => {
+    const grid = new SheetGridController(mockContainer());
+    [["A", 1, "Tên"], ["B", 1, "Giá"],
+      ["A", 2, "An"], ["B", 2, 1],
+      ["A", 3, "Bình"], ["B", 3, 2],
+      ["A", 4, "An"], ["B", 4, 3],
+      ["A", 5, ""], ["B", 5, 4]].forEach(([column, row, value]) => grid.setCellValue(column, row, value));
+    grid.isFilterActive = true;
+    grid.sheetStates[grid.activeSheet].filterRange = "A1:B5";
+
+    const originalDocument = globalThis.document;
+    const document = filterMenuDocument();
+    globalThis.document = document;
+    try {
+      grid.openFilterMenu("A", null);
+      const popover = document.body.children[0];
+      assert((popover.innerHTML.match(/value="An"/g) || []).length === 1, "Danh sách phải chỉ liệt kê An một lần");
+      assert((popover.innerHTML.match(/value="Bình"/g) || []).length === 1, "Danh sách phải liệt kê Bình");
+      assert(popover.innerHTML.includes('value=""') && popover.innerHTML.includes("(Trống)"), "Danh sách phải có mục (Trống)");
+      popover.querySelector("#vno-filter-select-all").listeners.click();
+      assert(popover.valueInputs.every(input => input.checked), "Chọn tất cả phải tích mọi giá trị");
+      popover.querySelector("#vno-filter-clear-all").listeners.click();
+      assert(popover.valueInputs.every(input => !input.checked), "Bỏ chọn phải bỏ tích mọi giá trị");
+      popover.querySelector("#vno-filter-cancel").listeners.click();
+    } finally {
+      globalThis.document = originalDocument;
+    }
+
+    grid.applyFilter("A", new Set(["An"]));
+    assert([...grid.hiddenRows].sort((a, b) => a - b).join() === "3,5", "Bỏ chọn giá trị phải ẩn đúng dòng Bình và Trống");
+    grid.applyFilter("B", new Set(["1", "2"]));
+    assert([...grid.hiddenRows].sort((a, b) => a - b).join() === "3,4,5", "Hai cột phải giao theo điều kiện VÀ");
+    grid.applyFilter("A", new Set(["An", "Bình", ""]));
+    grid.applyFilter("B", new Set(["1", "2", "3", "4"]));
+    assert(grid.hiddenRows.size === 0, "Tích lại các giá trị phải hiện lại mọi dòng");
+
+    grid.applyFilter("A", new Set(["An"]));
+    assert(grid.sort("B", false), "Sort khi đang lọc phải chạy");
+    assert([...grid.hiddenRows].sort((a, b) => a - b).join() === "2,4", "Sau sort phải tính lại hàng ẩn theo dữ liệu mới");
   });
 
   await test("Bộ lọc nâng cao: lọc tại chỗ theo vùng điều kiện, sao chép kết quả, Áp dụng lại và Xóa", () => {

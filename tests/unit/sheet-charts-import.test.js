@@ -294,6 +294,11 @@ export async function runSheetChartsImportTests() {
     const grid = new SheetGridController(container());
     const adapter = new SheetAdapter(grid);
     assert(adapter.loadFromFods(fs.readFileSync(FODS, "utf8")), "loadFromFods thất bại");
+    const sourceChart = grid.chartsBySheet.DoanhThu?.[0];
+    sourceChart.x = 271;
+    sourceChart.y = 43;
+    sourceChart.w = 610;
+    sourceChart.h = 335;
     const saved = adapter.serializeToFods();
     assert(saved.includes("DoanhThu") && saved.includes(">200<"), "serialize mất dữ liệu ô");
     assert(/<chart:chart\b/i.test(saved), "serialize phải ghi chart:chart khi workbook có biểu đồ");
@@ -301,6 +306,9 @@ export async function runSheetChartsImportTests() {
     assert(/chart:values-cell-range-address="[^"]*B2[^"]*B5/i.test(saved), "serialize phải trỏ series B2:B5");
     const roundTrip = new SheetAdapter(null).parseFods(saved);
     assertImportedBarChart(roundTrip.chartsBySheet.DoanhThu?.[0], "serializeToFods -> parseFods");
+    const roundTripChart = roundTrip.chartsBySheet.DoanhThu?.[0];
+    assert(roundTripChart.x === 271 && roundTripChart.y === 43, `Mất vị trí chart: ${JSON.stringify(roundTripChart)}`);
+    assert(roundTripChart.w === 610 && roundTripChart.h === 335, `Mất kích thước chart: ${JSON.stringify(roundTripChart)}`);
   });
 
   await asyncTest("adapter.open() nạp FODS soffice: nhận chart, không mất số liệu", async () => {

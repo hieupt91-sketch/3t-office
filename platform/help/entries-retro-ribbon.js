@@ -62,12 +62,14 @@ export const RETRO_RIBBON_HELP_ENTRIES = [
     title: "Điền tự động hàng và cột",
     summary: "Sao chép nhanh công thức hoặc giá trị từ ô nguồn sang các ô liền kề theo chiều dọc hoặc ngang trên Sheet.",
     ribbon: { tab: "Trang đầu", tabId: "home", group: "Chỉnh sửa" },
-    keywords: ["điền", "fill", "điền xuống", "điền sang phải", "ctrl+d", "ctrl+r", "sao chép công thức"],
+    keywords: ["điền", "fill", "autofill", "điền xuống", "điền sang phải", "chốt điền", "ctrl+d", "ctrl+r", "thứ", "tháng", "sao chép công thức"],
     steps: [
       "Chọn ô có chứa dữ liệu hoặc công thức nguồn, đồng thời kéo bôi đen thêm các ô trống cần điền theo cùng hàng hoặc cột.",
       "Trên thanh Ribbon, chọn tab Trang đầu, tìm nhóm Chỉnh sửa và bấm vào nút thả xuống Điền.",
       "Chọn 'Điền xuống dưới' (phím tắt Ctrl+D) để sao chép ô trên xuống dưới, hoặc chọn 'Điền sang phải' (phím tắt Ctrl+R) để sao chép từ trái sang phải.",
       "Có thể chọn Điền lên trên hoặc Điền sang trái để sao chép theo hướng ngược lại tương ứng.",
+      "Khi kéo chốt điền ở góc dưới bên phải vùng chọn, Sheet nhận các chuỗi ngày/tháng tiếng Việt (Tháng 1–Tháng 12; T2–T7, CN; Thứ Hai–Thứ Bảy, Chủ Nhật), tiếng Anh (Jan–Dec; January–December; Mon–Sun; Monday–Sunday) và không phân biệt hoa thường khi nhận diện.",
+      "Nếu chọn nhiều ô nguồn thuộc cùng một chuỗi (ví dụ Thứ 2, Thứ 4), chốt điền tiếp tục theo đúng bước giữa các chỉ số và xoay vòng qua cuối danh sách. Chuỗi chữ có số ở cuối (ví dụ Item 1) vẫn tăng số như trước.",
       "Lưu ý: Khi điền công thức có chứa tham chiếu tương đối (như A1, B2), tọa độ ô sẽ tự động tịnh tiến chính xác theo từng hàng và cột."
     ]
   },

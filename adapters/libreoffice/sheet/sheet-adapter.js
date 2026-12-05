@@ -5204,6 +5204,8 @@ ${pristineXlsxMarker}${docPropsMarker}
       }
       const positionX = anchorX ?? this._odfLengthToPx(frameText.match(/svg:x=["']([^"']*)["']/i)?.[1]);
       const positionY = anchorY ?? this._odfLengthToPx(frameText.match(/svg:y=["']([^"']*)["']/i)?.[1]);
+      const width = this._odfLengthToPx(frameText.match(/svg:width=["']([^"']*)["']/i)?.[1]);
+      const height = this._odfLengthToPx(frameText.match(/svg:height=["']([^"']*)["']/i)?.[1]);
       const chart = {
         id: `chart-import-${++index}`,
         type: seriesType,
@@ -5211,6 +5213,8 @@ ${pristineXlsxMarker}${docPropsMarker}
         title: title || `Biểu đồ ${this._a1FromOdfRange(union)}`,
         ...(Number.isFinite(positionX) ? { x: positionX } : {}),
         ...(Number.isFinite(positionY) ? { y: positionY } : {}),
+        ...(Number.isFinite(width) ? { w: width } : {}),
+        ...(Number.isFinite(height) ? { h: height } : {}),
         ...(axisTitles.x ? { xAxisTitle: axisTitles.x } : {}),
         ...(axisTitles.y ? { yAxisTitle: axisTitles.y } : {}),
         ...(String(frameAttrs || "").match(/vno:data-labels=["']true["']/i) ? { dataLabels: true } : {}),

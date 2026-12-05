@@ -490,6 +490,7 @@ export const SHEET_HELP_ENTRIES = [
       "Mở tab Chèn, nhóm Biểu đồ, nhấn nút lớn Biểu đồ (hoặc nhấn nút mũi tên mở rộng ở góc dưới phải nhóm Biểu đồ chuẩn phần mềm bảng tính khác).",
       "Trong hộp thoại Chèn biểu đồ từ «vùng», chọn Cột, Thanh ngang, Cột chồng, Cột chồng 100%, Đường, Tròn, Miền, Phân tán, Kết hợp, Radar hoặc Bong bóng để xem trước. Phân tán cần ít nhất hai cột số (X, Y); Bong bóng nên có ba cột số (X, Y, kích thước); Kết hợp cần từ hai chuỗi số.",
       "Nhấn Chèn vào bảng tính. Biểu đồ nằm trên lưới, dùng dữ liệu của vùng đã chọn. Đổi số trong vùng nguồn rồi biểu đồ cập nhật theo dữ liệu sheet.",
+      "Nhấn vào biểu đồ để chọn. Kéo phần nền hoặc vùng vẽ để di chuyển; kéo một trong tám tay nắm ở cạnh/góc để đổi kích thước. Tọa độ và kích thước được ghi vào mô hình, có thể hoàn tác bằng Ctrl+Z; dùng phím mũi tên khi biểu đồ đang được chọn để di chuyển từng pixel (giữ Shift để đi 10 pixel).",
       "Trên biểu đồ, nhấn Nhãn để hiện/ẩn giá trị tại từng điểm; nhấn Hàng/cột để đổi cách mỗi hàng hoặc cột trở thành một chuỗi; nhấn Xu hướng để thêm/bỏ đường xu hướng tuyến tính. Các nút đổi trạng thái ngay, có thể hoàn tác bằng Ctrl+Z. Cũng có thể dùng các lệnh tương ứng trong menu chuột phải của biểu đồ.",
       "Với biểu đồ có trục, nhấn «Tiêu đề biểu đồ và trục» ở góc trên biểu đồ. Nhập tiêu đề biểu đồ, «Trục ngang (X)» và «Trục dọc (Y)», rồi nhấn Áp dụng; để trống tiêu đề biểu đồ nếu muốn ẩn tiêu đề, hoặc để trống một ô trục nếu không muốn hiện tên trục đó. Khi lưu XLSX rồi mở lại, tiêu đề, tên trục, loại biểu đồ, chuỗi dữ liệu, nhãn, hướng hàng/cột và đường xu hướng vẫn được giữ.",
       "Khi mở XLSX có biểu đồ kết hợp, chuỗi cột dùng trục trái và chuỗi đường dùng trục phải. Biểu đồ tròn giữ nhãn phần trăm sau khi lưu và mở lại; vị trí neo của biểu đồ cũng được giữ trên lưới. Trong giao diện tối, nền biểu đồ chuyển theo chủ đề để không che lưới bằng một mảng trắng.",
@@ -751,7 +752,7 @@ export const SHEET_HELP_ENTRIES = [
     app: "sheet",
     commandIds: ["sheet.data.sortAsc", "sheet.data.sortDesc", "sheet.data.filter", "sheet.data.customSort"],
     title: "Sắp xếp và bộ lọc",
-    summary: "Sắp xếp theo giá trị hoặc màu; lọc theo danh sách, điều kiện văn bản, số, ngày, màu ô và màu chữ từ nút ở tiêu đề cột.",
+    summary: "Sắp xếp theo giá trị hoặc màu; lọc theo danh sách và Number/Text Filters: văn bản chứa/không chứa, bắt đầu/kết thúc bằng, bằng; số lớn hơn/nhỏ hơn/bằng/khác, giữa và Top 10; ngoài ra có ngày, màu ô và màu chữ.",
     ribbon: { tab: "Dữ liệu", tabId: "data", group: "Sắp xếp & Lọc" },
     keywords: ["sắp xếp", "a-z", "z-a", "bộ lọc", "autofilter", "lọc", "sort", "filter", "ctrl+shift+l", "sắp xếp tùy chỉnh", "custom sort", "nhiều cột", "multi-level sort"],
     steps: [
@@ -760,8 +761,8 @@ export const SHEET_HELP_ENTRIES = [
       "Sắp xếp tùy chỉnh mở hộp thoại nhiều cấp (như phần mềm bảng tính khác Data > Sort): đánh dấu Dữ liệu có hàng tiêu đề nếu có, chọn cột và thứ tự A→Z/Z→A cho từng cấp «Sắp xếp theo» / «Sau đó theo», bấm + Thêm cấp để thêm tối đa 4 cấp, dấu × để xóa một cấp. Hàng trùng ở cấp trước giữ nguyên thứ tự tương đối và được phân theo cấp sau.",
       "Bộ lọc (Ctrl+Shift+L) bật/tắt nút lọc trên hàng tiêu đề. Nhấn nút của một cột: phía trên có sắp tăng/giảm; nếu cột có màu, các ô màu cho phép đưa màu ô hoặc màu chữ đã chọn lên đầu, hoặc chỉ giữ các hàng có màu đó.",
       "Cột đang dùng định dạng có điều kiện kiểu bộ biểu tượng (đèn giao thông, mũi tên…) có thêm hàng nút biểu tượng ngay dưới các nút màu: bấm một biểu tượng để đưa các hàng mang biểu tượng đó lên đầu, giữ nguyên thứ tự cũ trong từng nhóm. Ctrl+Z hoàn tác.",
-      "Lọc theo điều kiện: chọn Văn bản để dùng chứa, không chứa, bắt đầu bằng, kết thúc bằng, bằng hoặc khác; chọn Số để dùng lớn hơn/nhỏ hơn, giữa hoặc các giá trị lớn nhất; chọn Ngày để dùng hôm nay, tháng này, năm nay, trước/sau hoặc giữa hai ngày. Nhập giá trị rồi bấm Lọc.",
-      "Lọc theo giá trị vẫn cho phép đánh dấu từng mục; mục (Trống) điều khiển riêng các hàng có ô trống. Nhiều cột có thể cùng mang điều kiện và một hàng chỉ hiện khi thỏa tất cả điều kiện.",
+      "Lọc theo điều kiện: trong menu mũi tên của tiêu đề cột, chọn Văn bản hoặc Số. Với Văn bản dùng Chứa, Không chứa, Bắt đầu bằng, Kết thúc bằng hoặc Bằng (ví dụ Chứa «An»); với Số dùng Lớn hơn, Nhỏ hơn, Bằng, Khác, Giữa (nhập hai mốc, ví dụ 10 và 20) hoặc Top 10 rồi nhập số lượng. Nhập giá trị và bấm Lọc; các hàng không thỏa sẽ bị ẩn.",
+      "Lọc theo giá trị: trong menu mở từ mũi tên ở tiêu đề cột, bỏ tích các giá trị muốn ẩn rồi bấm Áp dụng; mục (Trống) điều khiển riêng các hàng có ô rỗng. Dùng Chọn tất cả hoặc Bỏ chọn để thay nhanh toàn bộ danh sách, sau đó tích lại mục cần hiện. Lặp lại ở mũi tên của cột khác để lọc nhiều cột — một hàng chỉ hiện khi thỏa tất cả điều kiện; các lệnh Sắp xếp tăng/giảm trong cùng menu vẫn sắp xếp vùng đang lọc.",
       "Tắt Bộ lọc gỡ điều kiện và hiện lại mọi hàng đã ẩn vì lọc. Ctrl+Z hoàn tác lần sắp hoặc lần bật/tắt lọc."
     ]
   },
