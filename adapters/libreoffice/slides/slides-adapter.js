@@ -2903,7 +2903,11 @@ export class SlidesAdapter {
         : pageXml.slice(match.index, match.index + 2500);
       const target = chunk.match(/smil:targetElement=["']([^"']+)["']/i)?.[1];
       if (!target) continue;
-      const animateDurs = [...chunk.matchAll(/<anim:animate(?:Transform)?\b([^>]*?)(?:\/>|>)/gi)]
+      // LibreOffice writes entrance fade/exit effects as transitionFilter in
+      // PPTX→FODP, while VN's own FODP uses animate/animateTransform. Both
+      // are animation durations here; only the non-targeted filter is the
+      // slide transition handled by _parsePageTransition above.
+      const animateDurs = [...chunk.matchAll(/<anim:(?:animate(?:Transform)?|transitionFilter)\b([^>]*?)(?:\/>|>)/gi)]
         .map((item) => this._parseSmilTimeToMs(this._attr(item[1], "smil:dur")))
         .filter((ms) => Number.isFinite(ms) && ms >= 20);
       const duration = animateDurs.length

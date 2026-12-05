@@ -29,6 +29,7 @@ import { runSlidesFontDialogTests } from "./unit/slides-font-dialog.test.js";
 import { runFormulaHypothesisTests } from "./unit/formula-hypothesis-tests.test.js";
 import { runSlidesTextShadowPptxTests } from "./unit/slides-text-shadow-pptx.test.js";
 import { runSlidesNativeAnimationTimingTests } from "./unit/slides-native-animation-timing.test.js";
+import { runSlidesGroupRoundtripTests } from "./unit/slides-group-roundtrip.test.js";
 import { runSheetDvGoldenTests } from "./unit/sheet-dv-golden.test.js";
 import { runSheetSeriesTests } from "./unit/sheet-series.test.js";
 import { runFunctionGoldenTests } from "./unit/function-golden.test.js";
@@ -375,6 +376,7 @@ async function runAll() {
   { title: "3b5f3. Unit Tests — Sheet T.TEST / F.TEST / CHISQ.TEST / GAMMA (tham chiếu LibreOffice)", runner: runFormulaHypothesisTests },
     { title: "3b5d. Unit Tests — Bóng chữ Slides khi xuất PPTX (Python)", runner: runSlidesTextShadowPptxTests },
   { title: "3b5g. Unit Tests — Hoạt ảnh Slides: p:timing Nhấn mạnh/Thoát (PPTX)", runner: runSlidesNativeAnimationTimingTests },
+  { title: "3b5h. Unit Tests — Round-trip nhóm shape Slides (Python)", runner: runSlidesGroupRoundtripTests },
     { title: "3b6. Unit Tests — Xác thực dữ liệu đối chiếu Excel 2016", runner: runSheetDvGoldenTests },
     { title: "3c. Unit Tests — Điền > Chuỗi (Series)", runner: runSheetSeriesTests },
     { title: "3d. Unit Tests — Hàm đối chiếu Excel 2016 (bộ giá trị vàng)", runner: runFunctionGoldenTests },

@@ -829,13 +829,20 @@ export async function runSlidesFileIoTests() {
           x: 76, y: 151, w: 227, h: 95,
           color: "#2563eb",
           text: "Bay vao",
-          animation: { type: "flyIn", duration: 800, delay: 200 }
+          animation: { type: "flyIn", duration: 800, delay: 200, order: 0 }
         }, {
           id: "plain",
           type: "ellipse",
           x: 300, y: 151, w: 80, h: 80,
           color: "#64748b",
           text: "Khong hieu ung"
+        }, {
+          id: "triggered",
+          type: "ellipse",
+          x: 420, y: 151, w: 80, h: 80,
+          color: "#16a34a",
+          text: "Khi bam",
+          animation: { type: "fadeIn", duration: 500, delay: 100, start: "afterPrevious", order: 1, trigger: "rect-fly" }
         }]
       }, {
         id: 2,
@@ -868,6 +875,11 @@ export async function runSlidesFileIoTests() {
     const fly = byId["rect-fly"];
     if (!fly || fly.animation?.type !== "flyIn" || fly.animation.duration !== 800 || fly.animation.delay !== 200) {
       throw new Error(`rect-fly.animation: ${JSON.stringify(fly?.animation)}`);
+    }
+    const triggered = byId.triggered;
+    if (!triggered || triggered.animation?.type !== "fadeIn" || triggered.animation.duration !== 500 || triggered.animation.delay !== 100
+      || triggered.animation.start !== "afterPrevious" || triggered.animation.trigger !== "rect-fly" || !(fly.animation.order < triggered.animation.order)) {
+      throw new Error(`triggered.animation: ${JSON.stringify(triggered?.animation)}; fly=${JSON.stringify(fly?.animation)}`);
     }
     if (byId.plain?.animation?.type !== "none") {
       throw new Error(`shape khong animation phai fallback none: ${JSON.stringify(byId.plain?.animation)}`);
@@ -945,7 +957,7 @@ export async function runSlidesFileIoTests() {
           <anim:par smil:begin="indefinite">
             <anim:par smil:begin="0s" smil:fill="hold" presentation:node-type="on-click" presentation:preset-class="entrance" presentation:preset-id="ooo-entrance-fade-in">
               <anim:set smil:begin="0s" smil:dur="0.001s" smil:fill="hold" smil:targetElement="id4" smil:attributeName="visibility" smil:to="visible"/>
-              <anim:animate smil:dur="0.5s" smil:fill="hold" smil:targetElement="id4" smil:attributeName="opacity" smil:from="0" smil:to="1"/>
+              <anim:transitionFilter smil:dur="0.7s" smil:targetElement="id4" smil:type="fade" smil:subtype="crossfade"/>
             </anim:par>
           </anim:par>
         </anim:seq>
@@ -970,7 +982,7 @@ export async function runSlidesFileIoTests() {
       throw new Error(`soffice pushWipe → slide: ${JSON.stringify(parsed[1].transition)}`);
     }
     const fadeShape = (parsed[1].shapes || []).find((shape) => String(shape.id) === "rect-fade");
-    if (fadeShape?.animation?.type !== "fadeIn" || fadeShape.animation.duration !== 500) {
+    if (fadeShape?.animation?.type !== "fadeIn" || fadeShape.animation.duration !== 700) {
       throw new Error(`soffice fade-in: ${JSON.stringify(fadeShape?.animation)}`);
     }
     if (parsed[2].transition?.type !== "zoom") {
