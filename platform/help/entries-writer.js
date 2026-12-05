@@ -759,7 +759,7 @@ export const WRITER_HELP_ENTRIES = [
     steps: [
       "Đặt con trỏ tại chỗ cần ảnh. Tab Chèn, nhóm Minh họa, nhấn nút lớn Hình ảnh (cạnh Hình khối, Sơ đồ, Biểu đồ).",
       "Hộp chọn tệp của hệ thống hiện ra, lọc sẵn các file ảnh. Chọn một file rồi Mở. Ảnh được nhúng dạng data URL, rộng tối đa 100% trang, chiều cao tự giữ tỉ lệ, có đổ bóng nhẹ.",
-      "Khi mở DOCX có ảnh neo hoặc hộp văn bản nổi, Doc giữ vị trí và kiểu bọc chữ từ tệp gốc. Các khung nhập hiện chưa hỗ trợ kéo để đổi vị trí; hãy chỉnh vị trí trong ứng dụng nguồn nếu cần.",
+      "Khi mở DOCX có ảnh neo hoặc hộp văn bản nổi, Doc giữ vị trí và kiểu bọc chữ từ tệp gốc. Chọn ảnh neo rồi kéo thân ảnh để đổi vị trí; anchor và kiểu bọc chữ vẫn được giữ khi lưu.",
       "Nhấp ảnh để chọn (có tabindex). Delete khi đang chọn sẽ xóa ảnh. Ctrl+Z hoàn tác lần chèn.",
       "Muốn chú thích và đánh số hình: sau khi chèn, dùng tab Tham chiếu → nhóm Chú thích ảnh (bài «Chú thích ảnh và danh mục hình»)."
     ]
@@ -1664,15 +1664,16 @@ export const WRITER_HELP_ENTRIES = [
     id: "writer.image.resizeWrap",
     app: "writer",
     commandIds: ["writer.image.resize", "writer.image.wrap"],
-    title: "Thay đổi kích thước và ngắt dòng ảnh",
-    summary: "Thay đổi kích thước hình ảnh bằng 8 tay cầm co giãn hoặc nhập số đo trực tiếp; tùy chỉnh ngắt dòng văn bản quanh ảnh.",
+    title: "Di chuyển, thay đổi kích thước và ngắt dòng ảnh",
+    summary: "Kéo ảnh nổi/ảnh neo đến vị trí mới, nhích từng pixel bằng phím mũi tên, thay đổi kích thước và tùy chỉnh ngắt dòng văn bản quanh ảnh.",
     ribbon: { tab: "Định dạng ảnh", tabId: "pictureFormat", group: "Sắp xếp & Kích thước" },
-    keywords: ["thay đổi kích thước ảnh", "resize", "ngắt dòng ảnh", "wrap text", "tay cầm", "tỷ lệ khung hình", "aspect ratio", "hình ảnh", "kích thước"],
+    keywords: ["di chuyển ảnh", "kéo ảnh", "ảnh nổi", "ảnh neo", "phím mũi tên", "thay đổi kích thước ảnh", "resize", "ngắt dòng ảnh", "wrap text", "tay cầm", "tỷ lệ khung hình", "aspect ratio", "hình ảnh", "kích thước"],
     steps: [
       "Nhấp chuột vào hình ảnh trong tài liệu để chọn ảnh. Thanh công cụ sẽ xuất hiện tab ngữ cảnh Định dạng Hình ảnh và trên ảnh hiển thị khung viền cùng 8 tay cầm co giãn.",
       "Kéo một trong 4 tay cầm ở các góc để thay đổi kích thước ảnh mà vẫn giữ nguyên tỷ lệ khung hình; hoặc kéo các tay cầm ở 4 cạnh để kéo giãn theo một chiều.",
       "Nhập trực tiếp số đo chiều Cao (px) và chiều Rộng (px) tại nhóm Sắp xếp & Kích thước trên tab Định dạng Hình ảnh để đặt kích thước chính xác.",
-      "Chọn kiểu trong danh sách Ngắt dòng văn bản trên tab Định dạng ảnh để chọn kiểu bọc chữ (Vuông, Khít, Phía sau văn bản, Phía trước văn bản, Trên và dưới, Cùng dòng với văn bản). Chọn Vị trí để đặt ảnh theo lưới; dùng các ô Cao/Rộng để nhập kích thước chính xác. Các lựa chọn này được lưu vào DOCX."
+      "Chọn kiểu trong danh sách Ngắt dòng văn bản trên tab Định dạng ảnh để chọn kiểu bọc chữ (Vuông, Khít, Phía sau văn bản, Phía trước văn bản, Trên và dưới, Cùng dòng với văn bản). Chọn Vị trí để đặt ảnh theo lưới; dùng các ô Cao/Rộng để nhập kích thước chính xác. Các lựa chọn này được lưu vào DOCX.",
+      "Với ảnh đã đặt kiểu Phía trước văn bản, Phía sau văn bản hoặc ảnh neo nhập từ DOCX, kéo trực tiếp thân ảnh để di chuyển tự do trong trang. Nhấn phím mũi tên để nhích 1 px; giữ Shift để nhích 10 px. Ảnh Cùng dòng với văn bản vẫn đi theo dòng và không bị đổi thành ảnh nổi khi nhấn phím."
     ]
   },
   {

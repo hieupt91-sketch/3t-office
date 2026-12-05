@@ -169,7 +169,14 @@ function setupEnvironment() {
     isDirty: false,
     flushTyping() {},
     recordSnapshot(action) { this.lastAction = action; },
-    _recomputeLivePagination() {}
+    _recomputeLivePagination() {},
+    moveImageBy(image, dx, dy) {
+      if (image.style.position !== "absolute") return false;
+      image.style.left = `${(parseFloat(image.style.left) || 0) + dx}px`;
+      image.style.top = `${(parseFloat(image.style.top) || 0) + dy}px`;
+      this.isDirty = true;
+      return true;
+    }
   };
 
   const controller = new WriterArrangeController({
@@ -206,6 +213,38 @@ export async function runWriterPictureResizeWrapTests() {
 
     const quickWrapBtn = controller.overlay.querySelector(".vno-image-quick-wrap-btn");
     assert.ok(quickWrapBtn, "Phải có nút chọn ngắt dòng nhanh trên ảnh");
+  });
+
+  await test("Ảnh nổi kéo tự do và phím mũi tên gọi adapter để cập nhật offset", () => {
+    const { img, controller, body, adapter, root } = setupEnvironment();
+    img.style.position = "absolute";
+    img.style.left = "20px";
+    img.style.top = "30px";
+    controller.selectImage(img);
+
+    body.dispatchEvent({ type: "pointerdown", button: 0, clientX: 100, clientY: 100, pointerId: 1, target: img, preventDefault() {}, stopPropagation() {} });
+    root.dispatchEvent({ type: "pointermove", clientX: 130, clientY: 120, pointerId: 1 });
+    root.dispatchEvent({ type: "pointerup", clientX: 130, clientY: 120, pointerId: 1 });
+    assert.equal(img.style.left, "50px");
+    assert.equal(img.style.top, "50px");
+    assert.equal(adapter.lastAction, "writer.image.move");
+
+    let prevented = false;
+    body.dispatchEvent({ type: "keydown", key: "ArrowRight", target: body, preventDefault() { prevented = true; } });
+    assert.equal(img.style.left, "51px");
+    assert.ok(prevented, "Phím mũi tên phải được chặn khi ảnh nổi đang chọn");
+  });
+
+  await test("Ảnh cùng dòng không bị đổi thành ảnh nổi bởi kéo/phím mũi tên", () => {
+    const { img, controller, body, root } = setupEnvironment();
+    controller.selectImage(img);
+    const before = img.style.left || "";
+    body.dispatchEvent({ type: "pointerdown", button: 0, clientX: 100, clientY: 100, pointerId: 1, target: img, preventDefault() {}, stopPropagation() {} });
+    root.dispatchEvent({ type: "pointermove", clientX: 140, clientY: 100, pointerId: 1 });
+    root.dispatchEvent({ type: "pointerup", clientX: 140, clientY: 100, pointerId: 1 });
+    body.dispatchEvent({ type: "keydown", key: "ArrowRight", target: body, preventDefault() {} });
+    assert.equal(img.style.position || "", "");
+    assert.equal(img.style.left || "", before);
   });
 
   await test("Corner resize: giữ nguyên tỷ lệ khung hình (Aspect Ratio Locked) khi kéo góc", () => {

@@ -56,6 +56,32 @@ export async function runWriterFloatingImageImportTests() {
     check(body.includes('data-vno-relative-h="page"') && body.includes('data-vno-behind="1"'), "OOXML page/behind metadata missing");
   });
 
+  test("Kéo ảnh neo cập nhật offset model và export vẫn giữ anchor metadata", () => {
+    const adapter = new WriterAdapter(null);
+    adapter._recomputeLivePagination = () => {};
+    const floatTarget = {
+      style: { left: "3.39cm", top: "7.41cm" },
+      dataset: {
+        vnoLeft: "3.39",
+        vnoTop: "7.41",
+        vnoRelativeH: "page",
+        vnoRelativeV: "page",
+        vnoWrap: "wrapNone",
+        vnoBehind: "1"
+      },
+      closest(selector) { return selector === '[data-vno-float="image"]' ? this : null; }
+    };
+    const image = {
+      style: {},
+      closest(selector) { return selector === '[data-vno-float="image"]' ? floatTarget : null; }
+    };
+    check(adapter.moveImageBy(image, 96, -48), "Move image failed");
+    check(floatTarget.dataset.vnoLeft === "5.93" && floatTarget.dataset.vnoTop === "6.14", "Anchor offset model không cập nhật đúng");
+    check(floatTarget.dataset.vnoRelativeH === "page" && floatTarget.dataset.vnoRelativeV === "page" && floatTarget.dataset.vnoWrap === "wrapNone" && floatTarget.dataset.vnoBehind === "1", "Move làm mất anchor metadata");
+    const exported = adapter._prepareFloatingFramesForExport(`<p><span data-vno-float="image" data-vno-left="${floatTarget.dataset.vnoLeft}" data-vno-top="${floatTarget.dataset.vnoTop}" data-vno-width="13.97" data-vno-height="13"><img src="data:image/png;base64,UE5H"></span></p>`);
+    check(/left:5\.93cm;top:6\.14cm/.test(exported), `DOCX export không dùng offset mới: ${exported}`);
+  });
+
   test("Inline DrawingML picture survives blank-break normalization for DOCX save", () => {
     const html = '<body><p><img src="data:image/png;base64,UE5H" width="24" height="24"><br><br></p></body>';
     const xml = '<w:document><w:body><w:p><w:r><w:drawing><wp:anchor><wp:positionH relativeFrom="column"/><wp:positionV relativeFrom="paragraph"/><pic:pic><pic:blipFill><a:blip r:embed="rId7"/></pic:blipFill></pic:pic></wp:anchor></w:drawing></w:r></w:p></w:body></w:document>';

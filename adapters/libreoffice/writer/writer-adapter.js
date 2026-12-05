@@ -11323,6 +11323,53 @@ export class WriterAdapter {
     return (this.bodyDom || this.editorDom)?.querySelector?.("img") || null;
   }
 
+  canMoveImage(image) {
+    if (!image) return false;
+    if (image.closest?.('[data-vno-float="image"]')) return true;
+    return image.style?.position === "absolute";
+  }
+
+  /**
+   * Move an already floating/anchored image in CSS pixels.
+   * The anchor relationship and wrapping metadata are deliberately untouched;
+   * only the existing offset/position is changed for export and live layout.
+   */
+  moveImageBy(image, deltaX = 0, deltaY = 0) {
+    if (!this.canMoveImage(image)) return false;
+    const dx = Number(deltaX);
+    const dy = Number(deltaY);
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return false;
+
+    const floatTarget = image.closest?.('[data-vno-float="image"]');
+    const round = (value) => Number(Number(value).toFixed(3));
+    if (floatTarget) {
+      const dxCm = dx * 2.54 / 96;
+      const dyCm = dy * 2.54 / 96;
+      const currentLeftCm = this._cssLengthToCm(floatTarget.style?.left) ?? (Number(floatTarget.dataset?.vnoLeft) || 0);
+      const currentTopCm = this._cssLengthToCm(floatTarget.style?.top) ?? (Number(floatTarget.dataset?.vnoTop) || 0);
+      const nextLeftCm = round(currentLeftCm + dxCm);
+      const nextTopCm = round(currentTopCm + dyCm);
+      floatTarget.style.left = `${nextLeftCm}cm`;
+      floatTarget.style.top = `${nextTopCm}cm`;
+      floatTarget.dataset.vnoLeft = String(round((Number(floatTarget.dataset?.vnoLeft) || 0) + dxCm));
+      floatTarget.dataset.vnoTop = String(round((Number(floatTarget.dataset?.vnoTop) || 0) + dyCm));
+      floatTarget.dataset.vnoLayoutEdited = "true";
+    } else {
+      const parent = image.offsetParent || image.parentElement || this.bodyDom;
+      const parentRect = parent?.getBoundingClientRect?.() || { left: 0, top: 0 };
+      const imageRect = image.getBoundingClientRect?.() || { left: 0, top: 0 };
+      image.style.left = `${round(imageRect.left - parentRect.left + dx)}px`;
+      image.style.top = `${round(imageRect.top - parentRect.top + dy)}px`;
+      image.style.transform = "";
+      image.dataset.vnoPosition = "custom";
+      image.dataset.vnoLayoutEdited = "true";
+    }
+
+    this.isDirty = true;
+    this._recomputeLivePagination?.();
+    return true;
+  }
+
   async cropImage(args = null) {
     const img = this._getSelectedImage();
     if (!img) return false;
