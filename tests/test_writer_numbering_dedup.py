@@ -13,14 +13,21 @@ và kiểm: số `<w:abstractNum>` ĐỨNG YÊN sau lần lưu đầu + file lu�
 from __future__ import annotations
 
 import io
+import json
+from pathlib import Path
 import re
 import unittest
+import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
 from adapters.libreoffice.common.ooxml_zip_patch import (
     _merge_writer_numbering,
+    _writer_dedupe_numbering_xml,
+    _writer_numbering_blocks,
+    _writer_postprocess_numbering_dedup,
     postprocess_writer_docx,
+    postprocess_writer_run_effects,
 )
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -107,7 +114,152 @@ def _count_num(numbering_xml: str) -> int:
     return len(re.findall(r"<w:num\b(?![A-Za-z])", numbering_xml))
 
 
+def _fixture_package(numbering: str | None, document_num_ids: list[int], styles_num_ids: list[int]) -> bytes:
+    document = (
+        '<?xml version="1.0"?><w:document xmlns:w="%s"><w:body>' % _W
+        + "".join(
+            f'<w:p><w:pPr><w:numPr><w:numId w:val="{num_id}"/></w:numPr></w:pPr>'
+            f'<w:r><w:t>Fixture {num_id}</w:t></w:r></w:p>'
+            for num_id in document_num_ids
+        )
+        + "<w:sectPr/></w:body></w:document>"
+    )
+    styles = (
+        ('<?xml version="1.0"?><w:styles xmlns:w="%s">' % _W)
+        + '<w:style w:type="paragraph" w:styleId="FixtureStyle"><w:pPr>'
+        + "".join(f'<w:numPr><w:numId w:val="{num_id}"/></w:numPr>' for num_id in styles_num_ids)
+        + "</w:pPr></w:style></w:styles>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as package:
+        package.writestr("word/document.xml", document)
+        package.writestr("word/styles.xml", styles)
+        if numbering is not None:
+            package.writestr("word/numbering.xml", numbering)
+    return buf.getvalue()
+
+
+def _package_entry(docx: bytes, name: str) -> str:
+    with zipfile.ZipFile(io.BytesIO(docx)) as package:
+        return package.read(name).decode("utf-8")
+
+
+def _num_semantic_keys(numbering: str) -> list[str]:
+    keys = []
+    for block in _writer_numbering_blocks(numbering)[1]:
+        abstract = re.search(r'<w:abstractNumId\b[^>]*w:val="(\d+)"', block)
+        normalized = re.sub(r'<w:lvlOverride\b[^>]*>[\s\S]*?</w:lvlOverride\s*>', "", block)
+        normalized = re.sub(r'\s+w:numId="\d+"', "", normalized)
+        keys.append(f"{abstract.group(1) if abstract else 'missing'}|{normalized}")
+    return keys
+
+
 class WriterNumberingDedupTests(unittest.TestCase):
+    def test_real_save_fixture_dedupes_211_nums_and_repairs_references(self):
+        """The supplied 0.9.18 output is the regression fixture, not synthetic data."""
+        fixture_dir = Path(__file__).parent / "fixtures" / "doc_s01"
+        numbering = (fixture_dir / "after_save_numbering.xml").read_text(encoding="utf-8")
+        self.assertEqual((_count_abstract(numbering), _count_num(numbering)), (91, 211))
+
+        deduped, id_map = _writer_dedupe_numbering_xml(numbering)
+        self.assertEqual((_count_abstract(deduped), _count_num(deduped)), (90, 90))
+        self.assertEqual(len(_num_semantic_keys(deduped)), len(set(_num_semantic_keys(deduped))))
+        self.assertEqual({id_map[1082], id_map[1083], id_map[1084]}, {1001})
+        self.assertEqual(id_map[1202], 1002)
+        self.assertEqual(_writer_dedupe_numbering_xml(deduped), (deduped, {}))
+
+        # Exercise the same final package pass used by the production
+        # postprocess path.  Both document.xml and styles.xml contain real
+        # duplicate/legacy references; every result must point at a kept num.
+        package = _fixture_package(
+            numbering,
+            [1, 2, 3, 5, 6, 7, 1082, 1083, 1202],
+            [1, 2, 3, 5, 6, 7, 1202],
+        )
+        patched = _writer_postprocess_numbering_dedup(package)
+        final_numbering = _package_entry(patched, "word/numbering.xml")
+        kept_ids = {
+            int(match.group(1))
+            for match in re.finditer(r'<w:num\b[^>]*w:numId="(\d+)"', final_numbering)
+        }
+        refs = [
+            int(match.group(1))
+            for name in ("word/document.xml", "word/styles.xml")
+            for match in re.finditer(r'<w:numId\b[^>]*w:val="(\d+)"', _package_entry(patched, name))
+        ]
+        self.assertTrue(set(refs) <= kept_ids, (set(refs), kept_ids))
+        self.assertEqual(
+            re.findall(r'<w:numId\b[^>]*w:val="(\d+)"', _package_entry(patched, "word/document.xml"))[-3:],
+            ["1001", "1001", "1002"],
+        )
+        self.assertEqual(
+            re.findall(r'<w:numId\b[^>]*w:val="(\d+)"', _package_entry(patched, "word/styles.xml")),
+            ["1", "2", "3", "5", "6", "7", "1002"],
+        )
+
+        # The actual production merge entry point must also apply the final
+        # fixture cleanup when the converted package carries this numbering.
+        source = _fixture_package(None, [], [])
+        converted = _fixture_package(numbering, [1082, 1202], [1, 2, 3, 5, 6, 7])
+        production_result = postprocess_writer_docx(converted, source_docx=source)
+        production_result = postprocess_writer_run_effects(
+            production_result,
+            source_html='<ol data-vno-multilevel-config="%5B%5D"></ol>',
+        )
+        production_numbering = _package_entry(production_result, "word/numbering.xml")
+        self.assertEqual((_count_abstract(production_numbering), _count_num(production_numbering)), (90, 90))
+        stable_counts = []
+        for _ in range(5):
+            production_result = _writer_postprocess_numbering_dedup(production_result)
+            stable = _package_entry(production_result, "word/numbering.xml")
+            stable_counts.append((_count_abstract(stable), _count_num(stable)))
+        self.assertEqual(stable_counts, [(90, 90)] * 5)
+
+    def test_full_dirty_save_pipeline_does_not_append_semantically_same_lists(self):
+        """Reproduce the production postprocess order, including the late list pass.
+
+        LibreOffice may renumber the converted package between saves.  The old
+        id-only merge therefore sees the same definitions as new, and the
+        custom-list pass used to append another copy after the merge.
+        """
+        levels = [{"format": "decimal", "prefix": "", "suffix": ".", "start": 1,
+                   "numberCm": 0.0, "textCm": 0.635, "suffixType": "tab",
+                   "includeParents": False} for _ in range(9)]
+        encoded = urllib.parse.quote(json.dumps(levels, ensure_ascii=False, separators=(",", ":")))
+        source_html = (
+            f'<ol class="vno-ml-custom" data-vno-multilevel-config="{encoded}">'
+            "<li>Muc 11</li><li>Muc 21</li><li>Muc 31</li><li>Muc 41</li><li>Muc 51</li></ol>"
+        )
+
+        source = _build_docx(list(range(9)))
+        counts = []
+        for base in (10, 20, 30, 40, 50):
+            converted = _build_docx(list(range(base, base + 9)))
+            out = postprocess_writer_docx(converted, source_docx=source, source_html=source_html)
+            out = postprocess_writer_run_effects(out, source_html=source_html)
+            numbering = _numbering_of(out)
+            counts.append((_count_abstract(numbering), _count_num(numbering)))
+            with zipfile.ZipFile(io.BytesIO(out)) as package:
+                self.assertIsNone(package.testzip())
+                ET.fromstring(package.read("word/numbering.xml"))
+                ET.fromstring(package.read("word/document.xml"))
+            source = out
+
+        self.assertEqual(counts, [(19, 19)] * 5, counts)
+
+    def test_custom_multilevel_pass_reuses_existing_semantic_definition(self):
+        levels = [{"format": "decimal", "prefix": "", "suffix": ".", "start": 1,
+                   "numberCm": 0.0, "textCm": 0.635, "suffixType": "tab",
+                   "includeParents": False} for _ in range(9)]
+        encoded = urllib.parse.quote(json.dumps(levels, separators=(",", ":")))
+        source_html = f'<ol data-vno-multilevel-config="{encoded}"><li>Muc 1</li></ol>'
+        current = _build_docx([0])
+        counts = []
+        for _ in range(5):
+            current = postprocess_writer_run_effects(current, source_html=source_html)
+            counts.append((_count_abstract(_numbering_of(current)), _count_num(_numbering_of(current))))
+        self.assertTrue(all(pair == counts[0] for pair in counts), counts)
+
     def test_merge_numbering_is_idempotent(self):
         """_merge_writer_numbering phải idempotent: gộp lại bản đã gộp không tăng số lượng."""
         source = _numbering_xml([0, 1])

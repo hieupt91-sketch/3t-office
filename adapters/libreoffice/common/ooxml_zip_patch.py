@@ -23787,7 +23787,268 @@ def _writer_offset_num_ids(xml: str, offset: int) -> str:
     return re.sub(r'(<w:numId\b[^>]*\bw:val=")(\d+)(")', lambda m: f"{m.group(1)}{int(m.group(2)) + offset}{m.group(3)}", xml)
 
 
-def _merge_writer_numbering(source_numbering: str, converted_numbering: str, offset: int) -> str:
+def _writer_remap_num_ids(xml: str, id_map: dict[int, int]) -> str:
+    """Point converted document/style references at semantically reused numbering instances."""
+    if not id_map:
+        return xml
+    return re.sub(
+        r'(<w:numId\b[^>]*\bw:val=["\'])(\d+)(["\'])',
+        lambda match: f"{match.group(1)}{id_map.get(int(match.group(2)), int(match.group(2)))}{match.group(3)}",
+        xml,
+        flags=re.IGNORECASE,
+    )
+
+
+def _writer_xml_semantic_key(block: str, *, abstract: bool = False) -> str:
+    """Normalize numbering XML for equality without treating generated IDs as semantics."""
+    value = re.sub(r"\s+", " ", block.strip())
+    if abstract:
+        value = re.sub(r"\s+w:abstractNumId=[\"']\d+[\"']", "", value, flags=re.IGNORECASE)
+        # LibreOffice may regenerate these identity hints on every conversion.
+        value = re.sub(r"<w:(?:nsid|tmpl)\b[^>]*/>", "", value, flags=re.IGNORECASE)
+    value = re.sub(r">\s+<", "><", value)
+    return value
+
+
+def _writer_abstract_semantic_key(block: str) -> str:
+    return _writer_xml_semantic_key(block, abstract=True)
+
+
+def _writer_abstract_dedup_key(block: str) -> str:
+    """Key only presentation-equivalent bullet clones as the same abstract."""
+    value = _writer_abstract_semantic_key(block)
+
+    def normalize_bullet_level(match: re.Match) -> str:
+        level = match.group(0)
+        if not re.search(r"<w:numFmt\b[^>]*\bw:val=[\"']bullet[\"']", level, re.IGNORECASE):
+            return level
+        return re.sub(
+            r"(<w:lvlText\b[^>]*\bw:val=[\"'])[^\"']*([\"'])",
+            r"\1__VN_BULLET__\2",
+            level,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
+    return re.sub(
+        r"<w:lvl\b[^>]*>[\s\S]*?</w:lvl\s*>",
+        normalize_bullet_level,
+        value,
+        flags=re.IGNORECASE,
+    )
+
+
+def _writer_numbering_num_key(block: str, abstract_keys: dict[int, str]) -> str:
+    abstract_id = re.search(r"<w:abstractNumId\b[^>]*\bw:val=[\"'](\d+)[\"']", block, re.IGNORECASE)
+    abstract_key = abstract_keys.get(int(abstract_id.group(1)), f"id:{abstract_id.group(1)}") if abstract_id else "missing"
+    normalized = re.sub(r"\s+w:numId=[\"']\d+[\"']", "", block, flags=re.IGNORECASE)
+    normalized = re.sub(r"\s+w:val=[\"']\d+[\"']", ' w:val="ABSTRACT"', normalized, count=1, flags=re.IGNORECASE)
+    return abstract_key + "|" + _writer_xml_semantic_key(normalized)
+
+
+def _writer_numbering_blocks(numbering: str) -> tuple[list[str], list[str]]:
+    abstract_re = re.compile(r"<w:abstractNum\b[^>]*>[\s\S]*?</w:abstractNum\s*>", re.IGNORECASE)
+    num_re = re.compile(r"<w:num\b(?![A-Za-z])[^>]*>[\s\S]*?</w:num\s*>", re.IGNORECASE)
+    return abstract_re.findall(numbering), num_re.findall(numbering)
+
+
+def _writer_numbering_dedup_num_key(block: str, abstract_id: int) -> str:
+    """Key a num by its list definition, excluding generated restart clones.
+
+    The real 0.9.18 output contains three generated ``num`` records per odd
+    LibreOffice abstract.  Their only difference is a sequential
+    ``w:lvlOverride/w:startOverride``.  Those records are not separate list
+    definitions in this save path; keeping the first record preserves the
+    definition while preventing the generated bloat from accumulating.
+    """
+    normalized = re.sub(
+        r"<w:lvlOverride\b[^>]*/>|<w:lvlOverride\b[^>]*>[\s\S]*?</w:lvlOverride\s*>",
+        "",
+        block,
+        flags=re.IGNORECASE,
+    )
+    normalized = re.sub(r"\s+w:numId=[\"']\d+[\"']", "", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(
+        r"(<w:abstractNumId\b[^>]*\bw:val=[\"'])\d+([\"'])",
+        r"\1ABSTRACT\2",
+        normalized,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    return f"abstract:{abstract_id}|" + _writer_xml_semantic_key(normalized)
+
+
+def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
+    """Canonicalize a numbering part and return old ``numId`` → kept ``numId``.
+
+    This is deliberately a late, package-level pass.  ``_merge_writer_numbering``
+    only sees the incoming shifted LibreOffice part; it cannot remove duplicate
+    ``num`` records already present in the source package after a prior save.
+    """
+    abstracts, nums = _writer_numbering_blocks(numbering)
+    if not abstracts or not nums:
+        return numbering, {}
+
+    abstract_keys: dict[int, str] = {}
+    abstract_dedup_keys: dict[str, int] = {}
+    abstract_raw_keys: set[str] = set()
+    duplicate_abstract_ids: set[int] = set()
+    abstract_id_map: dict[int, int] = {}
+    for block in abstracts:
+        match = re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if not match:
+            continue
+        abstract_id = int(match.group(1))
+        raw_key = _writer_abstract_semantic_key(block)
+        dedup_key = _writer_abstract_dedup_key(block)
+        abstract_keys[abstract_id] = raw_key
+        # Identical LibreOffice abstracts remain separate list identities in
+        # the real fixture (1002, 1004, ...).  Only a later presentation
+        # variant, such as the final U+2022 bullet clone 1082, is folded into
+        # the first matching abstract.
+        existing_id = abstract_dedup_keys.get(dedup_key)
+        if existing_id is not None and raw_key not in abstract_raw_keys:
+            abstract_id_map[abstract_id] = existing_id
+            duplicate_abstract_ids.add(abstract_id)
+        else:
+            abstract_dedup_keys.setdefault(dedup_key, abstract_id)
+            abstract_id_map[abstract_id] = abstract_id
+        abstract_raw_keys.add(raw_key)
+
+    rewritten_nums: list[tuple[int, str, str]] = []
+    kept_num_ids_by_key: dict[str, int] = {}
+    num_id_map: dict[int, int] = {}
+    duplicate_num_ids: set[int] = set()
+    for block in nums:
+        num_match = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        abstract_match = re.search(r"<w:abstractNumId\b[^>]*\bw:val=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if not num_match or not abstract_match:
+            continue
+        num_id = int(num_match.group(1))
+        old_abstract_id = int(abstract_match.group(1))
+        abstract_id = abstract_id_map.get(old_abstract_id, old_abstract_id)
+        rewritten = re.sub(
+            r"(<w:abstractNumId\b[^>]*\bw:val=[\"'])\d+([\"'])",
+            rf"\g<1>{abstract_id}\2",
+            block,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        key = _writer_numbering_dedup_num_key(rewritten, abstract_id)
+        existing_id = kept_num_ids_by_key.get(key)
+        if existing_id is None:
+            kept_num_ids_by_key[key] = num_id
+            num_id_map[num_id] = num_id
+            rewritten_nums.append((num_id, rewritten, key))
+        else:
+            num_id_map[num_id] = existing_id
+            duplicate_num_ids.add(num_id)
+
+    if not duplicate_abstract_ids and not duplicate_num_ids:
+        return numbering, {}
+
+    abstract_re = re.compile(r"<w:abstractNum\b[^>]*>[\s\S]*?</w:abstractNum\s*>", re.IGNORECASE)
+    num_re = re.compile(r"<w:num\b(?![A-Za-z])[^>]*>[\s\S]*?</w:num\s*>", re.IGNORECASE)
+    kept_by_num_id = {num_id: block for num_id, block, _key in rewritten_nums}
+
+    def replace_abstract(match: re.Match) -> str:
+        block = match.group(0)
+        item = re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        return "" if item and int(item.group(1)) in duplicate_abstract_ids else block
+
+    def replace_num(match: re.Match) -> str:
+        block = match.group(0)
+        item = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if not item:
+            return block
+        num_id = int(item.group(1))
+        return kept_by_num_id.get(num_id, "")
+
+    out = abstract_re.sub(replace_abstract, numbering)
+    out = num_re.sub(replace_num, out)
+    return out, {old: new for old, new in num_id_map.items() if old != new}
+
+
+def _writer_postprocess_numbering_dedup(docx_bytes: bytes) -> bytes:
+    """Deduplicate final numbering and repair every package numId reference."""
+    numbering_bytes = read_zip_entry(docx_bytes, "word/numbering.xml")
+    if not numbering_bytes:
+        return docx_bytes
+    numbering, num_id_map = _writer_dedupe_numbering_xml(
+        numbering_bytes.decode("utf-8", errors="replace")
+    )
+    if numbering == numbering_bytes.decode("utf-8", errors="replace") and not num_id_map:
+        return docx_bytes
+    replacements: dict[str, bytes] = {"word/numbering.xml": numbering.encode("utf-8")}
+    if num_id_map:
+        with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as package:
+            for name in package.namelist():
+                if not name.startswith("word/") or not name.endswith(".xml") or name == "word/numbering.xml":
+                    continue
+                value = package.read(name).decode("utf-8", errors="replace")
+                remapped = _writer_remap_num_ids(value, num_id_map)
+                if remapped != value:
+                    replacements[name] = remapped.encode("utf-8")
+    return patch_ooxml_zip(docx_bytes, replacements)
+
+
+def _writer_append_numbering_definition(
+    numbering: str, abstract_block: str, num_block: str,
+) -> tuple[str, int, int]:
+    """Append a numbering definition only when its semantic block is absent."""
+    abstracts, _ = _writer_numbering_blocks(numbering)
+
+    abstract_id_match = re.search(r"w:abstractNumId=[\"'](\d+)[\"']", abstract_block, re.IGNORECASE)
+    num_id_match = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", num_block, re.IGNORECASE)
+    if not abstract_id_match or not num_id_match:
+        return numbering, -1, -1
+    candidate_abstract_id = int(abstract_id_match.group(1))
+    candidate_num_id = int(num_id_match.group(1))
+    abstract_keys = {
+        int(match.group(1)): _writer_abstract_semantic_key(block)
+        for block in abstracts
+        if (match := re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
+    abstract_key = _writer_abstract_semantic_key(abstract_block)
+    existing_abstract_id = next((item_id for item_id, key in abstract_keys.items() if key == abstract_key), None)
+    actual_abstract_id = existing_abstract_id if existing_abstract_id is not None else candidate_abstract_id
+    if existing_abstract_id is None:
+        first_num = re.search(r"<w:num\b", numbering, re.IGNORECASE)
+        insert_at = first_num.start() if first_num else numbering.rfind("</w:numbering>")
+        numbering = numbering[:insert_at] + abstract_block + numbering[insert_at:]
+        abstract_keys[actual_abstract_id] = abstract_key
+
+    rewritten_num = re.sub(
+        r"(<w:abstractNumId\b[^>]*\bw:val=[\"'])\d+([\"'])",
+        rf'\g<1>{actual_abstract_id}\2', num_block, count=1, flags=re.IGNORECASE,
+    )
+    abstract_keys = {
+        int(match.group(1)): _writer_abstract_semantic_key(block)
+        for block in _writer_numbering_blocks(numbering)[0]
+        if (match := re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
+    num_keys = {
+        _writer_numbering_num_key(block, abstract_keys): int(match.group(1))
+        for block in _writer_numbering_blocks(numbering)[1]
+        if (match := re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
+    candidate_key = _writer_numbering_num_key(rewritten_num, abstract_keys)
+    existing_num_id = num_keys.get(candidate_key)
+    actual_num_id = existing_num_id if existing_num_id is not None else candidate_num_id
+    if existing_num_id is None:
+        rewritten_num = re.sub(
+            r"(<w:num\b[^>]*\bw:numId=[\"'])\d+([\"'])",
+            rf'\g<1>{actual_num_id}\2', rewritten_num, count=1, flags=re.IGNORECASE,
+        )
+        close = numbering.rfind("</w:numbering>")
+        numbering = numbering[:close] + rewritten_num + numbering[close:]
+    return numbering, actual_abstract_id, actual_num_id
+
+
+def _merge_writer_numbering(
+    source_numbering: str, converted_numbering: str, offset: int,
+    id_map: dict[int, int] | None = None,
+) -> str:
     """W35b: numbering.xml = nguồn + abstractNum/num của LibreOffice với id dời +offset (đoạn chưa sửa dùng numPr
     nguồn → đúng lvlText/ind của Word; đoạn mới/sửa vẫn trỏ vào danh sách LibreOffice đã dời).
 
@@ -23816,24 +24077,110 @@ def _merge_writer_numbering(source_numbering: str, converted_numbering: str, off
         m = re.match(r'<w:num\b[^>]*?\bw:numId="(\d+)"', block, re.IGNORECASE)
         return int(m.group(1)) if m else None
 
-    incoming_abstract_ids = {i for i in (_abstract_id(b) for b in shifted_abstract) if i is not None}
-    incoming_num_ids = {i for i in (_num_id(b) for b in shifted_num) if i is not None}
+    source_abstracts, source_nums = _writer_numbering_blocks(source_numbering)
+    source_abstract_keys = {
+        int(match.group(1)): _writer_abstract_semantic_key(block)
+        for block in source_abstracts
+        if (match := re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
+    # IDs below the offset are the native source definitions.  Only the
+    # shifted range is eligible for semantic replacement: this preserves the
+    # W35b source+converted split on the first save, while deduplicating the
+    # converted definitions carried by all later saves.
+    converted_source_abstracts: dict[str, list[int]] = {}
+    for item_id, key in source_abstract_keys.items():
+        if item_id >= offset:
+            converted_source_abstracts.setdefault(key, []).append(item_id)
+    source_num_keys: dict[str, list[int]] = {}
+    for block in source_nums:
+        match = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if match and int(match.group(1)) >= offset:
+            key = _writer_numbering_num_key(block, source_abstract_keys)
+            source_num_keys.setdefault(key, []).append(int(match.group(1)))
 
-    # DOC-S01: bỏ các khối đã dời từ lần Lưu trước (id trùng với khối sắp chèn) để không gộp trùng vô hạn.
+    abstract_map: dict[int, int] = {}
+    working_id_map = id_map if id_map is not None else {}
+    replaced_abstract_ids: set[int] = set()
+    kept_abstracts: list[str] = []
+    for block in shifted_abstract:
+        incoming_id = _abstract_id(block)
+        if incoming_id is None:
+            continue
+        key = _writer_abstract_semantic_key(block)
+        candidates = converted_source_abstracts.get(key) or []
+        actual_id = candidates.pop(0) if candidates else None
+        if actual_id is None:
+            actual_id = incoming_id
+            if incoming_id in source_abstract_keys and source_abstract_keys[incoming_id] != key:
+                replaced_abstract_ids.add(incoming_id)
+            kept_abstracts.append(block)
+        abstract_map[incoming_id] = actual_id
+
+    kept_nums: list[str] = []
+    replaced_num_ids: set[int] = set()
+    source_num_id_keys: dict[int, str] = {}
+    for block in source_nums:
+        match = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if match:
+            source_num_id_keys[int(match.group(1))] = _writer_numbering_num_key(block, source_abstract_keys)
+    for block in shifted_num:
+        incoming_id = _num_id(block)
+        if incoming_id is None:
+            continue
+        abstract_id_match = re.search(r"<w:abstractNumId\b[^>]*\bw:val=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        actual_abstract_id = abstract_map.get(int(abstract_id_match.group(1)), int(abstract_id_match.group(1))) if abstract_id_match else None
+        rewritten = block
+        if actual_abstract_id is not None:
+            rewritten = re.sub(
+                r"(<w:abstractNumId\b[^>]*\bw:val=[\"'])\d+([\"'])",
+                rf'\g<1>{actual_abstract_id}\2', rewritten, count=1, flags=re.IGNORECASE,
+            )
+        key_abstracts = dict(source_abstract_keys)
+        for abstract_block in kept_abstracts:
+            abstract_id = _abstract_id(abstract_block)
+            if abstract_id is not None:
+                key_abstracts[abstract_id] = _writer_abstract_semantic_key(abstract_block)
+        key = _writer_numbering_num_key(rewritten, key_abstracts)
+        candidates = source_num_keys.get(key) or []
+        actual_id = candidates.pop(0) if candidates else None
+        if actual_id is None:
+            actual_id = incoming_id
+            if incoming_id in source_num_id_keys and source_num_id_keys[incoming_id] != key:
+                replaced_num_ids.add(incoming_id)
+            kept_nums.append(rewritten)
+        working_id_map[incoming_id] = actual_id
+
+    # Replace a same-ID shifted definition whose semantics changed.  Same-ID
+    # matches are safe because every document reference continues to point at
+    # that ID; semantically equal blocks were left in place above.
+    incoming_abstract_ids = {item_id for item_id in abstract_map if item_id >= offset}
+    incoming_num_ids = {item_id for item_id in (_num_id(block) for block in shifted_num) if item_id is not None}
     out = source_numbering
+    mapped_abstract_ids = set(abstract_map.values())
+    mapped_num_ids = set(working_id_map.values())
     if incoming_abstract_ids:
+        def keep_abstract(match: re.Match) -> str:
+            item_id = _abstract_id(match.group(0))
+            return "" if item_id in replaced_abstract_ids or (item_id in incoming_abstract_ids and item_id not in mapped_abstract_ids) else match.group(0)
         out = abstract_re.sub(
-            lambda m: "" if _abstract_id(m.group(0)) in incoming_abstract_ids else m.group(0), out)
+            keep_abstract,
+            out,
+        )
     if incoming_num_ids:
-        out = num_re.sub(lambda m: "" if _num_id(m.group(0)) in incoming_num_ids else m.group(0), out)
-
+        def keep_num(match: re.Match) -> str:
+            item_id = _num_id(match.group(0))
+            return "" if item_id in replaced_num_ids or (item_id in incoming_num_ids and item_id not in mapped_num_ids) else match.group(0)
+        out = num_re.sub(
+            keep_num,
+            out,
+        )
     first_num = re.search(r"<w:num\b(?![A-Za-z])", out, re.IGNORECASE)
     insert_abstract_at = first_num.start() if first_num else out.rfind("</w:numbering>")
     if insert_abstract_at < 0:
         return source_numbering
-    out = out[:insert_abstract_at] + "".join(shifted_abstract) + out[insert_abstract_at:]
+    out = out[:insert_abstract_at] + "".join(kept_abstracts) + out[insert_abstract_at:]
     close = out.rfind("</w:numbering>")
-    return out[:close] + "".join(shifted_num) + out[close:]
+    return out[:close] + "".join(kept_nums) + out[close:]
 
 
 def _writer_top_level_tables(xml: str) -> list[tuple[int, int]]:
@@ -25594,14 +25941,17 @@ def postprocess_writer_docx(
     source_numbering_bytes = read_zip_entry(source_docx, "word/numbering.xml")
     converted_numbering_bytes = read_zip_entry(docx_bytes, "word/numbering.xml")
     merged_numbering: str | None = None
+    numbering_id_map: dict[int, int] = {}
     numbering_part_missing = False
     if source_numbering_bytes and converted_numbering_bytes and "<w:numId" in converted_xml:
         converted_xml = _writer_offset_num_ids(converted_xml, _W35B_NUM_OFFSET)
         merged_numbering = _merge_writer_numbering(
             source_numbering_bytes.decode("utf-8", errors="replace"),
             converted_numbering_bytes.decode("utf-8", errors="replace"),
-            _W35B_NUM_OFFSET,
+            _W35B_NUM_OFFSET, numbering_id_map,
         )
+        if numbering_id_map:
+            converted_xml = _writer_remap_num_ids(converted_xml, numbering_id_map)
     elif source_numbering_bytes and not converted_numbering_bytes:
         # Bản chuyển đổi không có numbering part: đưa numbering nguồn vào (kèm rels + content type bên dưới)
         merged_numbering = source_numbering_bytes.decode("utf-8", errors="replace")
@@ -25843,6 +26193,7 @@ def postprocess_writer_docx(
         converted_styles_xml = converted_styles.decode("utf-8", errors="replace")
         if merged_numbering is not None:
             converted_styles_xml = _writer_offset_num_ids(converted_styles_xml, _W35B_NUM_OFFSET)
+            converted_styles_xml = _writer_remap_num_ids(converted_styles_xml, numbering_id_map)
         merged_styles = _merge_writer_styles(source_styles.decode("utf-8", errors="replace"), converted_styles_xml)
         replacements["word/styles.xml"] = merged_styles.encode("utf-8")
 
@@ -26014,9 +26365,10 @@ def postprocess_writer_docx(
                 info.compress_type = zipfile.ZIP_DEFLATED
                 zout.writestr(info, data)
 
-    return postprocess_writer_toc_field(
+    result = postprocess_writer_toc_field(
         dest.getvalue(), source_html=source_html, source_docx=source_docx,
     )
+    return _writer_postprocess_numbering_dedup(result)
 
 
 def _convert_wps_drawing_to_vml(drawing_xml: str) -> str:
@@ -27348,8 +27700,7 @@ def _writer_clone_lower_alpha_suffix(document_xml: str, numbering_xml: str, sour
     )]
     paragraph_replacements: dict[int, str] = {}
     search_from = 0
-    new_abstracts: list[str] = []
-    new_nums: list[str] = []
+    changed = False
 
     for group in groups:
         matched: list[tuple[int, dict, str]] = []
@@ -27389,8 +27740,6 @@ def _writer_clone_lower_alpha_suffix(document_xml: str, numbering_xml: str, sour
 
         new_abstract_id = next_abstract_id
         new_group_num_id = next_num_id
-        next_abstract_id += 1
-        next_num_id += 1
         cloned = re.sub(
             r"(w:abstractNumId=)([\"'])\d+\2", rf'\g<1>"{new_abstract_id}"',
             abstract.group(0), count=1, flags=re.IGNORECASE,
@@ -27419,23 +27768,29 @@ def _writer_clone_lower_alpha_suffix(document_xml: str, numbering_xml: str, sour
             r"<w:lvl\b[^>]*w:ilvl=([\"'])(\d+)\1[^>]*>[\s\S]*?</w:lvl\s*>",
             patch_level, cloned, flags=re.IGNORECASE,
         )
-        new_abstracts.append(cloned)
-        new_nums.append(
-            f'<w:num w:numId="{new_group_num_id}"><w:abstractNumId w:val="{new_abstract_id}"/></w:num>'
+        numbering_xml, actual_abstract_id, actual_num_id = _writer_append_numbering_definition(
+            numbering_xml, cloned,
+            f'<w:num w:numId="{new_group_num_id}"><w:abstractNumId w:val="{new_abstract_id}"/></w:num>',
         )
+        if actual_abstract_id < 0 or actual_num_id < 0:
+            continue
+        next_abstract_id = max(
+            [int(value) for value in re.findall(r"w:abstractNumId=[\"'](\d+)[\"']", numbering_xml, re.IGNORECASE)]
+            or [0]
+        ) + 1
+        next_num_id = max(
+            [int(value) for value in re.findall(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", numbering_xml, re.IGNORECASE)]
+            or [0]
+        ) + 1
         for index, _item, _old_num_id in matched:
             paragraph_replacements[index] = re.sub(
                 r"(<w:numId\b[^>]*w:val=)([\"'])\d+\2",
-                rf'\g<1>"{new_group_num_id}"', paragraphs[index], count=1, flags=re.IGNORECASE,
+                rf'\g<1>"{actual_num_id}"', paragraphs[index], count=1, flags=re.IGNORECASE,
             )
+        changed = True
 
-    if not new_abstracts:
+    if not changed:
         return document_xml, numbering_xml
-    first_num = re.search(r"<w:num\b", numbering_xml, re.IGNORECASE)
-    abstract_insert = first_num.start() if first_num else numbering_xml.rfind("</w:numbering>")
-    numbering_xml = numbering_xml[:abstract_insert] + "".join(new_abstracts) + numbering_xml[abstract_insert:]
-    num_insert = numbering_xml.rfind("</w:numbering>")
-    numbering_xml = numbering_xml[:num_insert] + "".join(new_nums) + numbering_xml[num_insert:]
 
     output: list[str] = []
     last = 0
@@ -30197,15 +30552,15 @@ def postprocess_created_writer_docx(docx_bytes: bytes, *, source_html: str | Non
             bullet_abstract = re.sub(r"w:abstractNumId=([\"'])\d+\1", f'w:abstractNumId="{new_abstract_id}"', source_abstract.group(0), count=1)
             bullet_abstract = re.sub(r"<w:numFmt\b[^>]*/>", '<w:numFmt w:val="bullet"/>', bullet_abstract, flags=re.IGNORECASE)
             bullet_abstract = re.sub(r"<w:lvlText\b[^>]*/>", '<w:lvlText w:val="•"/>', bullet_abstract, flags=re.IGNORECASE)
-            first_num = re.search(r"<w:num\b", numbering, re.IGNORECASE)
-            insert_at = first_num.start() if first_num else numbering.rfind("</w:numbering>")
-            numbering = numbering[:insert_at] + bullet_abstract + numbering[insert_at:]
-            numbering = numbering.replace("</w:numbering>", f'<w:num w:numId="{new_num_id}"><w:abstractNumId w:val="{new_abstract_id}"/></w:num></w:numbering>')
+            numbering, _actual_abstract_id, actual_num_id = _writer_append_numbering_definition(
+                numbering, bullet_abstract,
+                f'<w:num w:numId="{new_num_id}"><w:abstractNumId w:val="{new_abstract_id}"/></w:num>',
+            )
             def assign_bullet(match: re.Match) -> str:
                 paragraph = match.group(0)
                 if _paragraph_plain_text(paragraph).strip() not in bullet_texts:
                     return paragraph
-                return re.sub(r"(<w:numId\b[^>]*w:val=)([\"'])\d+\2", rf'\1"{new_num_id}"', paragraph, count=1, flags=re.IGNORECASE)
+                return re.sub(r"(<w:numId\b[^>]*w:val=)([\"'])\d+\2", rf'\1"{actual_num_id}"', paragraph, count=1, flags=re.IGNORECASE)
             document_xml = re.sub(r"<w:p\b[^>]*>[\s\S]*?</w:p\s*>", assign_bullet, document_xml, flags=re.IGNORECASE)
             numbering = _writer_ensure_level_suffix(numbering)
             replacements["word/document.xml"] = document_xml.encode("utf-8")
@@ -30264,7 +30619,8 @@ def postprocess_created_writer_docx(docx_bytes: bytes, *, source_html: str | Non
     document_xml = _writer_restore_native_writer_shapes(document_xml, source_html)
     replacements["word/document.xml"] = document_xml.encode("utf-8")
     result = patch_ooxml_zip(docx_bytes, replacements)
-    return _writer_restore_custom_paragraph_styles(result, source_html)
+    result = _writer_restore_custom_paragraph_styles(result, source_html)
+    return _writer_postprocess_numbering_dedup(result)
 
 
 def _writer_review_metadata(source_html: str) -> dict | None:
@@ -32919,12 +33275,9 @@ def _writer_apply_custom_multilevel(docx_bytes: bytes, source_html: str) -> byte
     for _key, _depth, config in parser.entries:
         configs.setdefault(json.dumps(config, ensure_ascii=False, sort_keys=True), config)
     list_ids: dict[str, int] = {}
-    abstracts: list[str] = []
-    number_instances: list[str] = []
     for offset, (config_key, levels) in enumerate(configs.items()):
         abstract_id = max(abstract_ids, default=-1) + 1 + offset
         num_id = max(num_ids, default=0) + 1 + offset
-        list_ids[config_key] = num_id
         lvls = []
         for index, level in enumerate(levels[:9]):
             fmt = _writer_custom_multilevel_numfmt(str(level.get("format", "decimal")))
@@ -32946,12 +33299,12 @@ def _writer_apply_custom_multilevel(docx_bytes: bytes, source_html: str) -> byte
                 f'<w:lvlText w:val="{html.escape(label, quote=True)}"/><w:lvlJc w:val="left"/><w:suff w:val="{suff}"/>'
                 f'<w:pPr><w:tabs><w:tab w:val="num" w:pos="{left}"/></w:tabs><w:ind w:left="{left}" w:hanging="{hanging}"/></w:pPr></w:lvl>'
             )
-        abstracts.append(f'<w:abstractNum w:abstractNumId="{abstract_id}"><w:multiLevelType w:val="multilevel"/>{"".join(lvls)}</w:abstractNum>')
-        number_instances.append(f'<w:num w:numId="{num_id}"><w:abstractNumId w:val="{abstract_id}"/></w:num>')
-    first_num = re.search(r"<w:num\b", numbering)
-    insert_at = first_num.start() if first_num else numbering.rfind("</w:numbering>")
-    numbering = numbering[:insert_at] + "".join(abstracts) + numbering[insert_at:]
-    numbering = numbering.replace("</w:numbering>", "".join(number_instances) + "</w:numbering>", 1)
+        abstract_block = f'<w:abstractNum w:abstractNumId="{abstract_id}"><w:multiLevelType w:val="multilevel"/>{"".join(lvls)}</w:abstractNum>'
+        numbering, _actual_abstract_id, actual_num_id = _writer_append_numbering_definition(
+            numbering, abstract_block,
+            f'<w:num w:numId="{num_id}"><w:abstractNumId w:val="{abstract_id}"/></w:num>',
+        )
+        list_ids[config_key] = actual_num_id
     by_text: dict[str, list[tuple[int, str]]] = {}
     for key, depth, config in parser.entries:
         by_text.setdefault(key, []).append((depth, json.dumps(config, ensure_ascii=False, sort_keys=True)))
@@ -32996,6 +33349,7 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
         return docx_bytes
     if "data-vno-multilevel-config" in source_html:
         docx_bytes = _writer_apply_custom_multilevel(docx_bytes, source_html)
+        docx_bytes = _writer_postprocess_numbering_dedup(docx_bytes)
     if "data-vno-fx" not in source_html and "data-vno-pfx" not in source_html:
         return docx_bytes
     document_bytes = read_zip_entry(docx_bytes, "word/document.xml")
@@ -33092,7 +33446,8 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
     patched = "".join(pieces)
     if patched == document_xml:
         return docx_bytes
-    return patch_ooxml_zip(docx_bytes, {"word/document.xml": patched.encode("utf-8")})
+    result = patch_ooxml_zip(docx_bytes, {"word/document.xml": patched.encode("utf-8")})
+    return _writer_postprocess_numbering_dedup(result)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
