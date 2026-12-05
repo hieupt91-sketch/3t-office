@@ -761,7 +761,7 @@ export const SHEET_HELP_ENTRIES = [
       "Bộ lọc (Ctrl+Shift+L) bật/tắt nút lọc trên hàng tiêu đề. Nhấn nút của một cột: phía trên có sắp tăng/giảm; nếu cột có màu, các ô màu cho phép đưa màu ô hoặc màu chữ đã chọn lên đầu, hoặc chỉ giữ các hàng có màu đó.",
       "Cột đang dùng định dạng có điều kiện kiểu bộ biểu tượng (đèn giao thông, mũi tên…) có thêm hàng nút biểu tượng ngay dưới các nút màu: bấm một biểu tượng để đưa các hàng mang biểu tượng đó lên đầu, giữ nguyên thứ tự cũ trong từng nhóm. Ctrl+Z hoàn tác.",
       "Lọc theo điều kiện: chọn Văn bản để dùng chứa, không chứa, bắt đầu bằng, kết thúc bằng, bằng hoặc khác; chọn Số để dùng lớn hơn/nhỏ hơn, giữa hoặc các giá trị lớn nhất; chọn Ngày để dùng hôm nay, tháng này, năm nay, trước/sau hoặc giữa hai ngày. Nhập giá trị rồi bấm Lọc.",
-      "Lọc theo giá trị vẫn cho phép đánh dấu từng mục; mục (Trống) điều khiển riêng các hàng có ô trống. Nhiều cột có thể cùng mang điều kiện và một hàng chỉ hiện khi thỏa tất cả điều kiện.",
+      "Lọc theo giá trị: trong menu mở từ mũi tên ở tiêu đề cột, bỏ tích các giá trị muốn ẩn rồi bấm Áp dụng; mục (Trống) điều khiển riêng các hàng có ô rỗng. Dùng Chọn tất cả hoặc Bỏ chọn để thay nhanh toàn bộ danh sách, sau đó tích lại mục cần hiện. Lặp lại ở mũi tên của cột khác để lọc nhiều cột — một hàng chỉ hiện khi thỏa tất cả điều kiện; các lệnh Sắp xếp tăng/giảm trong cùng menu vẫn sắp xếp vùng đang lọc.",
       "Tắt Bộ lọc gỡ điều kiện và hiện lại mọi hàng đã ẩn vì lọc. Ctrl+Z hoàn tác lần sắp hoặc lần bật/tắt lọc."
     ]
   },

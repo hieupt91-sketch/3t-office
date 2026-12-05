@@ -17358,8 +17358,11 @@ export class SheetGridController {
       });
     });
 
-    this._renderVirtualRows(this.currentStartRow, this.currentEndRow);
-    this._recalculateAllFormulas();
+    if (this.activeFilters?.size) this._recomputeFilteredRows();
+    else {
+      this._renderVirtualRows(this.currentStartRow, this.currentEndRow);
+      this._recalculateAllFormulas();
+    }
     this._recordHistory({ type: "sort", sheet: this.activeSheet, col, ascending, before, after: this._snapshotCells() });
     return true;
   }
@@ -17696,8 +17699,11 @@ export class SheetGridController {
         else this.cellsData.delete(key);
       });
     });
-    this._renderVirtualRows(this.currentStartRow, this.currentEndRow);
-    this._recalculateAllFormulas();
+    if (this.activeFilters?.size) this._recomputeFilteredRows();
+    else {
+      this._renderVirtualRows(this.currentStartRow, this.currentEndRow);
+      this._recalculateAllFormulas();
+    }
     this._recordHistory({ type: "sort", sheet: this.activeSheet, col, ascending: true, before, after: this._snapshotCells() });
     return true;
   }
