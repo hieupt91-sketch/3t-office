@@ -6212,6 +6212,9 @@ const startEditing = (initialText) => {
     let changed = false;
     const move = moveEvent => {
       let delta = (angleAt(moveEvent) - startAngle) * 180 / Math.PI;
+      // atan2 wraps at +/-PI; keep the group on the shortest rotation path
+      // when the pointer crosses that boundary.
+      delta = ((delta + 180) % 360 + 360) % 360 - 180;
       if (moveEvent.shiftKey) delta = Math.round(delta / 15) * 15;
       delta = Math.round(delta);
       changed = changed || Math.abs(delta) > 0;
