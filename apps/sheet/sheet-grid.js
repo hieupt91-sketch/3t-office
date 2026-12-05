@@ -58,6 +58,35 @@ import {
   normalizeConditionalRule
 } from "./conditional-formatting.js";
 
+const AUTOFILL_CYCLE_LISTS = Object.freeze({
+  monthsVi: Object.freeze(["Tháng 1", "Tháng 2", "Tháng 3", "Tháng 4", "Tháng 5", "Tháng 6", "Tháng 7", "Tháng 8", "Tháng 9", "Tháng 10", "Tháng 11", "Tháng 12"]),
+  monthsEn: Object.freeze(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]),
+  monthsEnFull: Object.freeze(["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]),
+  daysVi: Object.freeze(["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"]),
+  daysViAbbrev: Object.freeze(["T2", "T3", "T4", "T5", "T6", "T7", "CN"]),
+  daysViFull: Object.freeze(["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]),
+  daysEnAbbrev: Object.freeze(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]),
+  daysEnFull: Object.freeze(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"])
+});
+
+const normalizeAutofillLabel = value => String(value ?? "").trim().toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const canonicalAutofillLabel = value => String(value ?? "").trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+const findAutofillCycle = raws => {
+  const labels = raws.map(raw => String(raw ?? "").trim());
+  const canonical = labels.map(canonicalAutofillLabel);
+  for (const values of Object.values(AUTOFILL_CYCLE_LISTS)) {
+    const indices = canonical.map(raw => values.findIndex(value => canonicalAutofillLabel(value) === raw));
+    if (indices.every(index => index !== -1)) return { values, indices };
+  }
+  const normalized = labels.map(normalizeAutofillLabel);
+  for (const values of Object.values(AUTOFILL_CYCLE_LISTS)) {
+    const indices = normalized.map(raw => values.findIndex(value => normalizeAutofillLabel(value) === raw));
+    if (indices.every(index => index !== -1)) return { values, indices };
+  }
+  return null;
+};
+
 
 
 const { showAlertDialog, showConfirmDialog, showPromptDialog, showFindReplaceDialog } = createLazyDialogs("sheet");
@@ -3411,9 +3440,6 @@ export class SheetGridController {
    */
   _autofillSeriesValue(sourceCells, stepOffset, forceSeries, cycleCell, isCopy = false) {
     if (isCopy) return cycleCell.val;
-    const monthsVi = ["Tháng 1", "Tháng 2", "Tháng 3", "Tháng 4", "Tháng 5", "Tháng 6", "Tháng 7", "Tháng 8", "Tháng 9", "Tháng 10", "Tháng 11", "Tháng 12"];
-    const monthsEn = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const daysVi = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"];
     const count = sourceCells.length;
     const raws = sourceCells.map(cell => String(cell.val ?? "").trim());
     const fit = values => {
@@ -3433,6 +3459,14 @@ export class SheetGridController {
       const result = fit(nums);
       return Number(result.toPrecision(15));
     }
+    const cycle = findAutofillCycle(raws);
+    if (cycle) {
+      const { values, indices } = cycle;
+      const cycleStep = count === 1 ? 1 : indices[indices.length - 1] - indices[indices.length - 2];
+      const nextIndex = indices[indices.length - 1] + cycleStep * stepOffset;
+      const normalizedIndex = ((nextIndex % values.length) + values.length) % values.length;
+      return values[normalizedIndex];
+    }
     const tails = raws.map(raw => raw.match(/^(.*?)(\d+)$/));
     if (tails.every(Boolean) && tails.every(m => m[1] === tails[0][1])) {
       const values = tails.map(m => parseInt(m[2], 10));
@@ -3442,14 +3476,6 @@ export class SheetGridController {
         : (forceSeries ? Math.round(fit(values)) : values[(stepOffset - 1) % values.length]);
       return `${tails[0][1]}${String(Math.max(0, next)).padStart(width, "0")}`;
     }
-    if (count === 1) {
-      const mViIdx = monthsVi.indexOf(raws[0]);
-      const mEnIdx = monthsEn.indexOf(raws[0]);
-      const dViIdx = daysVi.indexOf(raws[0]);
-      if (mViIdx !== -1) return monthsVi[(mViIdx + stepOffset) % monthsVi.length];
-      if (mEnIdx !== -1) return monthsEn[(mEnIdx + stepOffset) % monthsEn.length];
-      if (dViIdx !== -1) return daysVi[(dViIdx + stepOffset) % daysVi.length];
-    }
     return cycleCell.val;
   }
 
@@ -3457,9 +3483,6 @@ export class SheetGridController {
     const before = options.initialBefore ? structuredClone(options.initialBefore) : {};
     const after = {};
 
-    const monthsVi = ["Tháng 1", "Tháng 2", "Tháng 3", "Tháng 4", "Tháng 5", "Tháng 6", "Tháng 7", "Tháng 8", "Tháng 9", "Tháng 10", "Tháng 11", "Tháng 12"];
-    const monthsEn = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const daysVi = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"];
     const dayMs = 24 * 60 * 60 * 1000;
 
     const parseDate = value => {
