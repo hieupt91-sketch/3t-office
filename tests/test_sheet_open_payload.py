@@ -179,6 +179,48 @@ class SheetOpenPayloadChartTests(unittest.TestCase):
             "",
         )
 
+    def test_support_restore_is_idempotent_when_chart_already_intact(self):
+        # A chart frame the splitters left intact in support (e.g. anchored in
+        # <table:shapes>) must NOT be inserted a second time: the restore matches it
+        # by series-range signature and skips it, so support keeps exactly one frame.
+        chart = (
+            '<draw:frame draw:name="C"><draw:object>'
+            "<office:document><office:body><office:chart><chart:chart chart:class=\"chart:bar\">"
+            '<chart:plot-area><chart:series chart:values-cell-range-address="S.B2:S.B5"/>'
+            "</chart:plot-area></chart:chart></office:chart></office:body></office:document>"
+            "</draw:object></draw:frame>"
+        )
+        source = "<office:spreadsheet><table:table>" + chart + "</table:table></office:spreadsheet>"
+        support_intact = (
+            "<office:document><office:body><office:spreadsheet><table:shapes>"
+            + chart
+            + "</table:shapes></office:spreadsheet></office:body></office:document>"
+        )
+        restored = sheet_open_payload._support_with_chart_frames(support_intact, source)
+        self.assertEqual(restored, support_intact)  # unchanged — no duplicate
+        self.assertEqual(restored.count("<chart:chart"), 1)
+
+    def test_support_restore_inserts_only_the_missing_chart(self):
+        # Two different charts in source; one already present in support, one shredded.
+        # Only the shredded one is restored (matched by its own series range).
+        def frame(name, rng):
+            return (
+                f'<draw:frame draw:name="{name}"><draw:object><office:document><office:body>'
+                f'<office:chart><chart:chart chart:class="chart:bar"><chart:plot-area>'
+                f'<chart:series chart:values-cell-range-address="{rng}"/></chart:plot-area>'
+                "</chart:chart></office:chart></office:body></office:document></draw:object></draw:frame>"
+            )
+        source = "<office:spreadsheet>" + frame("A", "S.B2:S.B5") + frame("B", "S.C2:S.C5") + "</office:spreadsheet>"
+        support = (
+            "<office:document><office:body><office:spreadsheet>"
+            + frame("A", "S.B2:S.B5")
+            + "</office:spreadsheet></office:body></office:document>"
+        )
+        restored = sheet_open_payload._support_with_chart_frames(support, source)
+        self.assertEqual(restored.count("<chart:chart"), 2)
+        self.assertIn("S.C2:S.C5", restored)
+        self.assertEqual(restored.count("S.B2:S.B5"), 1)  # the intact one not duplicated
+
 
 if __name__ == "__main__":
     unittest.main()
