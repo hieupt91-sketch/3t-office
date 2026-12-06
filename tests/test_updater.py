@@ -144,6 +144,15 @@ class UpdaterTests(unittest.TestCase):
                     ],
                 })
 
+    def test_channel_freshness_decision_flags_stale_vps(self):
+        vps, lan, built = "0.9.15", "0.9.16", "0.9.18"
+        exit_code = 3 if compare_versions(vps, lan) < 0 or compare_versions(vps, built) < 0 else 0
+        self.assertNotEqual(exit_code, 0)
+
+        vps, lan, built = "0.9.18", "0.9.16", "0.9.18"
+        exit_code = 3 if compare_versions(vps, lan) < 0 or compare_versions(vps, built) < 0 else 0
+        self.assertEqual(exit_code, 0)
+
     def test_delta_only_contains_changed_or_missing_installed_files(self):
         with tempfile.TemporaryDirectory() as temp:
             install = Path(temp) / "install"
