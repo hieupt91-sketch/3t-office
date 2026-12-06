@@ -142,5 +142,43 @@ class SheetOpenPayloadTests(unittest.TestCase):
             self.assertNotIn(open_id, api._sheet_open_sessions)
 
 
+class SheetOpenPayloadChartTests(unittest.TestCase):
+    def test_chart_frame_survives_in_support_xml(self):
+        fods = (SAMPLES / "src" / "sample-sheet-charts.fods").read_text(encoding="utf-8")
+        xlsx = (SAMPLES / "sample-sheet-charts.xlsx").read_bytes()
+        patcher = main._ooxml_zip_patch()
+        patcher._INDEX_MEMO.clear()
+        _final, payload = build_sheet_open_payload(xlsx, fods, patcher)
+        support = payload["supportXml"]
+        # Regression: the chart <draw:frame> is anchored inside a cell and its
+        # embedded spreadsheet's nested <table:table>/<table:table-row> made the
+        # non-recursive splitters shred it out of support_xml, so the chart was
+        # neither rendered on open nor re-emitted on save (verified on 0.9.18 via
+        # CDP). It must now reach support_xml so _attachImportedCharts imports it.
+        self.assertIn("<chart:chart", support)
+        self.assertIn("<draw:frame", support)
+        self.assertEqual(support.count("</draw:frame>"), support.count("<draw:frame"))
+
+    def test_extract_chart_frames_depth_counts_embedded_tables(self):
+        frame = (
+            '<draw:frame draw:name="C"><draw:object>'
+            "<office:document><office:body><office:chart>"
+            '<chart:chart chart:class="chart:bar"/></office:chart>'
+            "<table:table><table:table-row><table:table-cell/></table:table-row></table:table>"
+            "</office:body></office:document></draw:object></draw:frame>"
+        )
+        doc = "<office:spreadsheet><table:table>" + frame + "</table:table></office:spreadsheet>"
+        extracted = sheet_open_payload._extract_chart_frames(doc)
+        self.assertEqual(extracted.count("<draw:frame"), 1)
+        self.assertTrue(extracted.strip().endswith("</draw:frame>"))
+        self.assertIn("<chart:chart", extracted)
+        self.assertEqual(
+            sheet_open_payload._extract_chart_frames(
+                '<draw:frame><draw:image xlink:href="p.png"/></draw:frame>'
+            ),
+            "",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

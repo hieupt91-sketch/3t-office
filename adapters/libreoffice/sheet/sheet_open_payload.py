@@ -98,6 +98,96 @@ def _empty_row(row_xml: str) -> str:
     return opening[:-1] + "/>"
 
 
+def _extract_chart_frames(table_xml: str) -> str:
+    """Return the chart `<draw:frame>…</draw:frame>` blocks of a sheet table.
+
+    The open payload keeps only stripped (empty) rows in support_xml; a chart is a
+    `<draw:frame><draw:object>` anchored inside a cell, and such a frame embeds a
+    whole `<office:document>` spreadsheet whose own `<table:table>`/`<table:table-row>`
+    tags make the (non-recursive) splitters mis-cut the host row, shredding the
+    frame out of support_xml. Images are rebuilt from the rows stream, but charts
+    are ONLY ever read back from support_xml (sheet-adapter _attachImportedCharts),
+    so losing the frame drops the chart on open (not rendered) and on save (no model
+    chart to re-emit). Extract the complete frames here, with depth counting so the
+    embedded spreadsheet (and any grouped frames) are spanned correctly, and keep
+    only those carrying a `<chart:chart>` — exactly what _attachImportedCharts can
+    import. (Non-chart OLE/text-box/shape frames are a separate, unconfirmed case.)
+    """
+    out = []
+    i = 0
+    n = len(table_xml)
+    opener = "<draw:frame"
+    closer = "</draw:frame"
+    while True:
+        start = table_xml.find(opener, i)
+        if start < 0:
+            break
+        boundary = start + len(opener)
+        if boundary < n and table_xml[boundary] not in " \t\r\n>/":
+            i = start + 1
+            continue
+        depth = 0
+        j = start
+        end = -1
+        while j < n:
+            lt = table_xml.find("<", j)
+            if lt < 0:
+                break
+            if table_xml.startswith(opener, lt) and (
+                lt + len(opener) >= n or table_xml[lt + len(opener)] in " \t\r\n>/"
+            ):
+                gt = table_xml.find(">", lt)
+                if gt < 0:
+                    break
+                if table_xml[gt - 1] == "/":
+                    if depth == 0:
+                        end = gt + 1
+                        break
+                else:
+                    depth += 1
+                j = gt + 1
+            elif table_xml.startswith(closer, lt) and (
+                lt + len(closer) >= n or table_xml[lt + len(closer)] in " \t\r\n>"
+            ):
+                gt = table_xml.find(">", lt)
+                if gt < 0:
+                    break
+                depth -= 1
+                j = gt + 1
+                if depth == 0:
+                    end = j
+                    break
+            else:
+                j = lt + 1
+        if end < 0:
+            break
+        block = table_xml[start:end]
+        if "<chart:chart" in block:
+            out.append(block)
+        i = end
+    return "".join(out)
+
+
+def _support_with_chart_frames(support_xml: str, source_fods: str) -> str:
+    """Re-insert chart frames the row/table splitters shredded out of support.
+
+    The non-recursive splitters mis-cut on the `<table:table>`/`<table:table-row>`
+    tags inside a chart's embedded spreadsheet, so the frames never reach
+    support_xml. Extract them from the pristine source FODS (draw:frame depth
+    counting ignores the embedded table tags) and re-insert them. _attachImportedCharts
+    keys a chart to its sheet by the series source range, not the frame location,
+    so a single document-level insertion is sufficient and robust.
+    """
+    frames = _extract_chart_frames(source_fods)
+    if not frames:
+        return support_xml
+    for anchor in ("</office:spreadsheet>", "</office:body>", "</office:document-content>", "</office:document>"):
+        at = support_xml.rfind(anchor)
+        if at >= 0:
+            return support_xml[:at] + frames + support_xml[at:]
+    return support_xml + frames
+
+
 def _cell_parts_with_xf(row_xml, targets, patcher):
     pieces, cursor, column = [], 0, 1
     sorted_columns, target_index = sorted(targets), 0
@@ -374,6 +464,7 @@ def build_sheet_open_payload_legacy(xlsx_bytes: bytes, fods_xml: str, patcher) -
     support_parts.append(tail)
     final_fods = "".join(output_parts)
     support_xml = "".join(support_parts)
+    support_xml = _support_with_chart_frames(support_xml, clean)
     if by_sheet and not re.search(r"xmlns:vno\s*=", final_fods, re.IGNORECASE):
         match = patcher._OFFICE_DOCUMENT_OPEN_RE.search(final_fods)
         if match:
