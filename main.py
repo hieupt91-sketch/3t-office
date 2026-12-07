@@ -6638,6 +6638,14 @@ def main(argv: list[str] | None = None):
     except Exception:
         pass
 
+    def on_gui_loop_entered(*_args):
+        # Fires once pywebview's GUI loop is live. Tracing the transition pins
+        # whether a "load đơ" freeze is stuck inside webview.start (WebView2 cold
+        # init / runtime contention) — the one main-thread step before this with
+        # no timeout — or after the loop came up.
+        _startup_trace("pywebview_gui_loop_entered", app=app_kind)
+        _INSTANCE_DISPATCH_READY.set()
+
     try:
         cdp_webview_gui = None
         if (os.environ.get("VNO_CDP_PLATFORM") == "darwin"
@@ -6646,8 +6654,9 @@ def main(argv: list[str] | None = None):
             # Test-only backend selection. Production does not set this variable and
             # continues to use pywebview's normal platform backend selection.
             cdp_webview_gui = os.environ["VNO_CDP_WEBVIEW_GUI"]
+        _startup_trace("pywebview_start_calling", app=app_kind)
         webview.start(
-            lambda: _INSTANCE_DISPATCH_READY.set(),
+            on_gui_loop_entered,
             gui=cdp_webview_gui,
             debug=os.environ.get("VNO_PERF_DEBUG") == "1",
             icon=app_icon,
