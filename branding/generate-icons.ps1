@@ -42,10 +42,26 @@ function Render-VnOfficeIcon([int]$sz) {
     $tilePath = New-RoundedRectPath $pad $pad $w $w $r
     $p1 = [System.Drawing.PointF]::new($pad, $pad)
     $p2 = [System.Drawing.PointF]::new(($pad + $w), ($pad + $w))
-    $c1 = [System.Drawing.Color]::FromArgb(255, 211, 47, 47)
-    $c2 = [System.Drawing.Color]::FromArgb(255, 154, 20, 15)
+    $c1 = [System.Drawing.Color]::FromArgb(255, 255, 138, 0)
+    $c2 = [System.Drawing.Color]::FromArgb(255, 230, 53, 0)
     $bgBrush = [System.Drawing.Drawing2D.LinearGradientBrush]::new($p1, $p2, $c1, $c2)
     $g.FillPath($bgBrush, $tilePath)
+
+    # Blue accent corner (bottom-right), clipped to the tile
+    $clipRegion = [System.Drawing.Region]::new($tilePath)
+    $g.Clip = $clipRegion
+    $cornerPath = [System.Drawing.Drawing2D.GraphicsPath]::new()
+    $cornerPath.AddPolygon(@(
+        [System.Drawing.PointF]::new((240 * $scale), (176 * $scale)),
+        [System.Drawing.PointF]::new((240 * $scale), (240 * $scale)),
+        [System.Drawing.PointF]::new((176 * $scale), (240 * $scale))
+    ))
+    $bp1 = [System.Drawing.PointF]::new((176 * $scale), (176 * $scale))
+    $bp2 = [System.Drawing.PointF]::new((240 * $scale), (240 * $scale))
+    $blueBrush = [System.Drawing.Drawing2D.LinearGradientBrush]::new($bp1, $bp2, [System.Drawing.Color]::FromArgb(217, 26, 95, 232), [System.Drawing.Color]::FromArgb(217, 10, 48, 160))
+    $g.FillPath($blueBrush, $cornerPath)
+    $g.ResetClip()
+    $blueBrush.Dispose(); $cornerPath.Dispose(); $clipRegion.Dispose()
 
     if ($sz -ge 32) {
         $rimPen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(50, 255, 255, 255), [Math]::Max(1.0, 1.5 * $scale))
@@ -53,44 +69,33 @@ function Render-VnOfficeIcon([int]$sz) {
         $rimPen.Dispose()
     }
 
-    # Golden V Chevron
-    $vPath = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $pts = @(
-        [System.Drawing.PointF]::new((56 * $scale), (76 * $scale)),
-        [System.Drawing.PointF]::new((128 * $scale), (200 * $scale)),
-        [System.Drawing.PointF]::new((200 * $scale), (76 * $scale)),
-        [System.Drawing.PointF]::new((162 * $scale), (76 * $scale)),
-        [System.Drawing.PointF]::new((128 * $scale), (142 * $scale)),
-        [System.Drawing.PointF]::new((94 * $scale), (76 * $scale))
-    )
-    $vPath.AddPolygon($pts)
+    # "3T" wordmark (same geometry as branding/icons/vnoffice.svg; vector, font-free)
+    # "3" - stroked path (quadratics from the SVG converted to cubic beziers)
+    $three = [System.Drawing.Drawing2D.GraphicsPath]::new()
+    $three.StartFigure()
+    $three.AddBezier((60 * $scale), (90.4 * $scale), (60 * $scale), (77.067 * $scale), (69.333 * $scale), (70.4 * $scale), (88 * $scale), (70.4 * $scale))
+    $three.AddBezier((88 * $scale), (70.4 * $scale), (105.6 * $scale), (70.4 * $scale), (114.4 * $scale), (77.867 * $scale), (114.4 * $scale), (92.8 * $scale))
+    $three.AddBezier((114.4 * $scale), (92.8 * $scale), (114.4 * $scale), (106.133 * $scale), (105.867 * $scale), (114.133 * $scale), (88.8 * $scale), (116.8 * $scale))
+    $three.AddBezier((88.8 * $scale), (116.8 * $scale), (107.467 * $scale), (118.933 * $scale), (116.8 * $scale), (128 * $scale), (116.8 * $scale), (144 * $scale))
+    $three.AddBezier((116.8 * $scale), (144 * $scale), (116.8 * $scale), (163.2 * $scale), (106.933 * $scale), (172.8 * $scale), (87.2 * $scale), (172.8 * $scale))
+    $three.AddBezier((87.2 * $scale), (172.8 * $scale), (68.533 * $scale), (172.8 * $scale), (59.2 * $scale), (166.133 * $scale), (59.2 * $scale), (152.8 * $scale))
+    $strokeW = [Math]::Max(1.5, 21.0 * $scale)
+    $pen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(255, 255, 255, 255), $strokeW)
+    $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+    $g.DrawPath($pen, $three)
+    $pen.Dispose(); $three.Dispose()
 
-    $vp1 = [System.Drawing.PointF]::new((56 * $scale), (76 * $scale))
-    $vp2 = [System.Drawing.PointF]::new((128 * $scale), (200 * $scale))
-    $vc1 = [System.Drawing.Color]::FromArgb(255, 252, 211, 77)
-    $vc2 = [System.Drawing.Color]::FromArgb(255, 217, 119, 6)
-    $goldBrush = [System.Drawing.Drawing2D.LinearGradientBrush]::new($vp1, $vp2, $vc1, $vc2)
-    $g.FillPath($goldBrush, $vPath)
+    # "T" - rounded bar + stem
+    $whiteBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(255, 255, 255, 255))
+    $barR = [Math]::Max(1.0, 10.0 * $scale)
+    $barPath = New-RoundedRectPath (131 * $scale) (72 * $scale) (82 * $scale) (22 * $scale) $barR
+    $g.FillPath($whiteBrush, $barPath)
+    $stemPath = New-RoundedRectPath (161 * $scale) (72 * $scale) (22 * $scale) (101 * $scale) $barR
+    $g.FillPath($whiteBrush, $stemPath)
+    $whiteBrush.Dispose(); $barPath.Dispose(); $stemPath.Dispose()
 
-    # Star Crest
-    $starPath = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $starPts = @(
-        [System.Drawing.PointF]::new((128 * $scale), (42 * $scale)),
-        [System.Drawing.PointF]::new((132.5 * $scale), (54.5 * $scale)),
-        [System.Drawing.PointF]::new((145 * $scale), (56 * $scale)),
-        [System.Drawing.PointF]::new((136 * $scale), (65 * $scale)),
-        [System.Drawing.PointF]::new((138 * $scale), (77.5 * $scale)),
-        [System.Drawing.PointF]::new((128 * $scale), (71.5 * $scale)),
-        [System.Drawing.PointF]::new((118 * $scale), (77.5 * $scale)),
-        [System.Drawing.PointF]::new((120 * $scale), (65 * $scale)),
-        [System.Drawing.PointF]::new((111 * $scale), (56 * $scale)),
-        [System.Drawing.PointF]::new((123.5 * $scale), (54.5 * $scale))
-    )
-    $starPath.AddPolygon($starPts)
-    $starBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(245, 255, 255, 255))
-    $g.FillPath($starBrush, $starPath)
-
-    $starBrush.Dispose(); $starPath.Dispose(); $goldBrush.Dispose(); $vPath.Dispose()
     $bgBrush.Dispose(); $tilePath.Dispose(); $g.Dispose()
     return $bmp
 }

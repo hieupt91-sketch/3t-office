@@ -1,51 +1,28 @@
-<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
-<defs>
-  <!-- Nền gradient cam-đỏ -->
-  <linearGradient id="bgMain" x1="0" y1="0" x2="0.6" y2="1">
-    <stop offset="0"   stop-color="#FF9A00"/>
-    <stop offset="0.5" stop-color="#FF6200"/>
-    <stop offset="1"   stop-color="#E63500"/>
-  </linearGradient>
-  <!-- Ánh sáng trên nền -->
-  <linearGradient id="bgShine" x1="0" y1="0" x2="0.3" y2="0.6">
-    <stop offset="0"   stop-color="#ffffff" stop-opacity="0.25"/>
-    <stop offset="1"   stop-color="#ffffff" stop-opacity="0"/>
-  </linearGradient>
-  <!-- Dải accent xanh góc dưới-phải -->
-  <linearGradient id="accentBlue" x1="0.5" y1="0.5" x2="1" y2="1">
-    <stop offset="0"   stop-color="#1A5FE8" stop-opacity="0.9"/>
-    <stop offset="1"   stop-color="#0A30A0" stop-opacity="0.9"/>
-  </linearGradient>
-  <!-- Shadow card -->
-  <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
-    <feDropShadow dx="0" dy="6" stdDeviation="14" flood-color="#220800" flood-opacity="0.45"/>
-  </filter>
-</defs>
-
-<!-- Nền bo tròn -->
-<rect x="4" y="4" width="248" height="248" rx="50" fill="url(#bgMain)" filter="url(#shadow)"/>
-<!-- Ánh sáng -->
-<rect x="4" y="4" width="248" height="248" rx="50" fill="url(#bgShine)"/>
-<!-- Viền mỏng -->
-<rect x="4" y="4" width="248" height="248" rx="50" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>
-
-<!-- Dải accent xanh góc dưới-phải (tam giác) -->
-<path d="M256,180 L256,256 L180,256 Q200,256 256,200 Z" fill="url(#accentBlue)" opacity="0.7" clip-path="inset(0 0 0 0 round 50px)"/>
-<clipPath id="cardClip"><rect x="4" y="4" width="248" height="248" rx="50"/></clipPath>
-<path d="M256,190 L256,256 L190,256 Z" fill="url(#accentBlue)" opacity="0.75" clip-path="url(#cardClip)"/>
-
-<!-- Chữ "3T" trắng, to, đậm, căn giữa -->
-<text
-  x="128" y="162"
-  font-family="'Segoe UI Black','Arial Black','Helvetica Neue',sans-serif"
-  font-size="118"
-  font-weight="900"
-  fill="white"
-  text-anchor="middle"
-  letter-spacing="-4"
-  style="paint-order:stroke; stroke:#E63500; stroke-width:3; stroke-opacity:0.4;"
->3T</text>
-
-<!-- Đường gạch cam nhạt dưới chữ -->
-<rect x="68" y="178" width="120" height="6" rx="3" fill="rgba(255,255,255,0.35)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <!-- Logo gốc 3T Office — khung chuẩn 256, chữ "3T" dạng path (không phụ thuộc font). Nguồn chính: branding/icons/vnoffice.svg -->
+  <defs>
+    <linearGradient id="t3-bg" x1="20" y1="20" x2="236" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF8A00"/>
+      <stop offset="100%" stop-color="#E63500"/>
+    </linearGradient>
+    <linearGradient id="t3-blue" x1="170" y1="170" x2="240" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A5FE8"/>
+      <stop offset="100%" stop-color="#0A30A0"/>
+    </linearGradient>
+    <filter id="t3-shadow" x="0" y="2" width="256" height="256" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.25"/>
+    </filter>
+    <clipPath id="t3-clip"><rect x="16" y="16" width="224" height="224" rx="52"/></clipPath>
+  </defs>
+  <g clip-path="url(#t3-clip)">
+    <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#t3-bg)"/>
+    <path d="M240 176L240 240L176 240Z" fill="url(#t3-blue)" opacity="0.85"/>
+  </g>
+  <rect x="17" y="17" width="222" height="222" rx="51" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="2"/>
+  <path d="M60 90.4Q60 70.4 88 70.4Q114.4 70.4 114.4 92.8Q114.4 112.8 88.8 116.8Q116.8 120 116.8 144Q116.8 172.8 87.2 172.8Q59.2 172.8 59.2 152.8"
+        stroke="#FFFFFF" stroke-width="21" stroke-linecap="round" stroke-linejoin="round" fill="none" filter="url(#t3-shadow)"/>
+  <g filter="url(#t3-shadow)">
+    <rect x="131" y="72" width="82" height="22" rx="10" fill="#FFFFFF"/>
+    <rect x="161" y="72" width="22" height="101" rx="10" fill="#FFFFFF"/>
+  </g>
 </svg>
