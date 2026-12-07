@@ -328,6 +328,26 @@ _DOCUMENT_SEQUENCE_LOCK = threading.Lock()
 _INSTANCE_LAUNCH_QUEUE: queue.Queue[tuple[dict[str, object], threading.Event]] = queue.Queue()
 _INSTANCE_DISPATCH_READY = threading.Event()
 _INSTANCE_DISPATCH_STOP = threading.Event()
+# Monotonic timestamp of when this process began owning the single-instance
+# endpoint, used to bound how long a still-starting owner may optimistically
+# accept relaunch requests. Past the grace window a startup that never reached
+# the GUI loop is treated as hung, so a relaunch can take over instead of being
+# black-holed (fixes "tắt hẳn mở lại không được" when the first launch froze).
+_INSTANCE_STARTUP_MONOTONIC: float | None = None
+try:
+    _INSTANCE_STARTUP_GRACE_SECONDS = max(
+        5.0, float(os.environ.get("VNO_INSTANCE_STARTUP_GRACE_SECONDS", "30"))
+    )
+except (TypeError, ValueError):
+    _INSTANCE_STARTUP_GRACE_SECONDS = 30.0
+
+
+def _instance_startup_grace_expired() -> bool:
+    """True once a not-yet-ready owner has been starting longer than the grace window."""
+    start = _INSTANCE_STARTUP_MONOTONIC
+    if start is None:
+        return False
+    return (time.monotonic() - start) >= _INSTANCE_STARTUP_GRACE_SECONDS
 
 
 def _load_update_config() -> dict[str, object]:
@@ -3434,6 +3454,12 @@ def _queue_single_instance_request(request: dict[str, object]) -> bool:
     """Queue a path-only launch request for a fresh, independent app window."""
     if _INSTANCE_DISPATCH_STOP.is_set():
         raise RuntimeError("The application is shutting down.")
+    # A startup that froze before the GUI loop came up (e.g. WebView2/soffice
+    # wedged) would otherwise keep answering "accepted" forever and swallow
+    # every relaunch. Once the grace window has passed, stop pretending to
+    # accept so the launcher falls through to take_over_unresponsive.
+    if not _INSTANCE_DISPATCH_READY.is_set() and _instance_startup_grace_expired():
+        return False
     completion = threading.Event()
     _INSTANCE_LAUNCH_QUEUE.put_nowait((request, completion))
     # During startup, accept into the queue immediately. Once the GUI loop is
@@ -3450,7 +3476,10 @@ def _ping_single_instance_router() -> bool:
     if _INSTANCE_DISPATCH_STOP.is_set():
         return False
     if not _INSTANCE_DISPATCH_READY.is_set():
-        return True
+        # A still-starting owner answers "alive" only within the grace window.
+        # Past it the frozen startup is reported unresponsive so a relaunch can
+        # take over the endpoint instead of trusting a dead instance.
+        return not _instance_startup_grace_expired()
     completion = threading.Event()
     request: dict[str, object] = {"action": "ping"}
     _INSTANCE_LAUNCH_QUEUE.put_nowait((request, completion))
@@ -6447,6 +6476,8 @@ def main(argv: list[str] | None = None):
 
     instance_server = None
     if app_kind in VALID_APP_KINDS:
+        global _INSTANCE_STARTUP_MONOTONIC
+        _INSTANCE_STARTUP_MONOTONIC = time.monotonic()
         _INSTANCE_DISPATCH_READY.clear()
         _INSTANCE_DISPATCH_STOP.clear()
         request_id = _EARLY_SINGLE_INSTANCE_REQUEST_ID or uuid.uuid4().hex
