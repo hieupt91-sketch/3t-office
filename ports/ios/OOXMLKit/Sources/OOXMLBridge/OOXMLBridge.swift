@@ -224,6 +224,9 @@ public final class OOXMLBridge {
         case "doc.insertParagraph": return try docInsertParagraph(args)
         case "doc.appendParagraph": _ = try word(args).appendParagraph(try args.string("text"), style: args.optString("style")); return [:]
         case "doc.replace": return ["count": try word(args).replaceText(try args.string("find"), with: try args.string("replace"))]
+        case "doc.textboxParagraphs":
+            let tps = try word(args).textboxParagraphs
+            return ["total": tps.count, "paragraphs": tps.enumerated().map { ["index": $0.offset, "text": $0.element.text] }]
 
         case "slide.read": return try slideRead(args)
         case "slide.setText": try slideShape(args).setText(try args.string("text")); return [:]

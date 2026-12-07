@@ -4,7 +4,7 @@ import OOXMLKit
 // CLI doi chieu W2 (parity gate) â€” cac thao tac hop khi OOXMLKit cho XLSX/DOCX/PPTX:
 //   ParityCLI pass         <in> <out>                        # mo -> luu khong sua (chuon trinh do chi BYTE-IDENTICAL)
 //   ParityCLI xlsx-edit    <in> <out>                        # mo -> sua MOT O moi dat ngoai used range -> luu
-//   ParityCLI docx-replace  <in> <out> [marker]               # mo -> thay chu dau doan van dau tien -> luu
+//   ParityCLI docx-replace  <in> <out> [marker]               # mo -> thay chu tim duoc dau tien (toi da 6 ky tu, bo qua break/tab) -> luu
 //   ParityCLI pptx-title   <in> <out> [slide-idx] [title]    # mo -> doi tieu de slide -> luu
 // In mot dong JSON duy nhat: {"status":"PASS"/"FAIL", ...}.
 
@@ -92,19 +92,54 @@ case "docx-replace":
         let doc = try WordDocument(package: pkg)
         let paras = doc.paragraphs
         r.add("paragraphs", paras.count)
-        let chosen = paras.first { $0.text.count >= 20 } ?? paras.first { !$0.text.isEmpty }
-        guard let para = chosen else {
-            r.fail("docx-replace: khong co doan van co chu")
+        r.add("textboxParagraphs", doc.textboxParagraphs.count)
+        // Chuoi tim duoc: text hien thi render <w:br/> thanh "\n", <w:tab/>
+        // thanh "\t", nhung WordText.replace coi br/tab la rao chan khong khop
+        // xuyen qua, nen chuoi tim chua "\n"/"\t" khong bao gio khop (day la
+        // ly do d03/d23/d24 FAIL o corpus LAN: doan dau bat dau bang break).
+        // Lay toi da 6 ky tu tim duoc: bo qua br/tab/khoang trang o dau, dung
+        // truoc br/tab tiep theo. Thu cac doan theo dung thu tu chon cu (doan
+        // >= 20 ky tu truoc, roi doan khong rong con lai) cho toi khi thay
+        // duoc — de phep do edit chay duoc tren moi file thay vi FAIL vi
+        // doan dau chua break.
+        func searchablePrefix(_ text: String, _ n: Int) -> String {
+            var out = ""
+            var started = false
+            for ch in text {
+                if ch == "\n" || ch == "\r" || ch == "\t" || ch == "\u{2011}" {
+                    if started { break }
+                    continue
+                }
+                started = true
+                out.append(ch)
+                if out.count == n { break }
+            }
+            return out
         }
-        // Thay doan dau (toi da 6 phan tu dau, toan ASCII) trong CHINH doan van do.
-        let find = String(para.text.prefix(min(6, para.text.count)))
-        let replacement = find + marker
-        var replaced = para.replaceText(find, with: replacement)
-        if replaced == 0 && para.text.count >= 20 {
-            replaced = para.replaceText(para.text, with: para.text + " " + marker)
+        let ordered = paras.filter { $0.text.count >= 20 } + paras.filter { $0.text.count < 20 && !$0.text.isEmpty }
+        var replaced = 0
+        var tried = 0
+        for para in ordered {
+            let find = searchablePrefix(para.text, 6)
+            guard !find.isEmpty else { continue }
+            tried += 1
+            replaced = para.replaceText(find, with: find + marker)
+            if replaced > 0 { break }
+        }
+        if replaced == 0 {
+            // Fallback hop van ban: body khong co doan tim duoc (vd d24: chu
+            // nam trong textbox). Lay prefix tu doan textbox dau tien roi
+            // thay qua story (bodyOnly) de ca hai ban VML + DrawingML cung doi.
+            for para in doc.textboxParagraphs {
+                let find = searchablePrefix(para.text, 6)
+                guard !find.isEmpty else { continue }
+                tried += 1
+                replaced = doc.replaceText(find, with: find + marker, bodyOnly: true)
+                if replaced > 0 { break }
+            }
         }
         guard replaced > 0 else {
-            r.fail("docx-replace: khong thay duoc chu (find=\"\(find)\")")
+            r.fail("docx-replace: khong thay duoc chu tim duoc (da thu \(tried) doan)")
         }
         r.add("replaced", replaced)
         try doc.save(to: URL(fileURLWithPath: argv[3]))

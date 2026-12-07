@@ -7,23 +7,27 @@ export const ICONS = {
   // Thương hiệu 3T Office
   brandLogo: `<svg viewBox="0 0 32 32" width="22" height="22" fill="none">
     <defs>
-      <linearGradient id="vnoTileBg" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#F4F2FC"/>
-        <stop offset="1" stop-color="#E6E9F5"/>
+      <linearGradient id="bl3t-bg" x1="4" y1="2" x2="22" y2="30" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#FF8A00"/><stop offset="1" stop-color="#E63500"/>
       </linearGradient>
+      <linearGradient id="bl3t-blue" x1="22" y1="22" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#1A5FE8"/><stop offset="1" stop-color="#0A30A0"/>
+      </linearGradient>
+      <clipPath id="bl3t-clip"><path d="M16 0C3.03 0 0 3.03 0 16C0 28.97 3.03 32 16 32C28.97 32 32 28.97 32 16C32 3.03 28.97 0 16 0Z"/></clipPath>
     </defs>
-    <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#vnoTileBg)" stroke="#D7DAEC" stroke-width="0.75"/>
-    <g transform="rotate(-15 13 17)"><rect x="7.6" y="9.6" width="10.8" height="14.8" rx="2" fill="#3C4FC6"/></g>
-    <g transform="rotate(15 19 17)"><rect x="13.6" y="9.6" width="10.8" height="14.8" rx="2" fill="#E8534E"/></g>
-    <rect x="10" y="8.4" width="12" height="16" rx="2" fill="#FFFFFF" stroke="#E2E4F0" stroke-width="0.5"/>
-    <path d="M10 10.4 Q10 8.4 12 8.4 H20 Q22 8.4 22 10.4 V12.2 H10 Z" fill="#17A89A"/>
-    <text x="16" y="21.2" font-family="'Segoe UI','Arial Black',Arial,sans-serif" font-size="8" font-weight="900" fill="#F15A24" text-anchor="middle" letter-spacing="-0.8">3T</text>
+    <g clip-path="url(#bl3t-clip)">
+      <path d="M16 0C3.03 0 0 3.03 0 16C0 28.97 3.03 32 16 32C28.97 32 32 28.97 32 16C32 3.03 28.97 0 16 0Z" fill="url(#bl3t-bg)"/>
+      <path d="M32 20L32 32L20 32Z" fill="url(#bl3t-blue)" opacity="0.85"/>
+    </g>
+    <path d="M7.5 11.3Q7.5 8.8 11 8.8Q14.3 8.8 14.3 11.6Q14.3 14.1 11.1 14.6Q14.6 15 14.6 18Q14.6 21.6 10.9 21.6Q7.4 21.6 7.4 19.1" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <rect x="16.4" y="9" width="10.2" height="2.7" rx="1.2" fill="#FFFFFF"/>
+    <rect x="20.2" y="9" width="2.7" height="12.6" rx="1.2" fill="#FFFFFF"/>
   </svg>`,
 
   // App Logos
-  appWriter: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none"><rect width="24" height="24" rx="5" fill="#0F4C81"/><path d="M5 6L8.5 18H11.5L14 9.5L16.5 18H19.5L23 6H19.5L17.5 14L15.2 6H12.8L10.5 14L8.5 6H5Z" fill="#FFF"/></svg>`,
-  appSheet: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none"><rect width="24" height="24" rx="5" fill="#0F6D38"/><rect x="5" y="5" width="14" height="14" rx="2" fill="#FFF" fill-opacity="0.2"/><path d="M5 10H19M5 14H19M10 5V19M15 5V19" stroke="#FFF" stroke-width="1.5"/></svg>`,
-  appSlides: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none"><rect width="24" height="24" rx="5" fill="#B53818"/><rect x="5" y="6" width="14" height="10" rx="1.5" fill="#FFF" fill-opacity="0.3" stroke="#FFF" stroke-width="1.2"/><polygon points="10,9 15,11 10,13" fill="#FFF"/></svg>`,
+  appWriter: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M12 0C2.27 0 0 2.27 0 12C0 21.73 2.27 24 12 24C21.73 24 24 21.73 24 12C24 2.27 21.73 0 12 0Z" fill="#1B6AB8"/><path d="M5 6L8.5 18H11.5L14 9.5L16.5 18H19.5L23 6H19.5L17.5 14L15.2 6H12.8L10.5 14L8.5 6H5Z" fill="#FFF"/></svg>`,
+  appSheet: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M12 0C2.27 0 0 2.27 0 12C0 21.73 2.27 24 12 24C21.73 24 24 21.73 24 12C24 2.27 21.73 0 12 0Z" fill="#16803D"/><rect x="5" y="5" width="14" height="14" rx="2" fill="#FFF" fill-opacity="0.2"/><path d="M5 10H19M5 14H19M10 5V19M15 5V19" stroke="#FFF" stroke-width="1.5"/></svg>`,
+  appSlides: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M12 0C2.27 0 0 2.27 0 12C0 21.73 2.27 24 12 24C21.73 24 24 21.73 24 12C24 2.27 21.73 0 12 0Z" fill="#D9531E"/><rect x="5" y="6" width="14" height="10" rx="1.5" fill="#FFF" fill-opacity="0.3" stroke="#FFF" stroke-width="1.2"/><polygon points="10,9 15,11 10,13" fill="#FFF"/></svg>`,
 
   // Tệp (File)
   fileNew: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none">
