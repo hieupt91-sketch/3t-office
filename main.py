@@ -341,6 +341,17 @@ try:
 except (TypeError, ValueError):
     _INSTANCE_STARTUP_GRACE_SECONDS = 30.0
 
+# Seconds to wait for pywebview's GUI loop to come up before treating the launch as
+# stalled and surfacing a native note (0 disables the watchdog). Deliberately generous
+# so a genuinely slow-but-working cold start does not trip it; it only informs, never
+# kills webview.start (the GUI loop owns the main thread, so forcing it dead is unsafe).
+try:
+    _STARTUP_WATCHDOG_SECONDS = max(
+        0.0, float(os.environ.get("VNO_STARTUP_WATCHDOG_SECONDS", "60"))
+    )
+except (TypeError, ValueError):
+    _STARTUP_WATCHDOG_SECONDS = 60.0
+
 
 def _instance_startup_grace_expired() -> bool:
     """True once a not-yet-ready owner has been starting longer than the grace window."""
@@ -348,6 +359,71 @@ def _instance_startup_grace_expired() -> bool:
     if start is None:
         return False
     return (time.monotonic() - start) >= _INSTANCE_STARTUP_GRACE_SECONDS
+
+
+def _run_gui_loop_watchdog(ready_event, timeout, on_timeout) -> bool:
+    """Wait for the GUI loop readiness event; call on_timeout once if it never arrives.
+
+    Returns True when the launch stalled (on_timeout fired), False when the GUI loop
+    came up within the window or the watchdog was disabled (timeout <= 0). Runs on a
+    daemon thread; never raises so it cannot take down startup.
+    """
+    if timeout <= 0:
+        return False
+    if ready_event.wait(timeout):
+        return False
+    try:
+        on_timeout()
+    except Exception:
+        pass
+    return True
+
+
+def _notify_startup_stall(app_kind, timeout) -> None:
+    """Turn a silent "process alive but no window" stall into a visible native note.
+
+    Windows-only, best-effort: never raises and never exits the process. Shown from the
+    watchdog daemon thread, so the modal box blocks only that thread, not the GUI loop.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        title = "3T Office"
+        text = (
+            "3T Office đang mất nhiều thời gian hơn bình thường để mở cửa sổ "
+            f"(đã chờ khoảng {int(timeout)} giây).\n\n"
+            "Nguyên nhân thường gặp: Microsoft Edge WebView2 khởi tạo lần đầu hơi lâu, "
+            "hoặc đang tranh tài nguyên với trình duyệt đang mở.\n\n"
+            "Bạn có thể chờ thêm một lát; nếu cửa sổ vẫn không hiện, hãy đóng ứng dụng "
+            "rồi mở lại. Nếu vẫn không mở được, hãy cài lại Microsoft Edge WebView2 Runtime."
+        )
+        # MB_ICONINFORMATION (0x40) | MB_SETFOREGROUND (0x10000)
+        ctypes.windll.user32.MessageBoxW(0, text, title, 0x40 | 0x10000)
+    except Exception:
+        pass
+
+
+def _arm_gui_loop_watchdog(app_kind):
+    """Start the GUI-loop stall watchdog on a daemon thread. Returns the thread or None."""
+    timeout = _STARTUP_WATCHDOG_SECONDS
+    if timeout <= 0:
+        return None
+
+    def _on_timeout():
+        _startup_trace("gui_loop_watchdog_timeout", app=app_kind, waited_s=timeout)
+        _notify_startup_stall(app_kind, timeout)
+
+    try:
+        thread = threading.Thread(
+            target=_run_gui_loop_watchdog,
+            args=(_INSTANCE_DISPATCH_READY, timeout, _on_timeout),
+            name="gui-loop-watchdog",
+            daemon=True,
+        )
+        thread.start()
+        return thread
+    except Exception:
+        return None
 
 
 def _load_update_config() -> dict[str, object]:
@@ -6654,6 +6730,7 @@ def main(argv: list[str] | None = None):
             # Test-only backend selection. Production does not set this variable and
             # continues to use pywebview's normal platform backend selection.
             cdp_webview_gui = os.environ["VNO_CDP_WEBVIEW_GUI"]
+        _arm_gui_loop_watchdog(app_kind)
         _startup_trace("pywebview_start_calling", app=app_kind)
         webview.start(
             on_gui_loop_entered,
