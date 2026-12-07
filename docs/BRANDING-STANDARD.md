@@ -55,8 +55,8 @@ Mỗi app một cặp gradient nền (sáng ở trên-trái → đậm ở dư�
 
 Lưới thiết kế **256×256**. Mọi app-icon dùng chung khung:
 
-- **Khối nền:** `rect x=16 y=16 w=224 h=224 rx=52` tô gradient nền của app (hướng chéo `20,20 → 236,236`).
-- **Viền sáng trong:** `rect x=17 y=17 w=222 h=222 rx=51` stroke `rim.white` width 2.
+- **Khối nền:** **squircle kiểu iOS** (góc bo liền mượt, continuous corner) cùng footprint `x16 y16 w224 h224`, tô gradient nền của app (hướng chéo `20,20 → 236,236`). Path chuẩn (SVG, footprint 16..240): `M128 16C37.21 16 16 37.21 16 128C16 218.79 37.21 240 128 240C218.79 240 240 218.79 240 128C240 37.21 218.79 16 128 16Z`. Normalized 32: `M16 0C3.03 0 0 3.03 0 16C0 28.97 3.03 32 16 32C28.97 32 32 28.97 32 16C32 3.03 28.97 0 16 0Z` (scale k=L/32, offset gốc). GDI+: hàm `New-SquirclePath` trong `generate-icons.ps1`.
+- **Viền sáng trong:** đã BỎ (icon iOS phẳng, không viền hairline).
 - **Vật thể chính:** trắng (`surface.white`) với gradient trắng→phớt màu app, có bóng đổ `dy=4 stdDeviation=6 opacity=0.25`.
 - **Điểm nhấn vàng** (`accent.gold`): 1 chi tiết nhỏ mỗi app.
 - Icon nhỏ (≤24px) bỏ bóng/viền, bo góc `~18%`, lề `1px` (xem `generate-icons.ps1`).

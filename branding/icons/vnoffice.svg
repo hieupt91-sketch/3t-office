@@ -11,16 +11,14 @@
     <filter id="vno-shadow" x="0" y="2" width="256" height="256" filterUnits="userSpaceOnUse">
       <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.25"/>
     </filter>
-    <clipPath id="vno-clip"><rect x="16" y="16" width="224" height="224" rx="52"/></clipPath>
+    <clipPath id="vno-clip"><path d="M128 16C37.21 16 16 37.21 16 128C16 218.79 37.21 240 128 240C218.79 240 240 218.79 240 128C240 37.21 218.79 16 128 16Z"/></clipPath>
   </defs>
   <!-- Background Tile (orange-red) -->
   <g clip-path="url(#vno-clip)">
-    <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#vno-bg)"/>
+    <path d="M128 16C37.21 16 16 37.21 16 128C16 218.79 37.21 240 128 240C218.79 240 240 218.79 240 128C240 37.21 218.79 16 128 16Z" fill="url(#vno-bg)"/>
     <!-- Blue accent corner, bottom-right -->
     <path d="M240 176L240 240L176 240Z" fill="url(#vno-blue)" opacity="0.85"/>
   </g>
-  <!-- Highlight Rim -->
-  <rect x="17" y="17" width="222" height="222" rx="51" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="2"/>
 
   <!-- "3T" wordmark (vector paths, font-free) -->
   <!-- 3 -->

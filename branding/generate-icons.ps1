@@ -25,6 +25,36 @@ function New-RoundedRectPath([float]$x, [float]$y, [float]$w, [float]$h, [float]
     return $path
 }
 
+function New-SquirclePath([float]$x, [float]$y, [float]$w, [float]$h, [float]$unused) {
+    # iOS-style squircle (continuous corner). Same geometry as branding SVGs:
+    # normalized 32-grid squircle, scaled by k=$w/32 and offset by ($x,$y). Assumes square tile.
+    $k = $w / 32.0
+    $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
+    $path.StartFigure()
+    $path.AddBezier(
+        [System.Drawing.PointF]::new((16.0 * $k + $x), (0.0 * $k + $y)),
+        [System.Drawing.PointF]::new((3.03 * $k + $x), (0.0 * $k + $y)),
+        [System.Drawing.PointF]::new((0.0 * $k + $x), (3.03 * $k + $y)),
+        [System.Drawing.PointF]::new((0.0 * $k + $x), (16.0 * $k + $y)))
+    $path.AddBezier(
+        [System.Drawing.PointF]::new((0.0 * $k + $x), (16.0 * $k + $y)),
+        [System.Drawing.PointF]::new((0.0 * $k + $x), (28.97 * $k + $y)),
+        [System.Drawing.PointF]::new((3.03 * $k + $x), (32.0 * $k + $y)),
+        [System.Drawing.PointF]::new((16.0 * $k + $x), (32.0 * $k + $y)))
+    $path.AddBezier(
+        [System.Drawing.PointF]::new((16.0 * $k + $x), (32.0 * $k + $y)),
+        [System.Drawing.PointF]::new((28.97 * $k + $x), (32.0 * $k + $y)),
+        [System.Drawing.PointF]::new((32.0 * $k + $x), (28.97 * $k + $y)),
+        [System.Drawing.PointF]::new((32.0 * $k + $x), (16.0 * $k + $y)))
+    $path.AddBezier(
+        [System.Drawing.PointF]::new((32.0 * $k + $x), (16.0 * $k + $y)),
+        [System.Drawing.PointF]::new((32.0 * $k + $x), (3.03 * $k + $y)),
+        [System.Drawing.PointF]::new((28.97 * $k + $x), (0.0 * $k + $y)),
+        [System.Drawing.PointF]::new((16.0 * $k + $x), (0.0 * $k + $y)))
+    $path.CloseFigure()
+    return $path
+}
+
 function Render-VnOfficeIcon([int]$sz) {
     $bmp = [System.Drawing.Bitmap]::new($sz, $sz, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -39,7 +69,7 @@ function Render-VnOfficeIcon([int]$sz) {
     $r = if ($sz -le 24) { [Math]::Max(2.0, [float]$sz * 0.18) } else { 52.0 * $scale }
 
     # Base rounded tile
-    $tilePath = New-RoundedRectPath $pad $pad $w $w $r
+    $tilePath = New-SquirclePath $pad $pad $w $w $r
     $p1 = [System.Drawing.PointF]::new($pad, $pad)
     $p2 = [System.Drawing.PointF]::new(($pad + $w), ($pad + $w))
     $c1 = [System.Drawing.Color]::FromArgb(255, 255, 138, 0)
@@ -114,7 +144,7 @@ function Render-WriterIcon([int]$sz) {
     $r = if ($sz -le 24) { [Math]::Max(2.0, [float]$sz * 0.18) } else { 52.0 * $scale }
 
     # Base rounded tile
-    $tilePath = New-RoundedRectPath $pad $pad $w $w $r
+    $tilePath = New-SquirclePath $pad $pad $w $w $r
     $p1 = [System.Drawing.PointF]::new($pad, $pad)
     $p2 = [System.Drawing.PointF]::new(($pad + $w), ($pad + $w))
     $c1 = [System.Drawing.Color]::FromArgb(255, 27, 106, 184)
@@ -194,7 +224,7 @@ function Render-SheetIcon([int]$sz) {
     $r = if ($sz -le 24) { [Math]::Max(2.0, [float]$sz * 0.18) } else { 52.0 * $scale }
 
     # Base rounded tile
-    $tilePath = New-RoundedRectPath $pad $pad $w $w $r
+    $tilePath = New-SquirclePath $pad $pad $w $w $r
     $p1 = [System.Drawing.PointF]::new($pad, $pad)
     $p2 = [System.Drawing.PointF]::new(($pad + $w), ($pad + $w))
     $c1 = [System.Drawing.Color]::FromArgb(255, 22, 128, 61)
@@ -259,7 +289,7 @@ function Render-SlidesIcon([int]$sz) {
     $r = if ($sz -le 24) { [Math]::Max(2.0, [float]$sz * 0.18) } else { 52.0 * $scale }
 
     # Base rounded tile
-    $tilePath = New-RoundedRectPath $pad $pad $w $w $r
+    $tilePath = New-SquirclePath $pad $pad $w $w $r
     $p1 = [System.Drawing.PointF]::new($pad, $pad)
     $p2 = [System.Drawing.PointF]::new(($pad + $w), ($pad + $w))
     $c1 = [System.Drawing.Color]::FromArgb(255, 217, 83, 30)

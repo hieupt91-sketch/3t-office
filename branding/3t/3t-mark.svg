@@ -12,13 +12,12 @@
     <filter id="t3-shadow" x="0" y="2" width="256" height="256" filterUnits="userSpaceOnUse">
       <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.25"/>
     </filter>
-    <clipPath id="t3-clip"><rect x="16" y="16" width="224" height="224" rx="52"/></clipPath>
+    <clipPath id="t3-clip"><path d="M128 16C37.21 16 16 37.21 16 128C16 218.79 37.21 240 128 240C218.79 240 240 218.79 240 128C240 37.21 218.79 16 128 16Z"/></clipPath>
   </defs>
   <g clip-path="url(#t3-clip)">
-    <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#t3-bg)"/>
+    <path d="M128 16C37.21 16 16 37.21 16 128C16 218.79 37.21 240 128 240C218.79 240 240 218.79 240 128C240 37.21 218.79 16 128 16Z" fill="url(#t3-bg)"/>
     <path d="M240 176L240 240L176 240Z" fill="url(#t3-blue)" opacity="0.85"/>
   </g>
-  <rect x="17" y="17" width="222" height="222" rx="51" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="2"/>
   <path d="M60 90.4Q60 70.4 88 70.4Q114.4 70.4 114.4 92.8Q114.4 112.8 88.8 116.8Q116.8 120 116.8 144Q116.8 172.8 87.2 172.8Q59.2 172.8 59.2 152.8"
         stroke="#FFFFFF" stroke-width="21" stroke-linecap="round" stroke-linejoin="round" fill="none" filter="url(#t3-shadow)"/>
   <g filter="url(#t3-shadow)">

@@ -13,8 +13,7 @@
     </filter>
   </defs>
   <!-- Background Tile -->
-  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#sh-bg)"/>
-  <rect x="17" y="17" width="222" height="222" rx="51" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="2"/>
+  <path d="M128 16C37.21 16 16 37.21 16 128C16 218.79 37.21 240 128 240C218.79 240 240 218.79 240 128C240 37.21 218.79 16 128 16Z" fill="url(#sh-bg)"/>
   
   <!-- Spreadsheet Table Card -->
   <rect x="52" y="48" width="152" height="160" rx="14" fill="url(#sh-card)" filter="url(#sh-shadow)"/>
