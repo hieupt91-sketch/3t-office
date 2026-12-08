@@ -12481,7 +12481,8 @@ def overlay_fodp_source_layouts(fodp_xml: str | None, pptx_bytes: bytes) -> str:
         open_tag = re.match(r"<draw:page\b[^>]*>", block)
         if layout and open_tag:
             tag = re.sub(r'\s+vno:src-layout="[^"]*"', "", open_tag.group(0))
-            tag = tag[:-1].rstrip("/ ") + f' vno:src-layout="{layout}">'
+            self_closing = bool(re.search(r"/\s*>$", tag))
+            tag = tag[:-1].rstrip("/ ") + f' vno:src-layout="{layout}"' + ("/>" if self_closing else ">")
             block = tag + block[open_tag.end():]
         pieces.append(block)
         cursor = end
@@ -12740,7 +12741,8 @@ def overlay_fodp_source_slides(fodp_xml: str | None, pptx_bytes: bytes) -> str:
         open_tag = re.match(r"<draw:page\b[^>]*>", block)
         if entry and open_tag:
             tag = re.sub(r'\s+vno:src-slide="[^"]*"', "", open_tag.group(0))
-            tag = tag[:-1].rstrip("/ ") + f' vno:src-slide="{entry}">'
+            self_closing = bool(re.search(r"/\s*>$", tag))
+            tag = tag[:-1].rstrip("/ ") + f' vno:src-slide="{entry}"' + ("/>" if self_closing else ">")
             block = tag + block[open_tag.end():]
         pieces.append(block)
         cursor = end
