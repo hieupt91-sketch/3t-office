@@ -511,37 +511,132 @@ extension FormulaEvaluator {
         return String(v)
     }
 
+    /// Hướng cắt vùng tra cứu theo vùng dùng (M7 lát 230, #11 lỗi 2): tra cứu
+    /// dọc (VLOOKUP/MATCH cột) chỉ cần cắt HÀNG thừa, tra cứu ngang chỉ cần
+    /// cắt CỘT thừa — chiều còn lại giữ nguyên để `col_index`/`row_index`
+    /// và kiểm vector không đổi (vd. VLOOKUP qua $C:$E không có dữ liệu vẫn
+    /// phải #N/A chứ không thành #REF! vì mất cột).
+    private enum LookupTrim { case rows, cols }
+
+    /// Cắt vùng tra cứu theo hàng/cột cuối có dữ liệu (M7 lát 230, #11 lỗi 2,
+    /// hợp nhất với `usedExtent` của p9 — xem `FormulaEvaluator`):
+    /// Excel chỉ tìm trong vùng đã dùng — VLOOKUP qua $A:$E khi dữ liệu chỉ
+    /// tới B5 không quét 1M hàng trống (vừa #VALUE! vì vượt `maxGridCells`,
+    /// vừa ~200 ms/công thức). Giữ thêm 1 hàng/cột trống sau vùng dùng để
+    /// VLOOKUP("") vẫn khớp ô trống đầu tiên sau dữ liệu như Excel; giữ cả
+    /// ô tràn (không nằm trong inputs) qua lưới tràn; vùng không có dữ liệu
+    /// thì giữ 1 hàng/cột đầu để khóa "" vẫn khớp và khóa khác vẫn #N/A.
+    /// `extent` là (hàng, cột) lớn nhất có ô — vùng dùng được coi như bắt đầu
+    /// từ gốc sheet khi xét giao nhau (chỉ ảnh hưởng kích thước lưới, không
+    /// đổi kết quả tra cứu).
+    private func trimmedLookupRange(range: CellRange, extent: (maxRow: Int, maxColumn: Int), spillCells: [CellReference: CellValue], direction: LookupTrim) -> CellRange {
+        switch direction {
+        case .rows:
+            var last = range.start.row
+            if range.start.row <= extent.maxRow && range.start.column <= extent.maxColumn { last = max(last, min(range.end.row, extent.maxRow)) }
+            for ref in spillCells.keys where range.contains(ref) { last = max(last, ref.row) }
+            let endRow = min(range.end.row, last + 1)
+            return CellRange(range.start, CellReference(column: range.end.column, row: endRow))
+        case .cols:
+            var last = range.start.column
+            if range.start.row <= extent.maxRow && range.start.column <= extent.maxColumn { last = max(last, min(range.end.column, extent.maxColumn)) }
+            for ref in spillCells.keys where range.contains(ref) { last = max(last, ref.column) }
+            let endCol = min(range.end.column, last + 1)
+            return CellRange(range.start, CellReference(column: endCol, row: range.end.row))
+        }
+    }
+
+    /// Số hàng đủ dùng cho một nhóm vùng tham chiếu đi cùng nhau (SUMIF: vùng tiêu chí + vùng cộng, căn theo
+    /// vị trí): sau hàng cuối có dữ liệu của MỌI sheet liên quan thì cả nhóm toàn ô trống. nil = không cắt
+    /// (có đối số không phải tham chiếu, hoặc không biết phạm vi dữ liệu).
+    /// `sameHeight`: mọi vùng phải cao bằng nhau (SUMIFS/COUNTIFS) — nếu không thì không cắt để giữ #VALUE!.
+    /// Trả nil cả khi không cắt được gì (đã đủ ngắn).
+    /// M7: mở rộng tới hàng tràn xa nhất trong vùng — ô tràn (lát 125) không nằm trong inputs nên
+    /// `usedExtent` không thấy; không mở rộng thì SUMIF/COUNTIF qua vùng chứa SEQUENCE sẽ cắt mất phần tràn.
+    func rowsNeeded(_ exprs: [FormulaExpr], sameHeight: Bool = false) -> Int? {
+        var need = 1, height: Int?, tallest = 0
+        for e in exprs {
+            guard case .ref(let sh, let r) = eval(e), let ext = context.usedExtent(sheet: sh) else { return nil }
+            let h = r.end.row - r.start.row + 1
+            if sameHeight, let height, height != h { return nil }
+            height = h; tallest = max(tallest, h)
+            need = max(need, ext.maxRow - r.start.row + 1)
+            for ref in spillOverlay(sheet: sh, range: r).keys {
+                need = max(need, ref.row - r.start.row + 1)
+            }
+        }
+        return need < tallest ? need : nil
+    }
+
+    /// Số ô bị cắt bỏ (toàn ô trống) khi dựng `e` với `maxRows` hàng.
+    func clippedEmptyCells(_ e: FormulaExpr, maxRows: Int?) -> Int {
+        guard let m = maxRows, case .ref(_, let r) = eval(e) else { return 0 }
+        let h = r.end.row - r.start.row + 1
+        return h > m ? (h - m) * (r.end.column - r.start.column + 1) : 0
+    }
+
     /// Lưới giá trị của một đối số: vùng → các ô trong vùng; hằng mảng / mảng trả
     /// về → các phần tử; vô hướng → lưới 1×1.
     /// M7 lát 91: `requireRange` dùng cho họ hàm *IF(S) — vùng tiêu chí / vùng
     /// cộng phải là tham chiếu thật; hằng mảng hoặc mảng trả về → #VALUE!
     /// (COUNTIF({1,2,2,3},2), SUMIF({1,2,3},">1") theo Excel).
-    private func grid(_ e: FormulaExpr, requireRange: Bool = false) throws -> Grid {
+    /// M7 lát 230: `trim` cắt vùng tra cứu theo vùng dùng (chỉ VLOOKUP/HLOOKUP/
+    /// MATCH/LOOKUP — họ *IF(S) và COUNTBLANK KHÔNG cắt vì tiêu chí "" và
+    /// ô trống ngoài vùng dùng vẫn được đếm như Excel).
+    /// p9: `maxRows` cắt hàng cho họ *IF(S)/SUMPRODUCT (qua `rowsNeeded`) — ô trống
+    /// bị cắt được bù lại bằng `clippedEmptyCells` ở COUNTIF/COUNTIFS.
+    private func grid(_ e: FormulaExpr, requireRange: Bool = false, trim: LookupTrim? = nil, maxRows: Int? = nil) throws -> Grid {
         switch eval(e) {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
             return Grid(sheet: nil, origin: nil, rows: [[v]])
         case .lambda, .omitted: throw fail(FormulaErrors.value)
-        case .array(let rows), .areas(let rows):
-            if requireRange { throw fail(FormulaErrors.value) }
+        case .array(let rows), .areas(let rows, _):
+            if requireRange {
+                // M7 lát 236: cửa sổ tràn là tham chiếu theo Excel (A1#,
+                // OFFSET/INDEX/TRIMRANGE/LAMBDA qua tên trên tràn) nên họ
+                // *IF(S) nhận; hằng mảng và mảng do hàm trả về (SEQUENCE,
+                // TRANSPOSE, ...) vẫn #VALUE! như lát 91 đã khóa.
+                // M7 lát 334: giao nhau bằng khoảng trắng của các tham chiếu
+                // (kể cả giao tràn 3D) cũng là tham chiếu theo Excel nên họ
+                // *IF(S) nhận; multiAreaDescriptor chỉ khác nil khi cả hai
+                // toán hạng đều có mô tả tham chiếu và giao nhau thật —
+                // hằng mảng / kết quả hàm vẫn #VALUE! như cũ.
+                let isWindow: Bool
+                if case .spill = e { isWindow = true }
+                else if case .spaceIntersect = e { isWindow = multiAreaDescriptor(of: e) != nil }
+                else { isWindow = spillWindow(of: e) != nil || threeDSpillWindows(of: e) != nil }
+                guard isWindow else { throw fail(FormulaErrors.value) }
+            }
             return Grid(sheet: nil, origin: nil, rows: rows)
         case .ref(let sh, let r):
-            let nr = r.end.row - r.start.row + 1, nc = r.end.column - r.start.column + 1
+            var eff = r
+            // Lưới tràn tính trên vùng đầy đủ TRƯỚC khi cắt để lấy cả ô tràn
+            // ngoài vùng dùng (neo SEQUENCE ở A1 tràn tới A5 nhưng inputs chỉ có A1).
+            var fullOverlay: [CellReference: CellValue]? = nil
+            if let trim, let ext = context.usedExtent(sheet: sh) {
+                fullOverlay = spillOverlay(sheet: sh, range: r)
+                eff = trimmedLookupRange(range: r, extent: ext, spillCells: fullOverlay!, direction: trim)
+            }
+            if let m = maxRows, eff.end.row - eff.start.row + 1 > m {
+                eff = CellRange(eff.start, CellReference(column: eff.end.column, row: eff.start.row + max(m, 1) - 1))
+            }
+            let nr = eff.end.row - eff.start.row + 1, nc = eff.end.column - eff.start.column + 1
             guard nr * nc <= maxGridCells else { throw fail(FormulaErrors.value) }
             // M7 lát 125: vùng thường bao neo tràn đọc cả giá trị tràn.
-            let overlay = spillOverlay(sheet: sh, range: r)
+            let overlay = fullOverlay ?? spillOverlay(sheet: sh, range: eff)
             var rows: [[CellValue]] = []
             rows.reserveCapacity(nr)
-            for row in r.start.row...r.end.row {
+            for row in eff.start.row...eff.end.row {
                 var line: [CellValue] = []
                 line.reserveCapacity(nc)
-                for col in r.start.column...r.end.column {
+                for col in eff.start.column...eff.end.column {
                     let ref = CellReference(column: col, row: row)
                     line.append(overlay[ref] ?? context.cellValue(sheet: sh, ref: ref))
                 }
                 rows.append(line)
             }
-            return Grid(sheet: sh, origin: r.start, rows: rows)
+            return Grid(sheet: sh, origin: eff.start, rows: rows)
         }
     }
 
@@ -571,6 +666,9 @@ extension FormulaEvaluator {
             if case .string(let s) = key {
                 let w = WildcardPattern(s)
                 for (i, v) in vec.enumerated() {
+                    // M7 lát 230: khóa "" khớp ô trống như Excel (VLOOKUP("",
+                    // A:A,1,FALSE) = 0 khi gặp ô trống đầu tiên sau dữ liệu).
+                    if s.isEmpty, case .empty = v { return i }
                     guard case .string(let t) = v else { continue }
                     if w.hasWildcards ? w.matches(t) : FormulaEvaluator.cmpSame(v, key) == 0 { return i }
                 }
@@ -621,17 +719,26 @@ extension FormulaEvaluator {
         let rg = try grid(a[2])
         guard lg.nRows == 1 || lg.nCols == 1 else { throw fail(FormulaErrors.value) }
         let horizontal = lg.nRows == 1 && lg.nCols > 1
-        let rvec: [CellValue]
-        if horizontal {
-            guard rg.nRows == 1, rg.nCols == lg.nCols else { throw fail(FormulaErrors.value) }
-            rvec = rg.flat
-        } else {
-            guard rg.nCols == 1, rg.nRows == lg.nRows else { throw fail(FormulaErrors.value) }
-            rvec = rg.flat
+        // M7 lát 284: return_array là vectơ cùng ĐỘ DÀI với lookup_array
+        // thì khớp theo vị trí, KHÔNG bắt cùng hướng — Excel cho lookup
+        // ngang 1×N trả về từ cột N×1 (và ngược lại), vd. XLOOKUP("hai",
+        // {"mot","hai","ba"}, {1;2;3}) = 2. Trước đây nhánh ngang bắt
+        // rg.nRows == 1 nên mọi XLOOKUP tra cứu theo tên chuỗi đều #VALUE!.
+        let n = horizontal ? lg.nCols : lg.nRows
+        guard rg.nRows == 1 || rg.nCols == 1, rg.flat.count == n else {
+            throw fail(FormulaErrors.value)
         }
+        let rvec: [CellValue] = rg.flat
         var lvec = lg.flat, rvecW = rvec
         let matchMode = a.count >= 5 ? Int(try nm(a[4]).rounded(.towardZero)) : 0
         let searchMode = a.count >= 6 ? Int(try nm(a[5]).rounded(.towardZero)) : 1
+        // M7 lát 348: match_mode/search_mode ngoài miền → #VALUE! như
+        // XMATCH (Excel: match_mode chỉ -1/0/1/2, search_mode chỉ
+        // -2/-1/1/2; wildcard + tìm nhị phân → #VALUE!).
+        guard [-1, 0, 1, 2].contains(matchMode), [-2, -1, 1, 2].contains(searchMode) else {
+            throw fail(FormulaErrors.value)
+        }
+        if matchMode == 2 && (searchMode == 2 || searchMode == -2) { throw fail(FormulaErrors.value) }
         if searchMode < 0 { lvec.reverse(); rvecW.reverse() }
         // Khớp gần đúng của XLOOKUP không giả định thứ tự sắp xếp như MATCH cổ điển:
         // quét tuyến tính lấy giá trị nhỏ/lớn hơn gần nhất (khớp đúng thắng ngay, xuất hiện đầu tiên theo chiều tìm).
@@ -642,7 +749,10 @@ extension FormulaEvaluator {
         default: hit = lookupIndex(key, in: lvec, mode: 0)
         }
         guard let hit = hit else {
-            if a.count >= 4 {
+            // M7 lát 348: if_not_found BỎ TRỐNG (đối số `.empty`) thì không
+            // phải thay thế — trượt phải #N/A; chỉ ô/biểu thức rỗng thật
+            // (vd. tham chiếu tới ô trống) mới trả 0 như trước.
+            if a.count >= 4, a[3] != .empty {
                 let v = try sc(a[3])
                 return v == .empty ? .number(0) : v
             }
@@ -682,6 +792,10 @@ extension FormulaEvaluator {
             }
         }
         guard let hit = hit else { throw fail(FormulaErrors.na) }
+        // M7 lát 236: tìm ngược đảo vector rồi mới khớp — chỉ số tìm được
+        // là chỉ số trên vector đã đảo, phải ánh xạ ngược về vị trí gốc
+        // (n - hit, 1-based) thay vì trả hit + 1 (điểm đầu của bản đảo).
+        if searchMode == -1 { return .number(Double(vec.count - hit)) }
         return .number(Double(hit + 1))
     }
 
@@ -746,7 +860,8 @@ extension FormulaEvaluator {
     private func vhlookup(_ a: [FormulaExpr], vertical: Bool) throws -> CellValue {
         try need(a, 3...4)
         let key = try sc(a[0])
-        let g = try grid(a[1])
+        // M7 lát 230: cắt vùng tra cứu theo vùng dùng (dọc → cắt hàng, ngang → cắt cột).
+        let g = try grid(a[1], trim: vertical ? .rows : .cols)
         let idx = try nm(a[2]).rounded(.towardZero)
         let approx = a.count == 4 ? try bl(a[3]) : true
         guard idx >= 1 else { throw fail(FormulaErrors.value) }
@@ -762,7 +877,12 @@ extension FormulaEvaluator {
     private func match(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...3)
         let key = try sc(a[0])
-        let g = try grid(a[1])
+        // M7 lát 230: cắt theo chiều dài hơn của vùng (cột → cắt hàng, hàng → cắt cột).
+        let trim: LookupTrim?
+        if case .ref(_, let r) = eval(a[1]) {
+            trim = (r.end.row - r.start.row) >= (r.end.column - r.start.column) ? .rows : .cols
+        } else { trim = nil }
+        let g = try grid(a[1], trim: trim)
         let t = a.count == 3 ? try nm(a[2]) : 1
         guard g.nRows == 1 || g.nCols == 1 else { throw fail(FormulaErrors.na) }
         let mode = t > 0 ? 1 : (t < 0 ? -1 : 0)
@@ -782,7 +902,16 @@ extension FormulaEvaluator {
     private func lookup(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...3)
         let key = try sc(a[0])
-        let g = try grid(a[1])
+        // M7 lát 230: dạng 1 mảng cắt như MATCH; dạng 2 vector KHÔNG cắt
+        // (hai vector phải cùng độ dài — cắt riêng theo từng sheet có thể
+        // lệch nhau khi khác sheet/khác vùng dữ liệu, như Excel vẫn khớp
+        // theo vị trí).
+        let trim: LookupTrim?
+        if a.count == 3 { trim = nil }
+        else if case .ref(_, let r) = eval(a[1]) {
+            trim = (r.end.row - r.start.row) >= (r.end.column - r.start.column) ? .rows : .cols
+        } else { trim = nil }
+        let g = try grid(a[1], trim: trim)
         if a.count == 3 {
             let rg = try grid(a[2])
             guard g.nRows == 1 || g.nCols == 1 else { throw fail(FormulaErrors.value) }
@@ -813,9 +942,11 @@ extension FormulaEvaluator {
         let col = Int(try nm(a[1]).rounded(.towardZero))
         guard (1...CellReference.maxRow).contains(row),
               (1...CellReference.maxColumn).contains(col) else { throw fail(FormulaErrors.value) }
-        let absNum = a.count >= 3 ? Int(try nm(a[2]).rounded(.towardZero)) : 1
+        // M7 lat 412: doi so bo trong (,,) lay mac dinh Excel
+        // (abs_num = 1, a1 = TRUE) thay vi ep .empty thanh 0/false.
+        let absNum = (a.count >= 3 && a[2] != .empty) ? Int(try nm(a[2]).rounded(.towardZero)) : 1
         guard (1...4).contains(absNum) else { throw fail(FormulaErrors.value) }
-        let a1Style = a.count >= 4 ? try bl(a[3]) : true
+        let a1Style = (a.count >= 4 && a[3] != .empty) ? try bl(a[3]) : true
         let absRow = absNum == 1 || absNum == 2
         let absCol = absNum == 1 || absNum == 3
         let body: String
@@ -873,7 +1004,11 @@ extension FormulaEvaluator {
         case .ref(let sh, let r):
             guard r.start == r.end else { throw fail(FormulaErrors.value) }
             guard let f = context.formulaText(sheet: sh, ref: r.start) else { throw fail(FormulaErrors.na) }
-            return .string(f)
+            // M7 lát 185: FORMULATEXT trả chuỗi công thức HIỂN THỊ như Excel —
+            // lược tiền tố _xlfn. / _xlws. chỉ có trong tệp XLSX (vd.
+            // _xlfn.SEQUENCE, _xlfn._xlws.FILTER → SEQUENCE, FILTER).
+            return .string(f.replacingOccurrences(of: "_xlfn.", with: "", options: .caseInsensitive)
+                .replacingOccurrences(of: "_xlws.", with: "", options: .caseInsensitive))
         }
     }
 
@@ -894,7 +1029,7 @@ extension FormulaEvaluator {
             if case .error = v { throw Abort(value: v) }
             return .number(isBlank(v) ? 1 : 0)
         case .lambda, .omitted: throw fail(FormulaErrors.value)
-        case .array(let rows), .areas(let rows):
+        case .array(let rows), .areas(let rows, _):
             return .number(Double(rows.flatMap { $0 }.filter(isBlank).count))
         case .ref:
             let g = try grid(a[0])
@@ -1064,21 +1199,98 @@ extension FormulaEvaluator {
     // MARK: INDEX / CHOOSE (trả tham chiếu)
 
     private func index(_ a: [FormulaExpr]) throws -> EvalValue {
-        try need(a, 2...3)
+        try need(a, 2...4)
         let r = try nm(a[1]).rounded(.towardZero)
-        let c = a.count == 3 ? try nm(a[2]).rounded(.towardZero) : nil
+        let c = a.count >= 3 ? try nm(a[2]).rounded(.towardZero) : nil
         if r < 0 || (c ?? 0) < 0 { throw fail(FormulaErrors.value) }
-        switch eval(a[0]) {
+        // M7 lát 396: dạng tham chiếu INDEX(reference,row,col,area_num)
+        // (Excel) — chọn vùng thứ area_num của tham chiếu đa vùng
+        // (hợp nhất, tham chiếu cấu trúc nhiều vùng rời, 3D theo
+        // sheet); vùng không tồn tại → #REF!, area_num < 1 → #VALUE!;
+        // đối số đầu không phải tham chiếu (mảng hằng/kết quả hàm) →
+        // #VALUE!. Hàng/cột 0 trả cả hàng/cột của vùng đã chọn.
+        if a.count == 4 {
+            let area = try nm(a[3]).rounded(.towardZero)
+            if area < 1 { throw fail(FormulaErrors.value) }
+            func flatten(_ d: ReferenceDescriptor) -> [(sheet: String, range: CellRange)] {
+                switch d {
+                case .single(let s, let rg): return [(s, rg)]
+                case .multi(let sheets, let rg): return sheets.map { ($0, rg) }
+                case .union(let parts): return parts.flatMap(flatten)
+                case .spill3D(let windows): return windows
+                }
+            }
+            let areas: [(sheet: String, range: CellRange)]
+            if let d = multiAreaDescriptor(of: a[0]) {
+                areas = flatten(d)
+            } else {
+                switch eval(a[0]) {
+                case .scalar(let v):
+                    if case .error = v { throw Abort(value: v) }
+                    throw fail(FormulaErrors.value)
+                case .ref(let sh, let rg): areas = [(sh, rg)]
+                case .lambda, .omitted, .array, .areas: throw fail(FormulaErrors.value)
+                }
+            }
+            guard Int(area) <= areas.count else { throw fail(FormulaErrors.ref) }
+            let picked = areas[Int(area) - 1]
+            return try indexInRef(sheet: picked.sheet, range: picked.range, row: r, col: c)
+        }
+        let raw0 = eval(a[0])
+        switch raw0 {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
             guard r <= 1, (c ?? 1) <= 1 else { throw fail(FormulaErrors.ref) }
             return .scalar(v)
         case .lambda, .omitted: throw fail(FormulaErrors.value)
-        case .array(let rows), .areas(let rows):
+        case .array(let rows), .areas(let rows, _):
             let nr = rows.count, nc = rows.first?.count ?? 0
             var row = Int(r), col = c.map { Int($0) }
             if col == nil {
                 if nr == 1 && nc > 1 { col = row; row = 1 } else if nc == 1 { col = 1 } else { col = 0 }
+            }
+            // M7 lat 413: INDEX khong area_num tren hop nhat tran (mo
+            // ta `.union`) tra THAM CHIEU toi o da chon trong vung
+            // chua hang xep chong do (INDEX la ham tra tham chieu
+            // khi nguon la tham chieu — OFFSET(INDEX(hop nhat,3),1,0)
+            // phai dich tu o that); truoc day chi tra gia tri vo
+            // huong/mang nen OFFSET tren INDEX hop nhat -> #VALUE!.
+            // Hang 0 (ca cot qua nhieu vung roi) va cot 0 (ca hang
+            // xep chong, gom o dem trong vuot chieu rong vung chua
+            // hang) giu mang gia tri luoi xep chong nhu cu — tra
+            // .ref hang cua mot vung lam mat dem trong (CSE phat
+            // song o don thay vi [gia tri, trong], COLUMNS hang
+            // thanh 1 thay vi chieu rong luoi); o dem trong (cot
+            // vuot chieu rong vung chua hang) tra trong vo huong
+            // nhu luoi dem.
+            if case .areas = raw0,
+               let d = multiAreaDescriptor(of: a[0]),
+               case .union = d {
+                func flatAreas(_ d: ReferenceDescriptor) -> [(sheet: String, range: CellRange)] {
+                    switch d {
+                    case .single(let s, let rg): return [(s, rg)]
+                    case .multi(let sheets, let rg): return sheets.map { ($0, rg) }
+                    case .union(let parts): return parts.flatMap(flatAreas)
+                    case .spill3D(let windows): return windows
+                    }
+                }
+                let areas = flatAreas(d)
+                guard row >= 0, row <= nr, let cc = col, cc >= 0, cc <= nc else {
+                    throw fail(FormulaErrors.ref)
+                }
+                if row > 0, cc > 0 {
+                    var rest = row
+                    for area in areas {
+                        let h = area.range.end.row - area.range.start.row + 1
+                        let w = area.range.end.column - area.range.start.column + 1
+                        if rest > h { rest -= h; continue }
+                        let rr = area.range.start.row + rest - 1
+                        if cc > w { return .scalar(.empty) }
+                        let cell = CellReference(column: area.range.start.column + cc - 1, row: rr)
+                        return .ref(sheet: area.sheet, range: CellRange(cell, cell))
+                    }
+                    throw fail(FormulaErrors.ref)
+                }
             }
             // M7 lát 91: hàng/cột 0 trả cả cột/hàng dưới dạng mảng (như Excel);
             // cả hai đều 0 → toàn bộ mảng. Ô đơn lấy góc trên-trái (lát 90).
@@ -1135,6 +1347,14 @@ extension FormulaEvaluator {
         case .name(let n):
             let key = n.uppercased()
             if env[key] != nil {
+                // M7 lát 203: biến LET/LAMBDA giữ cửa sổ OFFSET thì trả
+                // vùng đã dịch + lưới mảng đã gán trong `env` (cửa sổ
+                // không có neo tràn riêng nên không đi đường `anchor`
+                // dưới); biến giữ tràn thì theo neo như cũ.
+                if let w = spillWindows[key] {
+                    guard case .array(let grid) = eval(.name(n)) else { return nil }
+                    return (w.sheet, w.range, grid)
+                }
                 // Biến LET/LAMBDA che tên định nghĩa cùng tên (lát 115):
                 // giữ tràn thì theo neo của biến, không thì nil (không rơi
                 // xuống tên định nghĩa).
@@ -1153,6 +1373,42 @@ extension FormulaEvaluator {
                 if case .scalar(let cv) = v, case .error = cv { throw Abort(value: cv) }
                 guard case .array(let grid) = v else { return nil }
                 return (ep.sheet, ep.range, grid)
+            } else if depth < 8, let nf = nameSpillCallFormula(n),
+                      case .call(let fname, _) = nf,
+                      ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+                      let r = try spillRange(nf, depth: depth + 1) {
+                // M7 lát 203: tên có công thức là nhánh IF/IFS/SWITCH/
+                // CHOOSE (nhánh được chọn là tràn / OFFSET trên tràn) —
+                // theo công thức tên như nhánh trực tiếp; tên OFFSET đã
+                // theo ở nhánh trên, tên INDEX theo qua `rangeEndpoint`.
+                return r
+            } else if depth < 8, let nf = nameSpillCallFormula(n),
+                      case .call(let fname, _) = nf, fname.uppercased() == "LET",
+                      let r = try branchOffsetWindow(of: nf, depth: depth + 1) {
+                // M7 lát 214: tên có công thức là LET trả cửa sổ OFFSET
+                // trên tràn (hay tràn trực tiếp) — theo cửa sổ của công
+                // thức tên như LET trực tiếp (`branchOffsetWindow` gán
+                // biến rồi theo cửa sổ của thân); tên LET trả vùng thường
+                // → nil để `rangeEndpoint` theo qua `letEndpoint`.
+                return r
+            } else if depth < 8, let nf = nameSpillCallFormula(n),
+                      case .apply = nf,
+                      let r = try branchOffsetWindow(of: nf, depth: depth + 1) {
+                // M7 lát 214: tên có công thức là lời gọi LAMBDA trả cửa
+                // sổ OFFSET trên tràn (hay tràn trực tiếp) — như tên LET
+                // trên (`branchOffsetWindow` ràng buộc tham số rồi theo
+                // cửa sổ của thân).
+                return r
+            } else if depth < 8, let nf = nameSpillCallFormula(n),
+                      let f = lambdaCallForm(nf),
+                      let r = try branchOffsetWindow(of: f, depth: depth + 1) {
+                // M7 lát 293: tên có công thức là lời gọi LAMBDA qua tên
+                // giữ lambda trả cửa sổ OFFSET trên tràn (Win =
+                // LamRow(S1!A1#)) — chuẩn hoá về `.apply` rồi theo cửa
+                // sổ của thân đã ràng buộc tham số (như `spillWindow`,
+                // lát 277); `branchOffsetWindow` theo LET/.apply từ
+                // lát 214.
+                return r
             } else {
                 return nil
             }
@@ -1171,6 +1427,34 @@ extension FormulaEvaluator {
                 guard case .array(let grid) = v else { return nil }
                 return (ep.sheet, ep.range, grid)
             }
+            if depth < 8, let nf = nameSpillCallFormula(n, scopeSheet: scope),
+               case .call(let fname, _) = nf,
+               ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+               let r = try spillRange(nf, depth: depth + 1) {
+                // M7 lát 203: tên có định rõ sheet mà công thức là nhánh
+                // IF/IFS/SWITCH/CHOOSE — như nhánh `.name` trên.
+                return r
+            }
+            // M7 lát 214: tên có định rõ sheet mà công thức là LET hay
+            // lời gọi LAMBDA trả cửa sổ OFFSET trên tràn (hay tràn trực
+            // tiếp) — như nhánh `.name` trên.
+            if depth < 8, let nf = nameSpillCallFormula(n, scopeSheet: scope),
+               case .call(let fname, _) = nf, fname.uppercased() == "LET",
+               let r = try branchOffsetWindow(of: nf, depth: depth + 1) {
+                return r
+            }
+            if depth < 8, let nf = nameSpillCallFormula(n, scopeSheet: scope),
+               case .apply = nf,
+               let r = try branchOffsetWindow(of: nf, depth: depth + 1) {
+                return r
+            }
+            // M7 lát 293: tên có định rõ sheet mà công thức là lời gọi
+            // LAMBDA qua tên giữ lambda — như nhánh `.name` trên.
+            if depth < 8, let nf = nameSpillCallFormula(n, scopeSheet: scope),
+               let f = lambdaCallForm(nf),
+               let r = try branchOffsetWindow(of: f, depth: depth + 1) {
+                return r
+            }
             return nil
         case .call(let fname, let fargs):
             if fname.uppercased() == "INDIRECT" {
@@ -1178,8 +1462,49 @@ extension FormulaEvaluator {
                 return try spillRange(.spill(inner), depth: depth + 1)
             }
             if fname.uppercased() == "CHOOSE", depth < 8 {
-                guard let inner = try chooseSpillInner(fargs) else { return nil }
-                return try spillRange(.spill(inner), depth: depth + 1)
+                if let inner = try chooseSpillInner(fargs) {
+                    return try spillRange(.spill(inner), depth: depth + 1)
+                }
+                // M7 lát 211: nhánh CHOOSE được chọn là LET giữ tràn /
+                // lời gọi LAMBDA trả tràn — `chooseSpillInner` chỉ theo
+                // neo trực tiếp / tên / INDIRECT / CHOOSE lồng nhau nên
+                // trả nil; `branchSpillAnchor` nay theo được LET/LAMBDA
+                // (cùng lát) nên thử neo của nhánh được chọn trước khi
+                // rơi xuống cửa sổ OFFSET — nhánh là OFFSET trên tràn
+                // vẫn đi đường `branchOffsetWindow` dưới vì neo của nó
+                // là nil; nhánh là INDEX trên tràn vẫn đi đường
+                // `branchIndexEndpoint` của `rangeEndpoint` vì neo nil.
+                if let b = branchSpillAnchor(of: expr) {
+                    return try spillRange(.spill(.cell(sheet: b.sheet, ref: b.anchor)), depth: depth + 1)
+                }
+                // M7 lát 203: nhánh CHOOSE được chọn là OFFSET trên tràn
+                // (chooseSpillInner chỉ theo neo tràn trực tiếp).
+                return try branchOffsetWindow(of: expr, depth: depth + 1)
+            }
+            // M7 lát 202: nhánh IF/IFS/SWITCH chọn tràn — theo neo của
+            // nhánh được chọn qua branchSpillAnchor (lát 200), như CHOOSE
+            // qua chooseSpillInner ở trên. Điều kiện lỗi / không nhánh
+            // nào khớp / nhánh chọn không tràn → nil để đường thường trả
+            // lỗi đúng hợp đồng; neo bị chặn → spillRange của neo ném
+            // #SPILL! như khi tính trực tiếp. Nhờ đó OFFSET(IF(...)) qua
+            // tên (nameOffsetFormula → offsetSpillEndpoint → spillRange
+            // của đối số đầu) và `:` qua nhánh IF đều thấy vùng tràn.
+            // M7 lát 203: nhánh được chọn là OFFSET trên tràn thì theo
+            // cửa sổ đã dịch qua branchOffsetWindow (như OFFSET trực
+            // tiếp); lỗi của OFFSET trong nhánh lan nguyên vẹn.
+            if ["IF", "IFS", "SWITCH"].contains(fname.uppercased()), depth < 8 {
+                if let b = branchSpillAnchor(of: expr) {
+                    return try spillRange(.spill(.cell(sheet: b.sheet, ref: b.anchor)), depth: depth + 1)
+                }
+                return try branchOffsetWindow(of: expr, depth: depth + 1)
+            }
+            // M7 lát 293: lời gọi LAMBDA qua tên giữ lambda trả cửa sổ
+            // OFFSET trên tràn (`LamRow(S1!A1#)`) — chuẩn hoá về
+            // `.apply` rồi theo cửa sổ của thân như nhánh `.name` trên;
+            // không phải lời gọi LAMBDA thì nil để đường thường xử lý.
+            if depth < 8, let f = lambdaCallForm(expr),
+               let r = try branchOffsetWindow(of: f, depth: depth + 1) {
+                return r
             }
             return nil
         default:
@@ -1243,7 +1568,10 @@ extension FormulaEvaluator {
     /// - Số nguyên n → cả hàng n trên sheet hiện tại (như `A1:2`, `2:A1`).
     /// - Còn lại: tham chiếu thường qua `eval`; lỗi vô hướng lan nguyên
     ///   vẹn; không phải tham chiếu → nil để `:` trả #VALUE!.
-    private func rangeEndpoint(_ expr: FormulaExpr) throws -> RangeEndpoint? {
+    /// - M7 lát 202: `depth` chặn vòng tên khi theo tên có công thức là
+    ///   INDEX trên tràn (tối đa 8 lớp); tên OFFSET đã theo qua
+    ///   `spillRange` ở đầu hàm.
+    private func rangeEndpoint(_ expr: FormulaExpr, depth: Int = 0) throws -> RangeEndpoint? {
         // Số nguyên viết thẳng làm đầu mút = cả hàng đó (như `A1:2`,
         // `2:A1` trong Excel). Chỉ nhận literal `.number` — giá trị số
         // tính ra (vd. `INDEX({1,2},1)` = 1) KHÔNG phải tham chiếu nên
@@ -1260,8 +1588,16 @@ extension FormulaEvaluator {
         if let (sh, srange, grid) = try spillRange(expr) {
             return RangeEndpoint(sheet: sh, range: srange, spillRange: srange, spillGrid: grid)
         }
+        // M7 lát 309: đầu mút `:` là biến LET/LAMBDA giữ vùng thường
+        // qua nhánh IF — `eval` trải `.ref` thành `.array` nên đường
+        // `eval` cuối không thấy tham chiếu; nay lấy vùng đã ghi trong
+        // `plainRefs` (như các neo tràn ở `spillRange` trên). Biến giữ
+        // tràn/cửa sổ đã bắt ở `spillRange` nên chỉ vùng thường tới đây.
+        if case .name(let n) = expr, let pr = plainRefs[n.uppercased()] {
+            return RangeEndpoint(sheet: pr.sheet, range: pr.range, spillRange: nil, spillGrid: nil)
+        }
         if case .call(let fname, let fargs) = expr, fname.uppercased() == "INDEX", fargs.count >= 2,
-           let inner = try rangeEndpoint(fargs[0]) {
+           let inner = try rangeEndpoint(fargs[0], depth: depth + 1) {
             let r = try nm(fargs[1]).rounded(.towardZero)
             let c = fargs.count >= 3 ? try nm(fargs[2]).rounded(.towardZero) : nil
             if r < 0 || (c ?? 0) < 0 { throw fail(FormulaErrors.value) }
@@ -1281,10 +1617,444 @@ extension FormulaEvaluator {
            let ep = try offsetSpillEndpoint(fargs) {
             return ep
         }
+        // M7 lát 220: đầu mút `:` là TRIMRANGE trên tràn/cửa sổ một
+        // sheet — `TRIMRANGE(S1!A1#):S1!B3`, `S1!A1:TRIMRANGE(S1!A1#)`,
+        // `TRIMRANGE(OFFSET(S1!A1#,1,0)):S1!B3` — `eval` của TRIMRANGE
+        // trên tràn trả `.array` (giá trị tràn) chứ không phải `.ref`
+        // nên đường `eval` cuối không thấy tham chiếu → #VALUE!;
+        // `spillRange` cũng nil vì TRIMRANGE không phải tràn trực tiếp.
+        // Nay theo đầu mút của vùng trong qua `rangeEndpoint` rồi cắt
+        // rìa trống trên lưới đọc lại theo vùng trong (như hợp đồng
+        // `trimRange`, lát 101: 0 = giữ, 1 = đầu, 2 = cuối, 3 = cả hai;
+        // ngoài 0...3 → #VALUE!; vùng toàn trống → #REF!); lưới đọc
+        // bằng `valueAt` nên cửa sổ OFFSET đã dịch cũng đọc đúng ô thật
+        // ngoài lưới neo. Trả vùng đã cắt + lưới đã cắt làm
+        // `spillRange`/`spillGrid` để `:` trải giá trị tràn. Đầu trong
+        // không có lưới tràn (vùng thường) → nil để đường `eval` thường
+        // xử lý (TRIMRANGE trên vùng thường vốn trả `.ref`).
+        if case .call(let fname, let fargs) = expr, fname.uppercased() == "TRIMRANGE",
+           (1...3).contains(fargs.count),
+           let inner = try rangeEndpoint(fargs[0], depth: depth + 1),
+           inner.spillGrid != nil {
+            let trimRows = fargs.count > 1 ? try nm(fargs[1]).rounded(.towardZero) : 3
+            let trimCols = fargs.count > 2 ? try nm(fargs[2]).rounded(.towardZero) : 3
+            guard trimRows.isFinite, trimCols.isFinite,
+                  (0...3).contains(trimRows), (0...3).contains(trimCols) else {
+                throw fail(FormulaErrors.value)
+            }
+            var rows: [[CellValue]] = []
+            for row in inner.range.start.row...inner.range.end.row {
+                var line: [CellValue] = []
+                for col in inner.range.start.column...inner.range.end.column {
+                    line.append(valueAt(sheet: inner.sheet, ref: CellReference(column: col, row: row)))
+                }
+                rows.append(line)
+            }
+            let nRows = rows.count, nCols = rows.first?.count ?? 0
+            guard nRows > 0, nCols > 0 else { throw fail(FormulaErrors.value) }
+            func isBlank(_ v: CellValue) -> Bool { if case .empty = v { return true }; return false }
+            func rowBlank(_ i: Int) -> Bool { rows[i].allSatisfy(isBlank) }
+            func colBlank(_ j: Int) -> Bool { rows.allSatisfy { isBlank($0[j]) } }
+            var r0 = 0, r1 = nRows - 1, c0 = 0, c1 = nCols - 1
+            if trimRows == 1 || trimRows == 3 { while r0 <= r1 && rowBlank(r0) { r0 += 1 } }
+            if trimRows == 2 || trimRows == 3 { while r1 >= r0 && rowBlank(r1) { r1 -= 1 } }
+            if trimCols == 1 || trimCols == 3 { while c0 <= c1 && colBlank(c0) { c0 += 1 } }
+            if trimCols == 2 || trimCols == 3 { while c1 >= c0 && colBlank(c1) { c1 -= 1 } }
+            guard r0 <= r1, c0 <= c1 else { throw fail(FormulaErrors.ref) }
+            let range = CellRange(
+                CellReference(column: inner.range.start.column + c0, row: inner.range.start.row + r0),
+                CellReference(column: inner.range.start.column + c1, row: inner.range.start.row + r1))
+            let grid = Array(rows[r0...r1].map { Array($0[c0...c1]) })
+            return RangeEndpoint(sheet: inner.sheet, range: range, spillRange: range, spillGrid: grid)
+        }
+        // M7 lát 207: đầu mút `:` là IF/IFS/SWITCH/CHOOSE mà nhánh được
+        // chọn là INDEX trên tràn hay vùng thường — `ifScalarCond` (lát
+        // 117, "IF-nhanh") trải `.ref` của INDEX thành `.array` nên
+        // đường `eval` cuối không thấy tham chiếu → #VALUE!; `spillRange`
+        // cũng nil vì `branchSpillAnchor` không theo INDEX. Nay theo đầu
+        // mút INDEX của nhánh được chọn qua `branchIndexEndpoint` (lát
+        // 205): nhánh lồng nhau, tên có công thức INDEX, INDEX chọn
+        // ô/hàng/cột của tràn hay vùng thường đều qua `rangeEndpoint`;
+        // lỗi của INDEX/nhánh lan nguyên vẹn (vượt lưới → #REF!, neo bị
+        // chặn → #SPILL!); điều kiện/khóa lỗi → nil để đường thường trả
+        // lỗi đúng hợp đồng (nhờ `selectedBranch`). Nhánh là tràn trực
+        // tiếp / OFFSET trên tràn đã bắt ở `spillRange` trên nên nhánh
+        // này chỉ chạy khi các đường đó nil.
+        if case .call(let fname, _) = expr, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+           let ep = try branchIndexEndpoint(of: expr, depth: depth + 1) {
+            return ep
+        }
+        // M7 lát 208: đầu mút `:` là IF/IFS/SWITCH/CHOOSE mà nhánh được
+        // chọn là OFFSET trên vùng thường — `ifScalarCond` (lát 117,
+        // "IF-nhanh") trải `.ref` của OFFSET thành `.array` nên đường
+        // `eval` cuối không thấy tham chiếu → #VALUE!; `spillRange`
+        // cũng nil vì `branchOffsetWindow` chỉ theo OFFSET trên tràn.
+        // Nay theo đầu mút OFFSET của nhánh được chọn qua
+        // `branchOffsetEndpoint` (mới): OFFSET trên vùng thường đi
+        // đường `eval` thường (trả `.ref`); OFFSET trên tràn đã bắt ở
+        // `spillRange` trên nên nhánh này chỉ chạy khi đường đó nil;
+        // nhánh là tên có công thức OFFSET / IF-OFFSET cũng theo qua
+        // `nameSpillCallFormula`; lỗi của OFFSET/nhánh lan nguyên vẹn
+        // (dịch ra khỏi bảng → #REF!, cao/rộng ≤ 0 → #VALUE!);
+        // điều kiện/khóa lỗi → nil để đường thường trả lỗi đúng hợp
+        // đồng (nhờ `selectedBranch`).
+        if case .call(let fname, _) = expr, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+           let ep = try branchOffsetEndpoint(of: expr, depth: depth + 1) {
+            return ep
+        }
+        // M7 lát 209: đầu mút `:` là IF/IFS/SWITCH/CHOOSE mà nhánh được
+        // chọn là vùng trực tiếp — `ifScalarCond` (lát 117, "IF-nhanh")
+        // trải `.ref` của nhánh thành `.array` nên đường `eval` cuối
+        // không thấy tham chiếu → #VALUE!; `spillRange` cũng nil vì
+        // nhánh không phải tràn, `branchIndexEndpoint`/`branchOffset-
+        // Endpoint` cũng nil vì nhánh không phải INDEX/OFFSET. Nay theo
+        // đầu mút vùng của nhánh được chọn qua `branchRangeEndpoint`
+        // (mới): vùng/ô viết thẳng đi đường `rangeEndpoint` (đường
+        // `eval` cuối trả `.ref`); tên giữ vùng / biến LET giữ tham
+        // chiếu cũng theo qua đó; lỗi của nhánh lan nguyên vẹn (điều
+        // kiện/khóa lỗi → nil để đường thường trả lỗi đúng hợp đồng
+        // nhờ `selectedBranch`).
+        if case .call(let fname, _) = expr, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+           let ep = try branchRangeEndpoint(of: expr, depth: depth + 1) {
+            return ep
+        }
+        // M7 lát 223: đầu mút `:` là IF/IFS/SWITCH/CHOOSE mà nhánh được
+        // chọn là TRIMRANGE trên tràn/cửa sổ một sheet — như các nhánh
+        // INDEX/OFFSET/vùng trên (lát 207/208/209): `ifScalarCond` trải
+        // `.array` của TRIMRANGE nên đường `eval` cuối không thấy tham
+        // chiếu → #VALUE!; nay theo đầu mút TRIMRANGE của nhánh được
+        // chọn qua `branchTrimRangeEndpoint` (mới); nhánh là 0/vô hướng
+        // → nil để `:` trả #VALUE! như Excel.
+        if case .call(let fname, _) = expr, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+           let ep = try branchTrimRangeEndpoint(of: expr, depth: depth + 1) {
+            return ep
+        }
+        // M7 lát 202: tên có công thức là INDEX trên tràn — đầu mút `:`
+        // theo công thức tên (tên OFFSET đã theo qua `spillRange` ở đầu
+        // hàm; tên là nhánh IF... theo qua `spillRange` nhờ lát 202).
+        // `depth` chặn vòng tên tự tham chiếu (tên =INDEX(tên,...)) —
+        // hết 8 lớp thì nil để `:` trả #VALUE!; lỗi của công thức tên
+        // (vượt tràn → #REF!, neo bị chặn → #SPILL!) lan nguyên vẹn.
+        if depth < 8 {
+            switch expr {
+            case .name(let n):
+                if let nf = nameSpillCallFormula(n),
+                   case .call(let fname, _) = nf, fname.uppercased() == "INDEX",
+                   let ep = try rangeEndpoint(nf, depth: depth + 1) { return ep }
+                // M7 lát 208: tên có công thức là IF/IFS/SWITCH/CHOOSE
+                // mà nhánh được chọn là OFFSET trên vùng thường — như
+                // nhánh IF trực tiếp trên (tên OFFSET trên tràn đã theo
+                // qua `spillRange` ở đầu hàm; tên OFFSET trên vùng
+                // thường đi đường `eval` thường).
+                if let nf = nameSpillCallFormula(n),
+                   case .call(let fname, _) = nf, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+                   let ep = try branchOffsetEndpoint(of: nf, depth: depth + 1) { return ep }
+                // M7 lát 209: tên có công thức là IF/IFS/SWITCH/CHOOSE
+                // mà nhánh được chọn là vùng trực tiếp — như nhánh IF
+                // trực tiếp trên (tên là vùng trần đã đi đường `eval`
+                // thường; tên là INDEX/OFFSET đã có đường riêng trên).
+                if let nf = nameSpillCallFormula(n),
+                   case .call(let fname, _) = nf, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+                   let ep = try branchRangeEndpoint(of: nf, depth: depth + 1) { return ep }
+                // M7 lát 223: tên có công thức là IF/IFS/SWITCH/CHOOSE
+                // mà nhánh được chọn là TRIMRANGE — như nhánh IF trực
+                // tiếp trên (tên LAMBDA-IF-TRIMRANGE đã theo qua
+                // `lambdaEndpoint` ở dưới; đây bắt tên IF trực tiếp).
+                if let nf = nameSpillCallFormula(n),
+                   case .call(let fname, _) = nf, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+                   let ep = try branchTrimRangeEndpoint(of: nf, depth: depth + 1) { return ep }
+                // M7 lát 214: tên có công thức là LET hay lời gọi LAMBDA
+                // trả tham chiếu — như LET/gọi trực tiếp ở cuối hàm (tên
+                // LET trả cửa sổ OFFSET trên tràn đã theo qua `spillRange`
+                // ở đầu hàm; đây bắt tên LET trả vùng thường / tràn trực
+                // tiếp qua `letEndpoint`/`lambdaEndpoint`, lỗi lan nguyên
+                // vẹn như LET/gọi trực tiếp).
+                if let nf = nameSpillCallFormula(n),
+                   case .call(let fname, let fargs) = nf, fname.uppercased() == "LET",
+                   let ep = try letEndpoint(fargs, depth: depth + 1) { return ep }
+                if let nf = nameSpillCallFormula(n),
+                   case .apply = nf,
+                   let ep = try lambdaEndpoint(nf, depth: depth + 1) { return ep }
+                // M7 lát 221: tên có công thức là TRIMRANGE trên tràn/cửa
+                // sổ một sheet — như TRIMRANGE trực tiếp ở trên (nhánh
+                // TRIMRANGE dùng `rangeEndpoint` + kiểm `spillGrid`);
+                // TRIMRANGE trên vùng thường trả nil để đường `eval`
+                // thường xử lý; tên TRIMRANGE tràn 3D đã theo qua
+                // `threeDSpillRangeEndpoint` ở đầu hàm (lát 219).
+                if let nf = nameSpillCallFormula(n),
+                   case .call(let fname, _) = nf, fname.uppercased() == "TRIMRANGE",
+                   let ep = try rangeEndpoint(nf, depth: depth + 1) { return ep }
+            case .qualifiedName(let sh, let n):
+                if let scope = context.resolveSheet(sh),
+                   let nf = nameSpillCallFormula(n, scopeSheet: scope),
+                   case .call(let fname, _) = nf, fname.uppercased() == "INDEX",
+                   let ep = try rangeEndpoint(nf, depth: depth + 1) { return ep }
+                // M7 lát 208: tên có định rõ sheet mà công thức là
+                // IF/IFS/SWITCH/CHOOSE chọn OFFSET — như nhánh `.name` trên.
+                if let scope = context.resolveSheet(sh),
+                   let nf = nameSpillCallFormula(n, scopeSheet: scope),
+                   case .call(let fname, _) = nf, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+                   let ep = try branchOffsetEndpoint(of: nf, depth: depth + 1) { return ep }
+                // M7 lát 209: tên có định rõ sheet mà công thức là
+                // IF/IFS/SWITCH/CHOOSE chọn vùng trực tiếp — như nhánh
+                // `.name` trên.
+                if let scope = context.resolveSheet(sh),
+                   let nf = nameSpillCallFormula(n, scopeSheet: scope),
+                   case .call(let fname, _) = nf, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+                   let ep = try branchRangeEndpoint(of: nf, depth: depth + 1) { return ep }
+                // M7 lát 223: tên có định rõ sheet mà công thức là
+                // IF/IFS/SWITCH/CHOOSE chọn TRIMRANGE — như nhánh `.name` trên.
+                if let scope = context.resolveSheet(sh),
+                   let nf = nameSpillCallFormula(n, scopeSheet: scope),
+                   case .call(let fname, _) = nf, ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+                   let ep = try branchTrimRangeEndpoint(of: nf, depth: depth + 1) { return ep }
+                // M7 lát 214: tên có định rõ sheet mà công thức là LET
+                // hay lời gọi LAMBDA trả tham chiếu — như nhánh `.name` trên.
+                if let scope = context.resolveSheet(sh),
+                   let nf = nameSpillCallFormula(n, scopeSheet: scope),
+                   case .call(let fname, let fargs) = nf, fname.uppercased() == "LET",
+                   let ep = try letEndpoint(fargs, depth: depth + 1) { return ep }
+                if let scope = context.resolveSheet(sh),
+                   let nf = nameSpillCallFormula(n, scopeSheet: scope),
+                   case .apply = nf,
+                   let ep = try lambdaEndpoint(nf, depth: depth + 1) { return ep }
+                // M7 lát 221: tên có định rõ sheet mà công thức là
+                // TRIMRANGE trên tràn/cửa sổ một sheet — như nhánh
+                // `.name` trên.
+                if let scope = context.resolveSheet(sh),
+                   let nf = nameSpillCallFormula(n, scopeSheet: scope),
+                   case .call(let fname, _) = nf, fname.uppercased() == "TRIMRANGE",
+                   let ep = try rangeEndpoint(nf, depth: depth + 1) { return ep }
+            default:
+                break
+            }
+        }
+        // M7 lát 209: đầu mút `:` là LET mà thân trả tham chiếu —
+        // `LET(v, OFFSET/vùng, IF-nhánh...)` ở ngoài `:`; `eval` của
+        // LET trải `.ref` của thân qua `ifScalarCond` thành `.array`
+        // nên đường `eval` cuối không thấy tham chiếu → #VALUE!;
+        // `spillRange` cũng nil vì LET không phải tràn trực tiếp.
+        // Nay gán các biến như `letCall` rồi theo đầu mút của thân
+        // trong bộ đánh giá con qua `letEndpoint` (mới); lỗi của giá
+        // trị gán / thân lan nguyên vẹn (gán lỗi → nil để đường thường
+        // trả lỗi đúng hợp đồng).
+        if case .call(let fname, let fargs) = expr, fname.uppercased() == "LET",
+           let ep = try letEndpoint(fargs, depth: depth + 1) {
+            return ep
+        }
+        // M7 lát 210: đầu mút `:` là lời gọi LAMBDA trả tham chiếu —
+        // `LAMBDA(v,v)(AD1#)` ở ngoài `:`; `eval` của lời gọi trả
+        // `.array` (giá trị tràn) nên đường `eval` cuối không thấy tham
+        // chiếu → #VALUE!; `spillRange` cũng nil vì lời gọi không phải
+        // tràn trực tiếp. Nay ràng buộc tham số như khi gọi lambda rồi
+        // theo đầu mút của thân trong bộ đánh giá con qua
+        // `lambdaEndpoint` (mới); lỗi của đối số / callee lan nguyên vẹn
+        // (đối số lỗi → nil để đường thường trả lỗi đúng hợp đồng).
+        if case .apply = expr,
+           let ep = try lambdaEndpoint(expr, depth: depth + 1) {
+            return ep
+        }
+        // M7 lát 227: đầu mút `:` là lời gọi LAMBDA qua tên giữ lambda
+        // (`Lam(...)` → `.call`) — như lời gọi `.apply` trên, qua
+        // `lambdaCallForm`/`lambdaEndpoint`.
+        if let f = lambdaCallForm(expr),
+           let ep = try lambdaEndpoint(f, depth: depth + 1) {
+            return ep
+        }
         let v = eval(expr)
         if case .scalar(let cv) = v, case .error = cv { throw Abort(value: cv) }
         guard case .ref(let sh, let range) = v else { return nil }
         return RangeEndpoint(sheet: sh, range: range, spillRange: nil, spillGrid: nil)
+    }
+
+    /// Đầu mút `:` là lời gọi LET mà thân trả tham chiếu (M7 lát 209):
+    /// gán từng biến như `letCall` (giá trị đã tính vào `env` của bộ
+    /// đánh giá con; chỉ cần `env` vì đầu mút vùng thường giữ `.ref`
+    /// trực tiếp — tràn đã có `spillRange` ở đầu `rangeEndpoint`), rồi
+    /// theo đầu mút của thân. Trả nil khi số đối số sai, tên gán không
+    /// phải `.name`, hay giá trị gán lỗi (để đường thường trả lỗi đúng
+    /// hợp đồng); thân không phải tham chiếu → nil để `:` trả #VALUE!.
+    /// M7 lát 210: ghi neo tràn / cửa sổ song song với giá trị gán như
+    /// `letCall` (lát 114/150/155/163/200/203) — một biến chỉ giữ một
+    /// trong năm (cửa sổ tràn 3D, cửa sổ một sheet, neo tràn một sheet,
+    /// neo tràn 3D, mã lỗi cửa sổ 3D), còn lại xóa — nếu không
+    /// `spillRange` của biến giữ tràn trả nil (neo chưa từng ghi) và
+    /// `eval` của biến trả `.array` chứ không phải `.ref` → #VALUE!;
+    /// gán lại bằng giá trị không tràn thì xóa neo cũ để thân không
+    /// dùng nhầm neo của lần gán trước. Nhờ đó `LET(v,AC1#,v):AD5`,
+    /// `LET(v,AC1#,IF(TRUE,v,0)):AD5`, `LET(v,OFFSET(AC1#,1,0),v):AD5`
+    /// và `LET(v,INDEX(AC1#,0,1),v):AD5` đều lập được vùng như tràn
+    /// viết thẳng; các kiểm tra neo chỉ chạy SAU khi giá trị đã tính
+    /// xong không lỗi nên lỗi của giá trị gán đã lan ở trên.
+    private func letEndpoint(_ args: [FormulaExpr], depth: Int = 0) throws -> RangeEndpoint? {
+        guard depth < 8, args.count >= 3, args.count % 2 == 1 else { return nil }
+        var sub = self
+        var i = 0
+        while i < args.count - 1 {
+            guard case .name(let n) = args[i] else { return nil }
+            let v = sub.eval(args[i + 1])
+            if case .scalar(let cv) = v, case .error = cv { return nil }
+            let key = n.uppercased()
+            // M7 lát 210: ghi neo/cửa sổ của giá trị gán như `letCall`.
+            if let w = sub.threeDSpillWindows(of: args[i + 1]) {
+                sub.spillWindows3D[key] = w
+                sub.spillAnchors.removeValue(forKey: key)
+                sub.spillAnchors3D.removeValue(forKey: key)
+                sub.spillWindows.removeValue(forKey: key)
+                sub.spillWindowErrors3D.removeValue(forKey: key)
+            } else if let w = sub.spillWindow(of: args[i + 1]) {
+                sub.spillWindows[key] = w
+                sub.spillAnchors.removeValue(forKey: key)
+                sub.spillAnchors3D.removeValue(forKey: key)
+                sub.spillWindows3D.removeValue(forKey: key)
+                sub.spillWindowErrors3D.removeValue(forKey: key)
+            } else if let a = sub.branchSpillAnchor(of: args[i + 1]) {
+                sub.spillAnchors[key] = a
+                sub.spillAnchors3D.removeValue(forKey: key)
+                sub.spillWindows3D.removeValue(forKey: key)
+                sub.spillWindows.removeValue(forKey: key)
+                sub.spillWindowErrors3D.removeValue(forKey: key)
+            } else if let a3 = sub.threeDSpillAnchor(of: args[i + 1]) {
+                sub.spillAnchors3D[key] = a3
+                sub.spillAnchors.removeValue(forKey: key)
+                sub.spillWindows3D.removeValue(forKey: key)
+                sub.spillWindows.removeValue(forKey: key)
+                sub.spillWindowErrors3D.removeValue(forKey: key)
+            } else if let e = sub.threeDSpillWindowError(of: args[i + 1]) {
+                sub.spillWindowErrors3D[key] = e
+                sub.spillAnchors.removeValue(forKey: key)
+                sub.spillAnchors3D.removeValue(forKey: key)
+                sub.spillWindows3D.removeValue(forKey: key)
+                sub.spillWindows.removeValue(forKey: key)
+            } else {
+                sub.spillAnchors.removeValue(forKey: key)
+                sub.spillAnchors3D.removeValue(forKey: key)
+                sub.spillWindows3D.removeValue(forKey: key)
+                sub.spillWindows.removeValue(forKey: key)
+                sub.spillWindowErrors3D.removeValue(forKey: key)
+            }
+            // M7 lát 309: vùng thường song song với năm neo trên (như
+            // `letCall`) — chỉ ghi khi không neo nào được ghi; giá trị
+            // không phải vùng → xóa vùng cũ.
+            if sub.spillWindows3D[key] == nil, sub.spillWindows[key] == nil,
+               sub.spillAnchors[key] == nil, sub.spillAnchors3D[key] == nil,
+               sub.spillWindowErrors3D[key] == nil {
+                if let pr = sub.plainRangeRef(of: args[i + 1]) {
+                    sub.plainRefs[key] = pr
+                } else {
+                    sub.plainRefs.removeValue(forKey: key)
+                }
+            } else {
+                sub.plainRefs.removeValue(forKey: key)
+            }
+            sub.env[key] = v
+            i += 2
+        }
+        return try sub.rangeEndpoint(args[args.count - 1], depth: depth)
+    }
+
+    /// Lời gọi LAMBDA qua tên giữ lambda — `Lam(...)` mà `Lam` là tên
+    /// định nghĩa / biến LET giữ giá trị lambda: tokenizer xếp thành
+    /// `.call("LAM", ...)` (không phải `.apply` như `LAMBDA(...)(...)`
+    /// hay `(expr)(...)`), nên mọi đường tham chiếu chỉ nhận `.apply`
+    /// đều mù với dạng này — đường giá trị vẫn gọi được qua `call()` →
+    /// `definedNameCall` (lát 28) nên SUM/ROWS/INDEX/CSE đã xanh mà
+    /// OFFSET/`:`/LET vẫn #VALUE!. Chuẩn hoá về `.apply(.name, ...)`
+    /// để dùng chung các nhánh `.apply` đã có. Chỉ nhận khi tên thật sự
+    /// giữ lambda (tên định nghĩa có công thức là LAMBDA / biến đã gắn
+    /// giá trị lambda); tên hàm có sẵn (SUM, IF, ...) không có tên giữ
+    /// lambda nên không lọt. M7 lát 307: `plainRangeRef`
+    /// (FormulaEvaluator) dùng chung để chuẩn hoá lời gọi LAMBDA có tên
+    /// về `.apply` nên hàm này là internal (không còn private).
+    func lambdaCallForm(_ expr: FormulaExpr) -> FormulaExpr? {
+        guard case .call(let fname, let fargs) = expr else { return nil }
+        guard context.definedNameExpr(fname) != nil || env[fname.uppercased()] != nil else { return nil }
+        guard case .lambda = eval(.name(fname)) else { return nil }
+        return .apply(.name(fname), fargs)
+    }
+
+    /// Đầu mút `:` là lời gọi LAMBDA trả tham chiếu (M7 lát 210):
+    /// `AC1:LAMBDA(v,v)(AD1#)` — `eval` của lời gọi trả `.array` (giá
+    /// trị tràn) chứ không phải `.ref` nên đường `eval` cuối không thấy
+    /// tham chiếu → #VALUE!; `spillRange` cũng nil vì lời gọi không phải
+    /// tràn trực tiếp. Nay tính callee thành giá trị lambda rồi ràng
+    /// buộc tham số như `applyLambdaValue`/`applyLambdaValues` (giá trị
+    /// đã tính vào `env` của bộ đánh giá con + neo/cửa sổ song song:
+    /// tràn trực tiếp / nhánh tràn / cửa sổ OFFSET / tràn 3D), rồi theo
+    /// đầu mút của thân trong bộ đánh giá con qua `rangeEndpoint`.
+    /// Trả nil khi callee không phải lambda, thừa đối số, đối số lỗi,
+    /// hay thân không phải tham chiếu (để đường thường trả lỗi đúng hợp
+    /// đồng — thừa đối số → #VALUE!, đối số lỗi lan nguyên vẹn); đệ quy
+    /// lambda lồng nhau chặn bởi `depth < 8` như các chuỗi khác.
+    /// M7 lát 227: callee là tên giữ lambda (`Lam(...)` → `.call`)
+    /// cũng nhận, qua `lambdaCallForm` ở trên.
+    private func lambdaEndpoint(_ expr: FormulaExpr, depth: Int = 0) throws -> RangeEndpoint? {
+        guard depth < 8 else { return nil }
+        let applied: FormulaExpr
+        if case .apply = expr {
+            applied = expr
+        } else if let f = lambdaCallForm(expr) {
+            applied = f
+        } else {
+            return nil
+        }
+        guard case .apply(let callee, let argExprs) = applied else { return nil }
+        guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+        guard argExprs.count <= params.count else { return nil }
+        var values: [EvalValue] = []
+        values.reserveCapacity(argExprs.count)
+        for a in argExprs {
+            let v = eval(a)
+            if case .scalar(let cv) = v, case .error = cv { return nil }
+            values.append(v)
+        }
+        let anchors = argExprs.map { branchSpillAnchor(of: $0) }
+        let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+        let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+        let windows = argExprs.map { spillWindow(of: $0) }
+        let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+        // M7 lát 309: vùng thường của đối số (nil khi không phải vùng
+        // thường — qua nhánh IF/LET/lời gọi cũng theo như `plainRangeRef`).
+        let plains = argExprs.map { plainRangeRef(of: $0) }
+        var sub = self
+        sub.lambdaDepth += 1
+        sub.env = captured
+        sub.lambdaParamNames.formUnion(params)
+        let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+        for (p, v) in zip(params, padded) { sub.env[p] = v }
+        let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+        for (p, a) in zip(params, paddedAnchors) {
+            if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+        }
+        sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+        let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+        for (p, a) in zip(params, paddedAnchors3D) {
+            if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+        }
+        sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+        let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+        for (p, w) in zip(params, paddedWindows3D) {
+            if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+        }
+        sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+        let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+        for (p, w) in zip(params, paddedWindows) {
+            if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+        }
+        sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+        let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+        for (p, e) in zip(params, paddedWindowErrors3D) {
+            if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+        }
+        sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+        // M7 lát 309: vùng thường song song — tham số giữ vùng thì ghi,
+        // không thì xóa vùng cũ; cắt theo `env` như các neo trên.
+        let paddedPlains = plains + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+        for (p, r) in zip(params, paddedPlains) {
+            if let r = r { sub.plainRefs[p] = r } else { sub.plainRefs.removeValue(forKey: p) }
+        }
+        sub.plainRefs = sub.plainRefs.filter { sub.env[$0.key] != nil }
+        return try sub.rangeEndpoint(body, depth: depth)
     }
 
     /// Một đầu mút `:` là `OFFSET` trên vùng tràn (M7 lát 120): OFFSET
@@ -1310,16 +2080,35 @@ extension FormulaEvaluator {
         // dưới; không phải tràn → nil như cũ để OFFSET thường đi đường `eval`.
         // M7 lát 123: `depth` chặn vòng tên OFFSET qua nhau (spillRange của
         // tên OFFSET lại gọi offsetSpillEndpoint) — hết 8 lớp thì nil.
+        // M7 lát 205: đối số đầu là INDEX trên tràn (trực tiếp, qua nhánh
+        // được chọn, qua tên) — cửa sổ dịch là vùng INDEX đã chọn, còn
+        // vùng tràn + lưới neo giữ nguyên để `:` trải giá trị tràn (như
+        // nhánh INDEX, lát 119): `spill` dưới là cửa sổ đã chọn + lưới
+        // đã cắt, `neoRange`/`neoGrid` là vùng tràn + lưới neo.
         let spill: (sheet: String, range: CellRange, grid: [[CellValue]])
+        let neoRange: CellRange
+        let neoGrid: [[CellValue]]
         let args: [FormulaExpr]
         if let flat = try flattenNestedSpillOffset(a, nameDepth: depth) {
             guard let s = try spillRange(.spill(flat.anchor), depth: depth + 1) else { return nil }
             spill = s
+            neoRange = s.range
+            neoGrid = s.grid
             args = flat.args
-        } else {
-            guard let s = try spillRange(a[0], depth: depth + 1) else { return nil }
+        } else if let s = try spillRange(a[0], depth: depth + 1) {
             spill = s
+            neoRange = s.range
+            neoGrid = s.grid
             args = a
+        } else if let ep = try branchIndexEndpoint(of: a[0], depth: depth + 1),
+                  let sr = ep.spillRange, let sg = ep.spillGrid,
+                  let g = indexSpillWindowGrid(ep) {
+            spill = (ep.sheet, ep.range, g)
+            neoRange = sr
+            neoGrid = sg
+            args = a
+        } else {
+            return nil
         }
         let (sh, srange, grid) = spill
         let anchor = srange.start
@@ -1341,7 +2130,7 @@ extension FormulaEvaluator {
         guard r0 >= 1, c0 >= 1,
               r1 <= CellReference.maxRow, c1 <= CellReference.maxColumn else { throw fail(FormulaErrors.ref) }
         let range = CellRange(CellReference(column: c0, row: r0), CellReference(column: c1, row: r1))
-        return RangeEndpoint(sheet: sh, range: range, spillRange: srange, spillGrid: grid)
+        return RangeEndpoint(sheet: sh, range: range, spillRange: neoRange, spillGrid: neoGrid)
     }
 
     /// Đầu mút `:` là ô/vùng viết thẳng không (`.cell`/`.range`, kể cả có
@@ -1383,6 +2172,13 @@ extension FormulaEvaluator {
     /// mảng nhưng không có neo ô nên biến đó làm đầu mút `:` vẫn #VALUE!
     /// như Excel (toán tử `:` đòi tham chiếu).
     func threeDSpillAnchors(of expr: FormulaExpr, depth: Int = 0) -> [(sheet: String, ref: CellReference)]? {
+        // M7 lát 228: lời gọi LAMBDA qua tên giữ lambda (`Lam(...)` →
+        // `.call`) — chuẩn hoá về `.apply` để các nhánh `.apply` dưới
+        // theo được neo của thân đã ràng buộc tham số (như `spillWindow`
+        // / `lambdaEndpoint` từ lát 227).
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return threeDSpillAnchors(of: f, depth: depth + 1)
+        }
         switch expr {
         case .rangeOp(let a, let b):
             guard let firstName = threeDFirstSheetName(a),
@@ -1475,6 +2271,130 @@ extension FormulaEvaluator {
             }
             if i < fargs.count { return threeDSpillAnchors(of: fargs[i], depth: depth + 1) }
             return nil
+        case .call(let fname, let fargs) where fname.uppercased() == "LET" && depth < 8:
+            // M7 lát 216: LET mà biến giữ neo tràn 3D trực tiếp —
+            // `OFFSET(LET(vung,S1:S3!A1#,vung),1,0)` hay LET lồng nhau
+            // `LET(vung,LET(inner,S1:S3!A1#,inner),vung)`. Neo của LET là
+            // neo của thân trong môi trường đã gán: gán các biến như
+            // `letCall`/`letEndpoint` (ghi neo/cửa sổ song song với giá
+            // trị gán — cửa sổ 3D, cửa sổ một sheet, neo một sheet, neo
+            // 3D, mã lỗi cửa sổ 3D — một biến chỉ giữ một trong năm, còn
+            // lại xóa), rồi theo neo của thân trong bộ đánh giá con. Nhờ
+            // đó cả OFFSET trên LET giữ neo trực tiếp lẫn `letCall`/
+            // `letEndpoint` ghi neo cho biến gán bằng LET lồng nhau
+            // (`threeDSpillAnchor` gọi chính hàm này) đều thấy neo. Giá
+            // trị gán là LET lồng nhau / lời gọi LAMBDA giữ neo thì theo
+            // qua đệ quy (chính hàm này nay theo LET/.apply); giá trị
+            // gán lỗi → nil để đường thường trả lỗi đúng hợp đồng; số
+            // đối số sai / tên gán không phải `.name` → nil; thân không
+            // phải neo → nil. Đệ quy LET/LAMBDA lồng nhau chặn bởi
+            // `depth < 8` như các chuỗi khác.
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return nil }
+            var sub = self
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return nil }
+                let v = sub.eval(fargs[i + 1])
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                let key = n.uppercased()
+                if let w = sub.threeDSpillWindows(of: fargs[i + 1]) {
+                    sub.spillWindows3D[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = sub.spillWindow(of: fargs[i + 1]) {
+                    sub.spillWindows[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = sub.branchSpillAnchor(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillAnchors[key] = a
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = sub.threeDSpillAnchor(of: fargs[i + 1]) {
+                    sub.spillAnchors3D[key] = a3
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = sub.threeDSpillWindowError(of: fargs[i + 1]) {
+                    sub.spillWindowErrors3D[key] = e
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                } else {
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                sub.env[key] = v
+                i += 2
+            }
+            return sub.threeDSpillAnchors(of: fargs[fargs.count - 1], depth: depth + 1)
+        case .apply(let callee, let argExprs) where depth < 8:
+            // M7 lát 216: lời gọi LAMBDA giữ neo tràn 3D trực tiếp —
+            // `OFFSET(LAMBDA(vung,vung)(S1:S3!A1#),1,0)` hay
+            // `LAMBDA(vung,vung)(LET(inner,S1:S3!A1#,inner))`. Neo của
+            // lời gọi là neo của thân trong môi trường đã ràng buộc tham
+            // số: tính callee thành giá trị lambda rồi ràng buộc như
+            // `lambdaEndpoint` (giá trị đã tính vào `env` của bộ đánh
+            // giá con + neo/cửa sổ song song), rồi theo neo của thân.
+            // Callee không phải lambda / thừa đối số / đối số lỗi → nil
+            // để đường thường trả lỗi đúng hợp đồng; thân không phải neo
+            // → nil.
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+            guard argExprs.count <= params.count else { return nil }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0, depth: depth + 1) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.map { spillWindow(of: $0) }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var sub = self
+            sub.lambdaDepth += 1
+            sub.env = captured
+            sub.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { sub.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+            }
+            sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+            }
+            sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+            }
+            sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+            }
+            sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+            return sub.threeDSpillAnchors(of: body, depth: depth + 1)
         default:
             return nil
         }
@@ -1488,6 +2408,1389 @@ extension FormulaEvaluator {
     /// đường thường đã trả lỗi đúng hợp đồng khi tính giá trị.
     func threeDSpillAnchor(of expr: FormulaExpr, depth: Int = 0) -> [(sheet: String, ref: CellReference)]? {
         return threeDSpillAnchors(of: expr, depth: depth)
+    }
+
+    /// Nhánh được chọn của IF/IFS/SWITCH/CHOOSE (M7 lát 203): đánh giá
+    /// điều kiện/khóa/chỉ số như `branchSpillAnchor` (lát 200) nhưng trả
+    /// chính biểu thức nhánh thay vì neo tràn của nó — để `spillRange`
+    /// / `spillWindow` theo được nhánh là OFFSET trên tràn. Điều kiện
+    /// lỗi / đa trị / không nhánh nào khớp / chỉ số ngoài phạm vi →
+    /// nil để đường thường trả lỗi đúng hợp đồng. Chỉ nhánh được chọn
+    /// mới được chạm (nhánh kia không đánh giá, như IF lười).
+    func selectedBranch(of expr: FormulaExpr) -> FormulaExpr? {
+        switch expr {
+        case .call(let fname, let fargs) where fname.uppercased() == "IF":
+            guard (2...3).contains(fargs.count) else { return nil }
+            let cond = eval(fargs[0])
+            if isMultiValue(cond) { return nil }
+            let c = scalar(cond)
+            if case .error = c { return nil }
+            guard let b = bool(c) else { return nil }
+            return b ? fargs[1] : (fargs.count == 3 ? fargs[2] : nil)
+        case .call(let fname, let fargs) where fname.uppercased() == "IFS":
+            guard fargs.count >= 2, fargs.count % 2 == 0 else { return nil }
+            var i = 0
+            while i < fargs.count {
+                let cond = eval(fargs[i])
+                if isMultiValue(cond) { return nil }
+                let c = scalar(cond)
+                if case .error = c { return nil }
+                guard let b = bool(c) else { return nil }
+                if b { return fargs[i + 1] }
+                i += 2
+            }
+            return nil
+        case .call(let fname, let fargs) where fname.uppercased() == "SWITCH":
+            guard fargs.count >= 3 else { return nil }
+            let keyRaw = eval(fargs[0])
+            if isMultiValue(keyRaw) { return nil }
+            let key = scalar(keyRaw)
+            if case .error = key { return nil }
+            var i = 1
+            while i + 1 < fargs.count {
+                let candRaw = eval(fargs[i])
+                if isMultiValue(candRaw) { return nil }
+                let cand = scalar(candRaw)
+                if case .error = cand { return nil }
+                if FormulaEvaluator.compare(key, cand) == 0, FormulaEvaluator.sameKind(key, cand) {
+                    return fargs[i + 1]
+                }
+                i += 2
+            }
+            if i < fargs.count { return fargs[i] }
+            return nil
+        case .call(let fname, let fargs) where fname.uppercased() == "CHOOSE":
+            guard fargs.count >= 2 else { return nil }
+            guard let i = try? nm(fargs[0]).rounded(.towardZero), i >= 1, Int(i) < fargs.count else { return nil }
+            return fargs[Int(i)]
+        default:
+            return nil
+        }
+    }
+
+    /// Neo tràn một sheet của một biểu thức gán cho biến LET / tham số
+    /// LAMBDA qua IF/IFS/SWITCH/CHOOSE chọn nhánh tràn (M7 lát 200) —
+    /// nhánh được chọn là tràn trực tiếp, INDIRECT("D1#"), tên giữ tràn,
+    /// hay lồng IF/CHOOSE... thì biến/tham số giữ neo như gán trực tiếp
+    /// (lát 114/198/199). Chọn nhánh đúng mẫu `threeDSpillAnchors`
+    /// (lát 153) nhưng cho tràn một sheet: điều kiện/khóa phải vô hướng,
+    /// không lỗi; nhánh không khớp / không tràn → nil. Chỉ gọi SAU khi
+    /// giá trị đã tính xong không lỗi (letCall / applyLambdaValue) nên
+    /// lỗi trong nhánh không lan ở đây — đường thường đã trả lỗi đúng
+    /// hợp đồng khi tính giá trị. Chỉ dùng trong letCall và
+    /// applyLambdaValue — không đổi `spillAnchor(of:)` để không chạm
+    /// OFFSET/ROW/SHEET/... (mỗi họ có đường INDIRECT riêng, lát 112/116).
+    /// M7 lát 203: việc chọn nhánh nay tập trung ở `selectedBranch` để
+    /// `spillRange`/`spillWindow` dùng chung; nhánh là OFFSET trên tràn
+    /// (cửa sổ đã dịch, không phải neo) vẫn nil ở đây — xem `spillWindow`.
+    func branchSpillAnchor(of expr: FormulaExpr, depth: Int = 0) -> (sheet: String, anchor: CellReference)? {
+        guard depth < 8 else { return nil }
+        // M7 lát 228: lời gọi LAMBDA qua tên giữ lambda (`Lam(...)` →
+        // `.call`) — chuẩn hoá về `.apply` để nhánh `.apply` dưới theo
+        // được neo của thân đã ràng buộc tham số (như `spillWindow` /
+        // `lambdaEndpoint` từ lát 227).
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return branchSpillAnchor(of: f, depth: depth + 1)
+        }
+        switch expr {
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let branch = selectedBranch(of: expr) else { return nil }
+            return branchSpillAnchor(of: branch, depth: depth + 1)
+        case .name(let n):
+            // M7 lát 211: tên có công thức là tràn trực tiếp (SpNm
+            // =AC1#) gán cho biến LET — `spillAnchor` chỉ đọc
+            // `spillAnchors` (biến LET/LAMBDA) nên nil; theo chuỗi tên
+            // qua `spillExpr` như `spillRange` rồi lấy ô neo qua
+            // `spillAnchorCell` (tên trần / INDIRECT / CHOOSE trong
+            // chuỗi). Biến LET/LAMBDA che tên định nghĩa cùng tên (lát
+            // 115): biến giữ tràn thì theo neo của biến, không thì nil
+            // (không rơi xuống tên định nghĩa).
+            let key = n.uppercased()
+            if env[key] != nil {
+                return spillAnchor(of: expr) ?? indirectSpillAnchor(of: expr)
+            }
+            guard let inner = spillExpr(ofName: n) else { return nil }
+            return spillAnchorCell(inner, depth: depth + 1).map { (sheet: $0.sheet, anchor: $0.ref) }
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            // M7 lát 211: nhánh được chọn là LET mà biến giữ tràn —
+            // `IF(TRUE,LET(v,AC1#,v),0)` trả chính tham chiếu tràn của
+            // biến nên `:` lập được vùng như tràn viết thẳng. Neo của
+            // LET là neo của thân trong môi trường đã gán: gán các biến
+            // như `letCall`/`letEndpoint` (ghi neo/cửa sổ song song với
+            // giá trị gán — tràn một sheet, cửa sổ, tràn 3D — một biến
+            // chỉ giữ một trong năm, còn lại xóa), rồi theo neo của
+            // thân trong bộ đánh giá con. Nhờ đó cả nhánh IF chọn LET
+            // giữ tràn lẫn LET gán bằng LET lồng nhau giữ tràn
+            // (`letCall`/`letEndpoint` cũng theo neo qua hàm này) đều
+            // thấy neo. Giá trị gán lỗi → nil để đường thường trả lỗi
+            // đúng hợp đồng (giá trị đã tính xong trước khi ghi neo);
+            // số đối số sai / tên gán không phải `.name` → nil để
+            // đường thường cho #VALUE!; thân không tràn → nil.
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return nil }
+            var sub = self
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return nil }
+                let v = sub.eval(fargs[i + 1])
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                let key = n.uppercased()
+                if let w = sub.threeDSpillWindows(of: fargs[i + 1]) {
+                    sub.spillWindows3D[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = sub.spillWindow(of: fargs[i + 1]) {
+                    sub.spillWindows[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = sub.branchSpillAnchor(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillAnchors[key] = a
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = sub.threeDSpillAnchor(of: fargs[i + 1]) {
+                    sub.spillAnchors3D[key] = a3
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = sub.threeDSpillWindowError(of: fargs[i + 1]) {
+                    sub.spillWindowErrors3D[key] = e
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                } else {
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                sub.env[key] = v
+                i += 2
+            }
+            return sub.branchSpillAnchor(of: fargs[fargs.count - 1], depth: depth + 1)
+        case .apply(let callee, let argExprs):
+            // M7 lát 211: nhánh được chọn là lời gọi LAMBDA trả tràn —
+            // `IF(TRUE,LAMBDA(v,v)(AC1#),0)` trả chính tham chiếu tràn
+            // của tham số nên `:` lập được vùng như tràn viết thẳng.
+            // Neo của lời gọi là neo của thân trong môi trường đã ràng
+            // buộc tham số: tính callee thành giá trị lambda rồi ràng
+            // buộc như `lambdaEndpoint`/`applyLambdaValue` (giá trị đã
+            // tính vào `env` của bộ đánh giá con + neo/cửa sổ song
+            // song: tràn trực tiếp / nhánh tràn / cửa sổ OFFSET / tràn
+            // 3D), rồi theo neo của thân. Nhờ đó cả nhánh IF chọn lời
+            // gọi LAMBDA lẫn LET gán bằng lời gọi LAMBDA trả tràn
+            // (`letCall`/`letEndpoint` cũng theo neo qua hàm này) đều
+            // thấy neo. Callee không phải lambda / thừa đối số / đối số
+            // lỗi → nil để đường thường trả lỗi đúng hợp đồng; thân
+            // không tràn → nil. Đệ quy LET/LAMBDA lồng nhau chặn bởi
+            // `depth < 8` như các chuỗi khác.
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+            guard argExprs.count <= params.count else { return nil }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0, depth: depth + 1) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.map { spillWindow(of: $0) }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var sub = self
+            sub.lambdaDepth += 1
+            sub.env = captured
+            sub.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { sub.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+            }
+            sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+            }
+            sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+            }
+            sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+            }
+            sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+            return sub.branchSpillAnchor(of: body, depth: depth + 1)
+        default:
+            return spillAnchor(of: expr) ?? indirectSpillAnchor(of: expr)
+        }
+    }
+
+    /// Cửa sổ đã dịch của nhánh được chọn khi nhánh đó là OFFSET trên
+    /// tràn (M7 lát 203): `IF(TRUE,OFFSET(D1#,1,0),0)` là vùng đã dịch
+    /// của lưới tràn (như `OFFSET(D1#,1,0)` trực tiếp) nên `spillRange`
+    /// trả vùng + lưới cửa sổ thay vì nil. Nhánh là tên giữ cửa sổ /
+    /// nhánh IF lồng / CHOOSE... thì theo `spillRange` đệ quy (tên
+    /// OFFSET lát 123, biến LET giữ cửa sổ lát 203, nhánh lồng qua
+    /// chính hàm này). Trả nil khi nhánh được chọn không phải OFFSET
+    /// trên tràn (đường thường xử lý); lỗi của OFFSET trong nhánh
+    /// (neo bị chặn → #SPILL!, vượt biên → #REF!, neo không tràn →
+    /// #VALUE! như OFFSET trực tiếp) lan nguyên vẹn qua
+    /// `offsetSpillEndpoint`/`eval`. Tối đa 8 lớp như các chuỗi khác.
+    /// Cửa sổ đã dịch của nhánh được chọn khi nhánh đó là OFFSET trên
+    /// tràn (M7 lát 203): `IF(TRUE,OFFSET(D1#,1,0),0)` là vùng đã dịch
+    /// của lưới tràn (như `OFFSET(D1#,1,0)` trực tiếp) nên `spillRange`
+    /// trả vùng + lưới cửa sổ thay vì nil. Nhánh là tên giữ cửa sổ /
+    /// nhánh IF lồng / CHOOSE... thì theo `spillRange` đệ quy (tên
+    /// OFFSET lát 123, biến LET giữ cửa sổ lát 203, nhánh lồng qua
+    /// chính hàm này). Trả nil khi nhánh được chọn không phải OFFSET
+    /// trên tràn (đường thường xử lý); lỗi của OFFSET trong nhánh
+    /// (neo bị chặn → #SPILL!, vượt biên → #REF!, neo không tràn →
+    /// #VALUE! như OFFSET trực tiếp) lan nguyên vẹn qua
+    /// `offsetSpillEndpoint`/`eval`. Tối đa 8 lớp như các chuỗi khác.
+    /// M7 lát 212: nhánh được chọn là LET mà biến giữ cửa sổ OFFSET
+    /// trên tràn / lời gọi LAMBDA trả cửa sổ OFFSET trên tràn — cửa sổ
+    /// không có neo đơn nên `branchSpillAnchor` không theo được và
+    /// `spillRange` của LET/LAMBDA cũng nil; nay gán biến / ràng buộc
+    /// tham số như `branchSpillAnchor`/`branchRangeEndpoint` (lát 211)
+    /// rồi theo cửa sổ của thân trong bộ đánh giá con — thân là biến /
+    /// IF-nhánh chọn biến / LET lồng nhau / OFFSET trên biến đã ràng
+    /// buộc đều qua đệ quy; giá trị gán là LET lồng nhau / lời gọi
+    /// LAMBDA / nhánh chọn LET/LAMBDA trả cửa sổ thì theo cửa sổ qua
+    /// chính hàm này (đường thứ sáu sau năm ngăn của `letCall` —
+    /// `spillWindow` không theo LET/.apply). Giá trị gán lỗi / callee
+    /// không phải lambda / thừa đối số / đối số lỗi → nil để đường
+    /// thường trả lỗi đúng hợp đồng; thân không phải cửa sổ → nil.
+    private func branchOffsetWindow(of expr: FormulaExpr, depth: Int = 0) throws -> (sheet: String, range: CellRange, grid: [[CellValue]])? {
+        guard depth < 8 else { return nil }
+        // M7 lát 228: lời gọi LAMBDA qua tên giữ lambda (`Lam(...)` →
+        // `.call`) — chuẩn hoá về `.apply` để nhánh `.apply` dưới theo
+        // được cửa sổ của thân đã ràng buộc tham số (như `spillWindow`
+        // / `lambdaEndpoint` từ lát 227).
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return try branchOffsetWindow(of: f, depth: depth + 1)
+        }
+        switch expr {
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let branch = selectedBranch(of: expr) else { return nil }
+            if case .call(let bfname, let bfargs) = branch, bfname.uppercased() == "OFFSET", bfargs.count >= 3,
+               let ep = try offsetSpillEndpoint(bfargs, depth: depth + 1) {
+                let v = eval(.call("OFFSET", bfargs))
+                if case .scalar(let cv) = v, case .error = cv { throw Abort(value: cv) }
+                guard case .array(let grid) = v else { return nil }
+                return (ep.sheet, ep.range, grid)
+            }
+            return try branchOffsetWindow(of: branch, depth: depth + 1)
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            // M7 lát 212: nhánh được chọn là LET mà biến giữ cửa sổ
+            // OFFSET trên tràn — `IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0)`
+            // trả chính vùng đã dịch của biến nên `:` lập được vùng như
+            // OFFSET viết thẳng. Cửa sổ của LET là cửa sổ của thân trong
+            // môi trường đã gán: gán các biến như `letCall`/`letEndpoint`
+            // (ghi neo/cửa sổ song song với giá trị gán — tràn một sheet,
+            // cửa sổ, tràn 3D — một biến chỉ giữ một trong năm ngăn, còn
+            // lại xóa), rồi theo cửa sổ của thân trong bộ đánh giá con. Nhờ
+            // đó cả nhánh IF chọn LET giữ cửa sổ lẫn LET gán bằng LET
+            // lồng nhau / lời gọi LAMBDA trả cửa sổ (`letEndpoint` cũng
+            // theo cửa sổ qua hàm này khi gán) đều thấy cửa sổ. Giá trị
+            // gán lỗi → nil để đường thường trả lỗi đúng hợp đồng (giá
+            // trị đã tính xong trước khi ghi cửa sổ); số đối số sai /
+            // tên gán không phải `.name` → nil để đường thường cho
+            // #VALUE!; thân không phải cửa sổ → nil.
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return nil }
+            var sub = self
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return nil }
+                let v = sub.eval(fargs[i + 1])
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                let key = n.uppercased()
+                if let w = sub.threeDSpillWindows(of: fargs[i + 1]) {
+                    sub.spillWindows3D[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = sub.spillWindow(of: fargs[i + 1]) {
+                    sub.spillWindows[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = sub.branchSpillAnchor(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillAnchors[key] = a
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = sub.threeDSpillAnchor(of: fargs[i + 1]) {
+                    sub.spillAnchors3D[key] = a3
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = sub.threeDSpillWindowError(of: fargs[i + 1]) {
+                    sub.spillWindowErrors3D[key] = e
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                } else if let w = try? sub.branchOffsetWindow(of: fargs[i + 1], depth: depth + 1) {
+                    // M7 lát 212: giá trị gán là LET lồng nhau / lời gọi
+                    // LAMBDA / nhánh IF chọn LET/LAMBDA trả cửa sổ OFFSET
+                    // trên tràn — năm đường trên đều nil vì `spillWindow`
+                    // không theo LET/.apply và cửa sổ không có neo; theo
+                    // cửa sổ qua chính hàm này rồi ghi vào `spillWindows`
+                    // (cùng ngăn với `spillWindow`). Giá trị đã tính xong
+                    // không lỗi nên `try?` nuốt lỗi ở đây là an toàn —
+                    // đường thường đã trả lỗi đúng hợp đồng khi tính giá trị.
+                    sub.spillWindows[key] = (w.sheet, w.range)
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else {
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                sub.env[key] = v
+                i += 2
+            }
+            return try sub.branchOffsetWindow(of: fargs[fargs.count - 1], depth: depth + 1)
+        case .apply(let callee, let argExprs):
+            // M7 lát 212: nhánh được chọn là lời gọi LAMBDA trả cửa sổ
+            // OFFSET trên tràn — `IF(TRUE,LAMBDA(v,v)(OFFSET(AC1#,1,0)),0)`
+            // trả chính vùng đã dịch của tham số nên `:` lập được vùng như
+            // OFFSET viết thẳng. Cửa sổ của lời gọi là cửa sổ của thân
+            // trong môi trường đã ràng buộc tham số: tính callee thành giá
+            // trị lambda rồi ràng buộc như `lambdaEndpoint`/
+            // `branchSpillAnchor` (giá trị đã tính vào `env` của bộ đánh
+            // giá con + neo/cửa sổ song song — cửa sổ của đối số là LET
+            // lồng nhau / lời gọi LAMBDA / nhánh chọn LET/LAMBDA trả cửa
+            // sổ thì theo qua chính hàm này, sau `spillWindow` và chỉ khi
+            // đối số không giữ neo tràn), rồi theo cửa sổ của thân. Nhờ
+            // đó cả nhánh IF chọn lời gọi LAMBDA lẫn LET gán bằng lời gọi
+            // LAMBDA trả cửa sổ (qua đường thứ sáu ở nhánh LET trên) đều
+            // thấy cửa sổ. Callee không phải lambda / thừa đối số / đối
+            // số lỗi → nil để đường thường trả lỗi đúng hợp đồng; thân
+            // không phải cửa sổ → nil. Đệ quy LET/LAMBDA lồng nhau chặn
+            // bởi `depth < 8` như các chuỗi khác.
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+            guard argExprs.count <= params.count else { return nil }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0, depth: depth + 1) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.enumerated().map { (idx, a) -> (sheet: String, range: CellRange)? in
+                if let w = spillWindow(of: a) { return w }
+                if anchors[idx] != nil { return nil }
+                return (try? branchOffsetWindow(of: a, depth: depth + 1)).map { ($0.sheet, $0.range) }
+            }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var sub = self
+            sub.lambdaDepth += 1
+            sub.env = captured
+            sub.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { sub.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+            }
+            sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+            }
+            sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+            }
+            sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+            }
+            sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+            return try sub.branchOffsetWindow(of: body, depth: depth + 1)
+        case .call(let fname, let fargs) where fname.uppercased() == "OFFSET" && fargs.count >= 3:
+            // M7 lát 212: thân LET/LAMBDA (hay nhánh được chọn) là OFFSET
+            // trên tràn/biến giữ tràn — `LET(v,AC1#,OFFSET(v,1,0))` hay
+            // `LAMBDA(v,OFFSET(v,1,0))(AC1#)` trả vùng đã dịch của biến
+            // nên `:` lập được vùng như OFFSET viết thẳng; `eval` của
+            // thân trong bộ đánh giá con trả `.array` nên đường `eval`
+            // cuối không thấy tham chiếu. OFFSET trên vùng thường trả nil
+            // ở đây (`offsetSpillEndpoint` nil) để đường thường xử lý
+            // `.ref`; lỗi lan nguyên vẹn như OFFSET trực tiếp.
+            guard let ep = try offsetSpillEndpoint(fargs, depth: depth + 1) else { return nil }
+            let v = eval(.call("OFFSET", fargs))
+            if case .scalar(let cv) = v, case .error = cv { throw Abort(value: cv) }
+            guard case .array(let grid) = v else { return nil }
+            return (ep.sheet, ep.range, grid)
+        case .call(let fname, _) where fname.uppercased() == "TRIMRANGE":
+            // M7 lát 228: thân LET/LAMBDA (hay nhánh được chọn) là
+            // TRIMRANGE trên tràn/cửa sổ — `LAMBDA(v,TRIMRANGE(v))(
+            // TRIMRANGE(S1!A1#))` hay qua tên `Lam(...)` (đã chuẩn hoá
+            // về `.apply` ở đầu hàm) trả chính vùng đã cắt của tham số
+            // nên `:` lập được vùng như TRIMRANGE viết thẳng; `eval`
+            // của thân trả `.array` nên đường `eval` cuối không thấy
+            // tham chiếu. Cửa sổ lấy qua `spillWindow` (đã theo
+            // TRIMRANGE từ lát 220), lưới lấy qua `eval`. TRIMRANGE
+            // trên vùng thường / mảng → nil để đường thường xử lý
+            // (TRIMRANGE trên vùng thường vốn trả `.ref`); lỗi lan
+            // nguyên vẹn như TRIMRANGE trực tiếp.
+            guard let w = spillWindow(of: expr) else { return nil }
+            let v = eval(expr)
+            if case .scalar(let cv) = v, case .error = cv { throw Abort(value: cv) }
+            guard case .array(let grid) = v else { return nil }
+            return (w.sheet, w.range, grid)
+        default:
+            return try spillRange(expr, depth: depth + 1)
+        }
+    }
+
+    /// Đầu mút INDEX đã chọn trên tràn (M7 lát 205): `INDEX(tràn,0,1)`
+    /// là tham chiếu cả cột/hàng của lưới tràn (lát 202 khóa làm đối số
+    /// hồi quy qua `rangeEndpoint`) nên OFFSET nhận nó như tham chiếu —
+    /// trực tiếp, qua nhánh IF/IFS/SWITCH/CHOOSE được chọn (kể cả lồng
+    /// nhau), hay qua tên có công thức là INDEX/nhánh INDEX (theo chuỗi
+    /// bí danh qua `nameSpillCallFormula`, tối đa 8 lớp). Trả nil khi
+    /// không phải INDEX trên tràn (INDEX trên vùng thường → đường `eval`
+    /// thường xử lý `.ref`; INDEX trên mảng trực tiếp → nil để đường
+    /// thường cho #VALUE! như Excel). Lỗi của INDEX/nhánh lan nguyên vẹn
+    /// qua `rangeEndpoint` (vượt lưới → #REF!, neo bị chặn → #SPILL!,
+    /// neo không tràn → #VALUE!); điều kiện/khóa lỗi → nil để đường
+    /// thường trả lỗi đúng hợp đồng (nhờ `selectedBranch`).
+    private func branchIndexEndpoint(of expr: FormulaExpr, depth: Int = 0) throws -> RangeEndpoint? {
+        guard depth < 8 else { return nil }
+        switch expr {
+        case .call(let fname, _) where fname.uppercased() == "INDEX":
+            return try rangeEndpoint(expr, depth: depth)
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let branch = selectedBranch(of: expr) else { return nil }
+            return try branchIndexEndpoint(of: branch, depth: depth + 1)
+        case .name(let n):
+            guard let nf = nameSpillCallFormula(n) else { return nil }
+            return try branchIndexEndpoint(of: nf, depth: depth + 1)
+        case .qualifiedName(let sh, let n):
+            guard let scope = context.resolveSheet(sh),
+                  let nf = nameSpillCallFormula(n, scopeSheet: scope) else { return nil }
+            return try branchIndexEndpoint(of: nf, depth: depth + 1)
+        default:
+            return nil
+        }
+    }
+
+    /// Đầu mút OFFSET đã chọn trên vùng thường (M7 lát 208): `OFFSET`
+    /// trên vùng thường trả `.ref` nên `rangeEndpoint` của chính nó
+    /// cho tham chiếu đã dịch (đường `eval` cuối); OFFSET trên tràn
+    /// cũng qua `rangeEndpoint` (đường `offsetSpillEndpoint`, lát 120).
+    /// Theo nhánh được chọn của IF/IFS/SWITCH/CHOOSE (kể cả lồng nhau),
+    /// hay qua tên có công thức là OFFSET/nhánh OFFSET (theo chuỗi bí
+    /// danh qua `nameSpillCallFormula`, tối đa 8 lớp). Trả nil khi
+    /// nhánh được chọn không phải OFFSET (INDEX đã có
+    /// `branchIndexEndpoint`, lát 207; tràn trực tiếp đã có
+    /// `spillRange`); lỗi của OFFSET/nhánh lan nguyên vẹn qua
+    /// `rangeEndpoint` (dịch ra khỏi bảng → #REF!, cao/rộng ≤ 0 →
+    /// #VALUE!, neo bị chặn → #SPILL!); điều kiện/khóa lỗi → nil để
+    /// đường thường trả lỗi đúng hợp đồng (nhờ `selectedBranch`).
+    private func branchOffsetEndpoint(of expr: FormulaExpr, depth: Int = 0) throws -> RangeEndpoint? {
+        guard depth < 8 else { return nil }
+        switch expr {
+        case .call(let fname, _) where fname.uppercased() == "OFFSET":
+            return try rangeEndpoint(expr, depth: depth)
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let branch = selectedBranch(of: expr) else { return nil }
+            return try branchOffsetEndpoint(of: branch, depth: depth + 1)
+        case .name(let n):
+            guard let nf = nameSpillCallFormula(n) else { return nil }
+            return try branchOffsetEndpoint(of: nf, depth: depth + 1)
+        case .qualifiedName(let sh, let n):
+            guard let scope = context.resolveSheet(sh),
+                  let nf = nameSpillCallFormula(n, scopeSheet: scope) else { return nil }
+            return try branchOffsetEndpoint(of: nf, depth: depth + 1)
+        default:
+            return nil
+        }
+    }
+
+    /// Đầu mút vùng-trực-tiếp đã chọn (M7 lát 209): `IF/IFS/SWITCH/
+    /// CHOOSE` mà nhánh được chọn là một vùng viết thẳng (`A2:A6`),
+    /// một ô (`A2`), hay một tên/biến giữ tham chiếu — `ifScalarCond`
+    /// (lát 117, "IF-nhanh") trải `.ref` của nhánh thành `.array` nên
+    /// đường `eval` cuối không thấy tham chiếu → #VALUE!; `spillRange`
+    /// cũng nil vì nhánh không phải tràn, `branchIndexEndpoint`/
+    /// `branchOffsetEndpoint` cũng nil vì nhánh không phải INDEX/OFFSET.
+    /// Nay theo đầu mút vùng của nhánh được chọn qua hàm này: vùng/ô
+    /// viết thẳng đi đường `rangeEndpoint` (đường `eval` cuối trả
+    /// `.ref`); tên có công thức là vùng trần theo qua
+    /// `context.definedNameExpr` (tên là IF-nhánh-vùng thì đệ quy qua
+    /// chính hàm này; tên là INDEX/OFFSET thì nil để đường riêng xử
+    /// lý); biến LET/LAMBDA giữ tham chiếu theo qua `env` (giá trị đã
+    /// tính là `.ref`, đọc thẳng không tính lại); tên có định rõ sheet
+    /// theo phạm vi sheet đó. Trả nil khi nhánh được chọn không phải
+    /// vùng/tham chiếu; lỗi của nhánh lan nguyên vẹn qua `rangeEndpoint`
+    /// (điều kiện/khóa lỗi → nil để đường thường trả lỗi đúng hợp đồng
+    /// nhờ `selectedBranch`).
+    private func branchRangeEndpoint(of expr: FormulaExpr, depth: Int = 0) throws -> RangeEndpoint? {
+        guard depth < 8 else { return nil }
+        switch expr {
+        case .range, .cell:
+            return try rangeEndpoint(expr, depth: depth)
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let branch = selectedBranch(of: expr) else { return nil }
+            return try branchRangeEndpoint(of: branch, depth: depth + 1)
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            // M7 lát 211: nhánh được chọn là LET mà biến giữ vùng thường
+            // — `IF(TRUE,LET(v,A2:A6,v),0)` trả chính tham chiếu của biến
+            // nên `:` lập được vùng như vùng viết thẳng. Đầu mút vùng của
+            // LET là đầu mút của thân trong môi trường đã gán: gán các
+            // biến như `letEndpoint` (giá trị đã tính vào `env` + neo/cửa
+            // sổ song song — để thân là LET/LAMBDA lồng nhau hay nhánh
+            // chọn biến giữ tràn vẫn theo được qua đường tràn), rồi theo
+            // đầu mút của thân trong bộ đánh giá con. Biến giữ tràn thì
+            // thân trả `.array` nên `.name` dưới trả nil — đường tràn
+            // (`spillRange`/`branchSpillAnchor`, cùng lát) đã bắt trước.
+            // Giá trị gán lỗi → nil để đường thường trả lỗi đúng hợp
+            // đồng; số đối số sai / tên gán không phải `.name` → nil.
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return nil }
+            var subLet = self
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return nil }
+                let v = subLet.eval(fargs[i + 1])
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                let key = n.uppercased()
+                if let w = subLet.threeDSpillWindows(of: fargs[i + 1]) {
+                    subLet.spillWindows3D[key] = w
+                    subLet.spillAnchors.removeValue(forKey: key)
+                    subLet.spillAnchors3D.removeValue(forKey: key)
+                    subLet.spillWindows.removeValue(forKey: key)
+                    subLet.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = subLet.spillWindow(of: fargs[i + 1]) {
+                    subLet.spillWindows[key] = w
+                    subLet.spillAnchors.removeValue(forKey: key)
+                    subLet.spillAnchors3D.removeValue(forKey: key)
+                    subLet.spillWindows3D.removeValue(forKey: key)
+                    subLet.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = subLet.branchSpillAnchor(of: fargs[i + 1], depth: depth + 1) {
+                    subLet.spillAnchors[key] = a
+                    subLet.spillAnchors3D.removeValue(forKey: key)
+                    subLet.spillWindows3D.removeValue(forKey: key)
+                    subLet.spillWindows.removeValue(forKey: key)
+                    subLet.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = subLet.threeDSpillAnchor(of: fargs[i + 1]) {
+                    subLet.spillAnchors3D[key] = a3
+                    subLet.spillAnchors.removeValue(forKey: key)
+                    subLet.spillWindows3D.removeValue(forKey: key)
+                    subLet.spillWindows.removeValue(forKey: key)
+                    subLet.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = subLet.threeDSpillWindowError(of: fargs[i + 1]) {
+                    subLet.spillWindowErrors3D[key] = e
+                    subLet.spillAnchors.removeValue(forKey: key)
+                    subLet.spillAnchors3D.removeValue(forKey: key)
+                    subLet.spillWindows3D.removeValue(forKey: key)
+                    subLet.spillWindows.removeValue(forKey: key)
+                } else {
+                    subLet.spillAnchors.removeValue(forKey: key)
+                    subLet.spillAnchors3D.removeValue(forKey: key)
+                    subLet.spillWindows3D.removeValue(forKey: key)
+                    subLet.spillWindows.removeValue(forKey: key)
+                    subLet.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                subLet.env[key] = v
+                i += 2
+            }
+            return try subLet.branchRangeEndpoint(of: fargs[fargs.count - 1], depth: depth + 1)
+        case .apply(let callee, let argExprs):
+            // M7 lát 211: nhánh được chọn là lời gọi LAMBDA trả vùng
+            // thường — `IF(TRUE,LAMBDA(v,v)(A2:A6),0)` trả chính tham
+            // chiếu của tham số nên `:` lập được vùng như vùng viết
+            // thẳng. Đầu mút vùng của lời gọi là đầu mút của thân trong
+            // môi trường đã ràng buộc tham số như `lambdaEndpoint` (giá
+            // trị đã tính vào `env` của bộ đánh giá con + neo/cửa sổ
+            // song song). Tham số giữ tràn thì thân trả `.array` nên
+            // `.name` dưới trả nil — đường tràn đã bắt trước. Callee
+            // không phải lambda / thừa đối số / đối số lỗi → nil để
+            // đường thường trả lỗi đúng hợp đồng.
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+            guard argExprs.count <= params.count else { return nil }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0, depth: depth + 1) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.map { spillWindow(of: $0) }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var subLam = self
+            subLam.lambdaDepth += 1
+            subLam.env = captured
+            subLam.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { subLam.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { subLam.spillAnchors[p] = a } else { subLam.spillAnchors.removeValue(forKey: p) }
+            }
+            subLam.spillAnchors = subLam.spillAnchors.filter { subLam.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { subLam.spillAnchors3D[p] = a } else { subLam.spillAnchors3D.removeValue(forKey: p) }
+            }
+            subLam.spillAnchors3D = subLam.spillAnchors3D.filter { subLam.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { subLam.spillWindows3D[p] = w } else { subLam.spillWindows3D.removeValue(forKey: p) }
+            }
+            subLam.spillWindows3D = subLam.spillWindows3D.filter { subLam.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { subLam.spillWindows[p] = w } else { subLam.spillWindows.removeValue(forKey: p) }
+            }
+            subLam.spillWindows = subLam.spillWindows.filter { subLam.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { subLam.spillWindowErrors3D[p] = e } else { subLam.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            subLam.spillWindowErrors3D = subLam.spillWindowErrors3D.filter { subLam.env[$0.key] != nil }
+            return try subLam.branchRangeEndpoint(of: body, depth: depth + 1)
+        case .name(let n):
+            // Biến LET/LAMBDA giữ tham chiếu — `env` giữ giá trị đã
+            // tính (`.ref` khi gán OFFSET/vùng trên vùng thường).
+            if let v = env[n.uppercased()], case .ref(let sh, let range) = v {
+                return RangeEndpoint(sheet: sh, range: range, spillRange: nil, spillGrid: nil)
+            }
+            // Tên có công thức là vùng trần / IF-nhánh-vùng / bí danh tên.
+            if let e = context.definedNameExpr(n.uppercased()) {
+                return try branchRangeEndpoint(of: e, depth: depth + 1)
+            }
+            return nil
+        case .qualifiedName(let sh, let n):
+            guard let scope = context.resolveSheet(sh),
+                  let e = context.definedNameExpr(scopeSheet: scope, name: n.uppercased()) else { return nil }
+            return try branchRangeEndpoint(of: e, depth: depth + 1)
+        default:
+            return nil
+        }
+    }
+
+    /// Đầu mút TRIMRANGE đã chọn (M7 lát 223): `IF/IFS/SWITCH/CHOOSE`
+    /// mà nhánh được chọn là TRIMRANGE trên tràn/cửa sổ một sheet —
+    /// `ifScalarCond` (lát 117, "IF-nhánh") trải `.array` của TRIMRANGE
+    /// thành giá trị nên đường `eval` cuối không thấy tham chiếu →
+    /// #VALUE!; `spillRange` cũng nil vì TRIMRANGE không phải tràn trực
+    /// tiếp. Nay theo đầu mút TRIMRANGE của nhánh được chọn qua hàm này:
+    /// TRIMRANGE trực tiếp đi đường `rangeEndpoint` (nhánh TRIMRANGE,
+    /// lát 220 — cắt rìa trên lưới đọc lại); nhánh lồng nhau theo qua
+    /// `selectedBranch`; tên có công thức là TRIMRANGE/nhánh-TRIMRANGE
+    /// theo qua `nameSpillCallFormula`; LET giữ TRIMRANGE / lời gọi
+    /// LAMBDA trả TRIMRANGE theo qua `letEndpoint`/`lambdaEndpoint`
+    /// như các đường `:` đã có (lát 209/210/214). Trả nil khi nhánh
+    /// được chọn không phải TRIMRANGE (nhánh là 0/vô hướng → `:` trả
+    /// #VALUE! như Excel); lỗi của TRIMRANGE/nhánh lan nguyên vẹn qua
+    /// `rangeEndpoint` (neo bị chặn → #SPILL!, neo không tràn →
+    /// #VALUE!); điều kiện/khóa lỗi → nil để đường thường trả lỗi đúng
+    /// hợp đồng (nhờ `selectedBranch`).
+    private func branchTrimRangeEndpoint(of expr: FormulaExpr, depth: Int = 0) throws -> RangeEndpoint? {
+        guard depth < 8 else { return nil }
+        switch expr {
+        case .call(let fname, _) where fname.uppercased() == "TRIMRANGE":
+            return try rangeEndpoint(expr, depth: depth)
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let branch = selectedBranch(of: expr) else { return nil }
+            return try branchTrimRangeEndpoint(of: branch, depth: depth + 1)
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return nil }
+            return try letEndpoint(fargs, depth: depth + 1)
+        case .call where lambdaCallForm(expr) != nil:
+            // M7 lát 228: đầu mút `:` là lời gọi LAMBDA qua tên giữ
+            // lambda (`Lam(...)` → `.call`) — `lambdaEndpoint` đã nhận
+            // `.call` qua `lambdaCallForm` từ lát 227 nên theo thẳng
+            // qua đó; tên hàm có sẵn không lọt vì `lambdaCallForm` chỉ
+            // nhận tên thật sự giữ lambda.
+            return try lambdaEndpoint(expr, depth: depth + 1)
+        case .apply:
+            return try lambdaEndpoint(expr, depth: depth + 1)
+        case .name(let n):
+            guard let nf = nameSpillCallFormula(n) else { return nil }
+            return try branchTrimRangeEndpoint(of: nf, depth: depth + 1)
+        case .qualifiedName(let sh, let n):
+            guard let scope = context.resolveSheet(sh),
+                  let nf = nameSpillCallFormula(n, scopeSheet: scope) else { return nil }
+            return try branchTrimRangeEndpoint(of: nf, depth: depth + 1)
+        default:
+            return nil
+        }
+    }
+
+    /// Lưới của vùng INDEX đã chọn trên tràn (M7 lát 205): cắt từ lưới
+    /// tràn của neo theo vùng đã chọn — `rangeEndpoint` giữ nguyên vùng
+    /// tràn + lưới neo để `:` trải giá trị (lát 119), còn lưới của vùng
+    /// đã chọn phải cắt theo vị trí tương đối với neo (vd. INDEX chọn
+    /// hàng 2 của tràn 5 hàng thì lưới chỉ có hàng đó); ô đã chọn nằm
+    /// ngoài vùng tràn (vd. INDEX trên cửa sổ OFFSET tràn ra ngoài lưới
+    /// neo) đọc từ ô thật qua `spillOverlay` như `offsetWindowValue`.
+    /// Trả nil khi INDEX không trên tràn (`spillGrid == nil` — vùng
+    /// thường đi đường `eval`, mảng trực tiếp → #VALUE! như Excel).
+    private func indexSpillWindowGrid(_ ep: RangeEndpoint) -> [[CellValue]]? {
+        guard let spillRange = ep.spillRange, let spillGrid = ep.spillGrid else { return nil }
+        let overlay = spillOverlay(sheet: ep.sheet, range: ep.range)
+        var out: [[CellValue]] = []
+        out.reserveCapacity(ep.range.end.row - ep.range.start.row + 1)
+        for row in ep.range.start.row...ep.range.end.row {
+            var line: [CellValue] = []
+            line.reserveCapacity(ep.range.end.column - ep.range.start.column + 1)
+            for col in ep.range.start.column...ep.range.end.column {
+                let gr = row - spillRange.start.row, gc = col - spillRange.start.column
+                if gr >= 0, gr < spillGrid.count, gc >= 0, gc < (spillGrid.first?.count ?? 0) {
+                    line.append(spillGrid[gr][gc])
+                } else {
+                    let ref = CellReference(column: col, row: row)
+                    line.append(overlay[ref] ?? context.cellValue(sheet: ep.sheet, ref: ref))
+                }
+            }
+            out.append(line)
+        }
+        return out
+    }
+
+    /// Cửa sổ + lưới của một lời gọi OFFSET trên tràn (M7 lát 206) —
+    /// OFFSET(INDEX(tràn,...),...) hay OFFSET(tên OFFSET(INDEX),...)
+    /// — `offsetSpillEndpoint` cho vùng đã dịch (lát 120/205 đã theo
+    /// được INDEX làm neo), `eval` cho lưới đã dịch (đường `offset`
+    /// đã tính được OFFSET(INDEX) từ lát 205). Trả nil khi không phải
+    /// OFFSET trên tràn (OFFSET trên vùng thường → `.ref`, đường thường
+    /// xử lý); lỗi của OFFSET trong lan nguyên vẹn qua
+    /// `offsetSpillEndpoint` / `eval` (vượt lưới → #REF!, neo bị chặn
+    /// → #SPILL!, cao/rộng ≤ 0 → #VALUE!). Dùng để OFFSET ngoài dịch
+    /// tiếp cửa sổ đã dịch khi `flattenNestedSpillOffset` không gộp
+    /// được vì neo trong là INDEX (lát 121 chỉ gộp được neo tràn
+    /// trực tiếp / tên OFFSET neo tràn).
+    /// Công thức tên cho cửa sổ TRIMRANGE một sheet (M7 lát 221):
+    /// TRIMRANGE trực tiếp, hay LET mà giá trị gán / thân (đệ quy) là
+    /// TRIMRANGE — dùng để phân biệt với tên OFFSET/INDEX/IF (đã có
+    /// đường riêng trong `offset()`) khi dịch qua `offsetWindowValue`.
+    /// M7 lát 222: lời gọi LAMBDA trả TRIMRANGE cũng tính —
+    /// `LAMBDA(v,TRIMRANGE(v))(TRIMRANGE(S1!A1#))` hay
+    /// `LAMBDA(v,TRIMRANGE(OFFSET(v,1,0)))(...)` — thân lambda là
+    /// TRIMRANGE / LET-giữ-TRIMRANGE thì tên là cửa sổ TRIMRANGE một
+    /// sheet (đệ quy qua thân; callee là tên giữ LAMBDA cũng theo được
+    /// qua `eval`). Thân IF-nhánh-TRIMRANGE chưa nhận như helper gốc.
+    /// M7 lát 223: thân là IF/IFS/SWITCH/CHOOSE mà nhánh được chọn là
+    /// TRIMRANGE cũng tính — chỉ nhánh được chọn mới tính (nhánh kia là
+    /// 0/vô hướng → không phải cửa sổ); điều kiện/khóa lỗi → false để
+    /// đường thường trả lỗi đúng hợp đồng (nhờ `selectedBranch`, như
+    /// `spillWindow` đã theo nhánh được chọn).
+    /// M7 lát 224: lời gọi LAMBDA / LET phải RÀNG BUỘC tham số/biến trước
+    /// khi theo thân — trước lát này `.apply` chỉ nhìn thân lambda mà
+    /// không gán đối số nên điều kiện nhánh phụ thuộc tham số (vd.
+    /// `IF(v>0,TRIMRANGE(...),0)` với `v` là tham số) đánh giá lỗi →
+    /// tên không được nhận là cửa sổ TRIMRANGE → OFFSET #VALUE! sai;
+    /// `LET(k,v>0,IF(k,TRIMRANGE(...),0))` cũng vậy vì `k` chưa gán.
+    /// Nay ràng buộc như `spillWindow` (giá trị đã tính vào `env` của bộ
+    /// đánh giá con + neo/cửa sổ song song) rồi mới theo thân; callee
+    /// không phải lambda / thừa đối số / đối số lỗi → false. Kiểm giá trị
+    /// gán là cửa sổ vẫn giữ như cũ (thân trả lại chính biến đó, vd.
+    /// `LET(w,TRIMRANGE(v),w)`), và kiểm đó chạy trước khi gán để lỗi
+    /// của giá trị gán không che cửa sổ đã nhận. Điều kiện là mảng/vùng
+    /// (vd. `v>0` với `v` là vùng tràn) → `selectedBranch` nil → false,
+    /// như Excel: IF mảng trả mảng, không phải tham chiếu nên OFFSET
+    /// #VALUE! qua đường thường.
+    private func isTrimRangeWindowFormula(_ expr: FormulaExpr) -> Bool {
+        switch expr {
+        case .call(let fname, _) where fname.uppercased() == "TRIMRANGE":
+            return true
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return false }
+            var sub = self
+            var i = 1
+            while i < fargs.count - 1 {
+                if sub.isTrimRangeWindowFormula(fargs[i]) { return true }
+                guard case .name(let n) = fargs[i - 1] else { return false }
+                let v = sub.eval(fargs[i])
+                if case .scalar(let cv) = v, case .error = cv { return false }
+                let key = n.uppercased()
+                if let w = sub.threeDSpillWindows(of: fargs[i]) {
+                    sub.spillWindows3D[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = sub.spillWindow(of: fargs[i]) {
+                    sub.spillWindows[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = sub.branchSpillAnchor(of: fargs[i]) {
+                    sub.spillAnchors[key] = a
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = sub.threeDSpillAnchor(of: fargs[i]) {
+                    sub.spillAnchors3D[key] = a3
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = sub.threeDSpillWindowError(of: fargs[i]) {
+                    sub.spillWindowErrors3D[key] = e
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                } else {
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                sub.env[key] = v
+                i += 2
+            }
+            return sub.isTrimRangeWindowFormula(fargs[fargs.count - 1])
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let branch = selectedBranch(of: expr) else { return false }
+            return isTrimRangeWindowFormula(branch)
+        case .apply(let callee, let argExprs):
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return false }
+            guard argExprs.count <= params.count else { return false }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return false }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.map { spillWindow(of: $0) }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var sub = self
+            sub.lambdaDepth += 1
+            sub.env = captured
+            sub.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { sub.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+            }
+            sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+            }
+            sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+            }
+            sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+            }
+            sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+            return sub.isTrimRangeWindowFormula(body)
+        default:
+            return false
+        }
+    }
+
+    private func offsetCallWindow(of expr: FormulaExpr, depth: Int = 0) throws -> (sheet: String, range: CellRange, grid: [[CellValue]])? {
+        guard case .call(let fname, let fargs) = expr, fname.uppercased() == "OFFSET", fargs.count >= 3 else { return nil }
+        guard let ep = try offsetSpillEndpoint(fargs, depth: depth) else { return nil }
+        let v = eval(.call("OFFSET", fargs))
+        if case .scalar(let cv) = v, case .error = cv { throw Abort(value: cv) }
+        guard case .array(let grid) = v else { return nil }
+        return (ep.sheet, ep.range, grid)
+    }
+
+    /// Cửa sổ một sheet của một biểu thức gán cho biến LET / tham số
+    /// LAMBDA (M7 lát 203) — OFFSET trên tràn (trực tiếp, qua nhánh
+    /// IF/IFS/SWITCH/CHOOSE được chọn, qua tên có công thức OFFSET/
+    /// IF-nhánh-OFFSET), INDEX trên tràn (M7 lát 205 — trực tiếp, qua
+    /// nhánh được chọn, qua tên có công thức INDEX/IF-nhánh-INDEX),
+    /// hoặc biến đã giữ cửa sổ. Trả nil khi không phải
+    /// cửa sổ: tràn trực tiếp đi đường neo `spillAnchors` (lát 114),
+    /// mảng/kết quả hàm đi đường thường. Chỉ gọi SAU khi giá trị đã
+    /// tính xong không lỗi (letCall / applyLambdaValue) nên lỗi trong
+    /// OFFSET/INDEX/nhánh không lan ở đây (`try?` nuốt lỗi của
+    /// `offsetSpillEndpoint`/`rangeEndpoint` — đường thường đã trả lỗi
+    /// đúng hợp đồng khi tính giá trị).
+    func spillWindow(of expr: FormulaExpr, depth: Int = 0) -> (sheet: String, range: CellRange)? {
+        guard depth < 8 else { return nil }
+        // M7 lát 227: lời gọi LAMBDA qua tên (`Lam(...)` → `.call`) —
+        // chuẩn hoá về `.apply` để nhánh `.apply` dưới theo được cửa sổ
+        // của thân đã ràng buộc tham số (vd. LET gán bằng `Lam(...)`).
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return spillWindow(of: f, depth: depth + 1)
+        }
+        switch expr {
+        case .name(let n):
+            let key = n.uppercased()
+            if env[key] != nil { return spillWindows[key] }
+            if let nf = nameOffsetFormula(n), case .call(_, let fargs) = nf,
+               let ep = try? offsetSpillEndpoint(fargs, depth: depth + 1) {
+                return (ep.sheet, ep.range)
+            }
+            // M7 lát 214: tên có công thức là LET hay lời gọi LAMBDA trả
+            // cửa sổ OFFSET trên tràn — theo công thức tên như LET/gọi
+            // trực tiếp (đệ quy vào chính hàm này, chặn bởi `depth < 8`
+            // như các chuỗi tên khác); tên IF/INDEX đã theo từ trước.
+            // M7 lát 221: tên có công thức là TRIMRANGE trên tràn/cửa sổ
+            // một sheet cũng theo như vậy (nhánh TRIMRANGE dưới dùng
+            // `rangeEndpoint` + kiểm `spillGrid`).
+            if let nf = nameSpillCallFormula(n) {
+                if case .call(let fname, _) = nf, ["IF", "IFS", "SWITCH", "CHOOSE", "INDEX", "LET", "TRIMRANGE"].contains(fname.uppercased()) {
+                    return spillWindow(of: nf, depth: depth + 1)
+                }
+                if case .apply = nf {
+                    return spillWindow(of: nf, depth: depth + 1)
+                }
+                // M7 lát 277: tên có công thức là lời gọi LAMBDA qua tên
+                // giữ lambda (Win = LamRow(S1!A1#)) — chuẩn hoá về
+                // `.apply` như đầu hàm rồi theo cửa sổ của thân đã ràng
+                // buộc tham số (như lời gọi trực tiếp, lát 227).
+                if let f = lambdaCallForm(nf) {
+                    return spillWindow(of: f, depth: depth + 1)
+                }
+            }
+            return nil
+        case .qualifiedName(let sh, let n):
+            guard let scope = context.resolveSheet(sh) else { return nil }
+            if let nf = nameOffsetFormula(n, scopeSheet: scope), case .call(_, let fargs) = nf,
+               let ep = try? offsetSpillEndpoint(fargs, depth: depth + 1) {
+                return (ep.sheet, ep.range)
+            }
+            // M7 lát 214: tên có định rõ sheet mà công thức là LET hay
+            // lời gọi LAMBDA trả cửa sổ — như nhánh `.name` trên.
+            // M7 lát 221: thêm TRIMRANGE như nhánh `.name`.
+            // M7 lát 277: thêm lời gọi LAMBDA qua tên như nhánh `.name`.
+            if let nf = nameSpillCallFormula(n, scopeSheet: scope) {
+                if case .call(let fname, _) = nf, ["IF", "IFS", "SWITCH", "CHOOSE", "INDEX", "LET", "TRIMRANGE"].contains(fname.uppercased()) {
+                    return spillWindow(of: nf, depth: depth + 1)
+                }
+                if case .apply = nf {
+                    return spillWindow(of: nf, depth: depth + 1)
+                }
+                if let f = lambdaCallForm(nf) {
+                    return spillWindow(of: f, depth: depth + 1)
+                }
+            }
+            return nil
+        case .call(let fname, let fargs) where fname.uppercased() == "OFFSET" && fargs.count >= 3:
+            guard let ep = try? offsetSpillEndpoint(fargs, depth: depth + 1) else { return nil }
+            return (ep.sheet, ep.range)
+        case .call(let fname, _) where fname.uppercased() == "INDEX":
+            // M7 lát 205: biến LET/LAMBDA giữ INDEX trên tràn —
+            // INDEX(...,0,...) là tham chiếu cả cột/hàng của lưới tràn
+            // (lát 202) nên biến giữ vùng đã chọn như giữ cửa sổ OFFSET
+            // (lát 203); INDEX trên vùng thường / mảng → nil (giá trị đã
+            // tính là .ref/.array, đường thường xử lý).
+            guard let ep = try? rangeEndpoint(expr, depth: depth), ep.spillGrid != nil else { return nil }
+            return (ep.sheet, ep.range)
+        case .call(let fname, _) where fname.uppercased() == "TRIMRANGE":
+            // M7 lát 220: biến LET/LAMBDA giữ TRIMRANGE trên tràn/cửa sổ
+            // một sheet — `LET(vung,TRIMRANGE(S1!A1#),vung)` giữ chính
+            // vùng đã cắt của biến nên `letEndpoint` ghi được cửa sổ qua
+            // hàm này (như nhánh INDEX trên); TRIMRANGE trên vùng thường
+            // / mảng → `rangeEndpoint` trả đầu mút không có `spillGrid`
+            // nên nil để đường `eval` thường xử lý (TRIMRANGE trên vùng
+            // thường vốn trả `.ref`).
+            guard let ep = try? rangeEndpoint(expr, depth: depth), ep.spillGrid != nil else { return nil }
+            return (ep.sheet, ep.range)
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let branch = selectedBranch(of: expr) else { return nil }
+            return spillWindow(of: branch, depth: depth + 1)
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            // M7 lát 213: LET mà biến giữ cửa sổ OFFSET trên tràn —
+            // `LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v)` hay
+            // `LET(v,LET(w,OFFSET(AC1#,1,0),w),v)` giữ chính vùng đã
+            // dịch của biến nên `letEndpoint` (đầu mút `:` là LET trực
+            // tiếp, không qua IF) ghi được cửa sổ qua hàm này. Cửa sổ
+            // của LET là cửa sổ của thân trong môi trường đã gán: gán
+            // các biến như `letCall`/`letEndpoint` (ghi neo/cửa sổ song
+            // song với giá trị gán — tràn một sheet, cửa sổ, tràn 3D —
+            // một biến chỉ giữ một trong năm, còn lại xóa), rồi theo cửa
+            // sổ của thân trong bộ đánh giá con. Giá trị gán là LET lồng
+            // nhau / lời gọi LAMBDA trả cửa sổ thì theo qua đệ quy
+            // (chính hàm này nay theo LET/.apply); giá trị gán lỗi → nil
+            // để đường thường trả lỗi đúng hợp đồng; số đối số sai /
+            // tên gán không phải `.name` → nil; thân không phải cửa sổ
+            // → nil. Đệ quy LET/LAMBDA lồng nhau chặn bởi `depth < 8`
+            // như các chuỗi khác.
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return nil }
+            var sub = self
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return nil }
+                let v = sub.eval(fargs[i + 1])
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                let key = n.uppercased()
+                if let w = sub.threeDSpillWindows(of: fargs[i + 1]) {
+                    sub.spillWindows3D[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = sub.spillWindow(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillWindows[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = sub.branchSpillAnchor(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillAnchors[key] = a
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = sub.threeDSpillAnchor(of: fargs[i + 1]) {
+                    sub.spillAnchors3D[key] = a3
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = sub.threeDSpillWindowError(of: fargs[i + 1]) {
+                    sub.spillWindowErrors3D[key] = e
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                } else {
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                sub.env[key] = v
+                i += 2
+            }
+            return sub.spillWindow(of: fargs[fargs.count - 1], depth: depth + 1)
+        case .apply(let callee, let argExprs):
+            // M7 lát 213: lời gọi LAMBDA trả cửa sổ OFFSET trên tràn —
+            // `LAMBDA(w,w)(OFFSET(AC1#,1,0))` hay
+            // `LAMBDA(w,OFFSET(w,1,0))(AC1#)` trả chính vùng đã dịch của
+            // tham số/thân nên `letEndpoint` ghi được cửa sổ qua hàm này
+            // khi LET gán bằng lời gọi. Cửa sổ của lời gọi là cửa sổ của
+            // thân trong môi trường đã ràng buộc tham số: tính callee
+            // thành giá trị lambda rồi ràng buộc như `lambdaEndpoint`/
+            // `branchSpillAnchor` (giá trị đã tính vào `env` của bộ
+            // đánh giá con + neo/cửa sổ song song), rồi theo cửa sổ của
+            // thân. Callee không phải lambda / thừa đối số / đối số lỗi
+            // → nil để đường thường trả lỗi đúng hợp đồng; thân không
+            // phải cửa sổ → nil.
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+            guard argExprs.count <= params.count else { return nil }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0, depth: depth + 1) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.map { spillWindow(of: $0) }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var sub = self
+            sub.lambdaDepth += 1
+            sub.env = captured
+            sub.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { sub.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+            }
+            sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+            }
+            sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+            }
+            sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+            }
+            sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+            return sub.spillWindow(of: body, depth: depth + 1)
+        default:
+            return nil
+        }
+    }
+
+    /// Một đối số hồi quy có phải tham chiếu vùng không (M7 lát 201):
+    /// mở rộng isSpillRefExpr (tràn trực tiếp / tên LET giữ neo /
+    /// INDIRECT("D1#"), lát 191/197) thêm nhánh IF/IFS/SWITCH/CHOOSE
+    /// chọn tràn (branchSpillAnchor, lát 200) và OFFSET trên tràn
+    /// (offsetSpillEndpoint, lát 120/121 — kể cả OFFSET trên nhánh
+    /// IF/IFS/SWITCH/CHOOSE chọn tràn, mà spillRange chưa theo nhánh
+    /// IF nên kiểm riêng qua branchSpillAnchor của đối số đầu). Các
+    /// dạng này trả về tham chiếu/cửa sổ của lưới tràn nên ô chữ/logic/
+    /// rỗng trong lưới bị bỏ cùng cặp như vùng thường ở pairedNumbers /
+    /// regressionData thay vì #VALUE!. Chỉ dùng ở hai nơi đọc dữ liệu
+    /// hồi quy; không đổi spillAnchor(of:) để không chạm OFFSET/ROW/
+    /// SHEET/... Dùng try? vì lỗi của neo đã lan qua grid()/eval()
+    /// trước khi tới đây (đường thường đã trả lỗi đúng hợp đồng).
+    /// Biểu thức có gốc là tham chiếu cấu trúc của bảng không (M7
+    /// lát 401): trực tiếp, qua tên định nghĩa có công thức là tham
+    /// chiếu cấu trúc, qua nhánh IF/IFS/SWITCH/CHOOSE được chọn,
+    /// qua biến LET/tham số LAMBDA giữ tham chiếu cấu trúc
+    /// (`structuredRefs` khi ràng buộc thật; `vars` khi theo biểu
+    /// thức LET/lời gọi chưa chạy). Tham chiếu cấu trúc là tham
+    /// chiếu vùng thật theo Excel nên họ hồi quy bỏ cặp/quan sát
+    /// chữ/logic/rỗng như vùng thường — trước đây da vùng cấu trúc
+    /// (`.areas`, sheet nil) bị ép như mảng (chữ → #VALUE!, rỗng
+    /// → 0) nên CORREL/SLOPE/LINEST trên `Tbl[[Ten],[Diem]]` sai.
+    func isStructuredRefExpr(_ expr: FormulaExpr, depth: Int = 0, vars: [String: Bool] = [:]) -> Bool {
+        guard depth < 8 else { return false }
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return isStructuredRefExpr(f, depth: depth + 1, vars: vars)
+        }
+        switch expr {
+        case .structuredRef:
+            return true
+        case .name(let n):
+            let key = n.uppercased()
+            if let b = vars[key] { return b }
+            if structuredRefs.contains(key) { return true }
+            if env[key] == nil, let ex = context.definedNameExpr(n) {
+                return isStructuredRefExpr(ex, depth: depth + 1, vars: vars)
+            }
+            return false
+        case .qualifiedName(let sh, let n):
+            guard let s = context.resolveSheet(sh),
+                  let ex = context.definedNameExpr(scopeSheet: s, name: n) else { return false }
+            return isStructuredRefExpr(ex, depth: depth + 1, vars: vars)
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let b = selectedBranch(of: expr) else { return false }
+            return isStructuredRefExpr(b, depth: depth + 1, vars: vars)
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return false }
+            var v = vars
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return false }
+                v[n.uppercased()] = isStructuredRefExpr(fargs[i + 1], depth: depth + 1, vars: v)
+                i += 2
+            }
+            return isStructuredRefExpr(fargs[fargs.count - 1], depth: depth + 1, vars: v)
+        case .apply(let callee, let argExprs):
+            guard case .lambda(let params, let body, _) = eval(callee),
+                  argExprs.count <= params.count else { return false }
+            var v = vars
+            for (p, a) in zip(params, argExprs) {
+                v[p] = isStructuredRefExpr(a, depth: depth + 1, vars: vars)
+            }
+            return isStructuredRefExpr(body, depth: depth + 1, vars: v)
+        default:
+            return false
+        }
+    }
+
+    /// Biểu thức có gốc là giao khoảng trắng của các tham chiếu không
+    /// (M7 lát 408): trực tiếp, qua tên định nghĩa có công thức là
+    /// giao, qua nhánh IF/IFS/SWITCH/CHOOSE được chọn, qua biến
+    /// LET/tham số LAMBDA giữ giao, qua OFFSET/INDEX trên giao.
+    /// Giao là tham chiếu vùng thật theo Excel (lát 342) nên họ hồi
+    /// quy bỏ cặp/quan sát chữ/logic/rỗng như vùng thường — trước
+    /// đây chỉ giao trực tiếp được nhận, giao da vùng chứa cột chữ
+    /// qua LET/CHOOSE/IF/LAMBDA bị ép #VALUE! (giá trị `.areas`,
+    /// sheet nil) thay vì bỏ cặp như giao trực tiếp và như tham
+    /// chiếu cấu trúc qua cùng các đường đó (lát 401).
+    func isIntersectRefExpr(_ expr: FormulaExpr, depth: Int = 0, vars: [String: Bool] = [:]) -> Bool {
+        guard depth < 8 else { return false }
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return isIntersectRefExpr(f, depth: depth + 1, vars: vars)
+        }
+        switch expr {
+        case .spaceIntersect:
+            return multiAreaDescriptor(of: expr) != nil
+        case .union(let parts):
+            return !parts.isEmpty && parts.allSatisfy({
+                isIntersectRefExpr($0, depth: depth + 1, vars: vars)
+                    || isStructuredRefExpr($0, depth: depth + 1, vars: vars)
+            })
+        case .name(let n):
+            let key = n.uppercased()
+            if let b = vars[key] { return b }
+            if intersectRefs.contains(key) { return true }
+            if env[key] == nil, let ex = context.definedNameExpr(n) {
+                return isIntersectRefExpr(ex, depth: depth + 1, vars: vars)
+            }
+            return false
+        case .qualifiedName(let sh, let n):
+            guard let s = context.resolveSheet(sh),
+                  let ex = context.definedNameExpr(scopeSheet: s, name: n) else { return false }
+            return isIntersectRefExpr(ex, depth: depth + 1, vars: vars)
+        case .call(let fname, _) where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
+            guard let b = selectedBranch(of: expr) else { return false }
+            return isIntersectRefExpr(b, depth: depth + 1, vars: vars)
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return false }
+            var v = vars
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return false }
+                v[n.uppercased()] = isIntersectRefExpr(fargs[i + 1], depth: depth + 1, vars: v)
+                i += 2
+            }
+            return isIntersectRefExpr(fargs[fargs.count - 1], depth: depth + 1, vars: v)
+        case .call(let fname, let fargs) where ["OFFSET", "INDEX"].contains(fname.uppercased()):
+            guard let base = fargs.first else { return false }
+            return isIntersectRefExpr(base, depth: depth + 1, vars: vars)
+        case .apply(let callee, let argExprs):
+            guard case .lambda(let params, let body, _) = eval(callee),
+                  argExprs.count <= params.count else { return false }
+            var v = vars
+            for (p, a) in zip(params, argExprs) {
+                v[p] = isIntersectRefExpr(a, depth: depth + 1, vars: vars)
+            }
+            return isIntersectRefExpr(body, depth: depth + 1, vars: v)
+        default:
+            return false
+        }
+    }
+
+    func isRegressionRefExpr(_ expr: FormulaExpr) -> Bool {
+        // M7 lát 401: tham chiếu cấu trúc của bảng là tham chiếu
+        // vùng thật — cặp/quan sát chữ/logic/rỗng bị bỏ như vùng
+        // thường (kể cả da vùng `.areas` xếp chồng).
+        if isStructuredRefExpr(expr) { return true }
+        if isSpillRefExpr(expr) { return true }
+        if branchSpillAnchor(of: expr) != nil { return true }
+        if case .call(let fname, let fargs) = expr, fname.uppercased() == "OFFSET", fargs.count >= 3 {
+            if (try? offsetSpillEndpoint(fargs)) != nil { return true }
+            if branchSpillAnchor(of: fargs[0]) != nil { return true }
+        }
+        // M7 lát 203: nhánh IF/IFS/SWITCH/CHOOSE có nhánh được chọn là
+        // OFFSET trên tràn, tên có công thức là nhánh như vậy, và biến
+        // LET/LAMBDA giữ cửa sổ — `spillRange` nay theo được cả ba nên
+        // cũng là tham chiếu vùng (ô chữ/rỗng bỏ cùng cặp như vùng
+        // thường). Lỗi của neo đã lan qua grid()/eval() trước khi tới
+        // đây nên `try?` nuốt lỗi ở đây là an toàn, như các kiểm tra trên.
+        if (try? spillRange(expr)) != nil { return true }
+        // M7 lát 202: INDEX(...,0,...) trên tràn (trực tiếp, qua nhánh
+        // IF/IFS/SWITCH/CHOOSE, qua biến LET) trả tham chiếu cả cột/hàng
+        // của lưới tràn (rangeEndpoint + indexInRef) nên cũng là vùng;
+        // INDEX trên vùng thường cũng vậy (đúng như Excel — INDEX vùng
+        // trả tham chiếu). INDEX trên mảng trực tiếp → rangeEndpoint nil
+        // nên vẫn đường mảng (chữ → #VALUE!, như lát 201 đã khóa).
+        if case .call(let fname, _) = expr, fname.uppercased() == "INDEX",
+           (try? rangeEndpoint(expr)) != nil { return true }
+        // M7 lát 202: tên định nghĩa có công thức là OFFSET/INDEX/nhánh
+        // trên tràn (xem nameIsRegressionRef).
+        if case .name = expr, nameIsRegressionRef(expr) { return true }
+        if case .qualifiedName = expr, nameIsRegressionRef(expr) { return true }
+        // M7 lát 238: cửa sổ qua tên LAMBDA (một sheet lẫn tràn 3D) cũng
+        // là tham chiếu vùng — ô chữ/rỗng trong cửa sổ bị bỏ cùng cặp như
+        // vùng thường (như `grid()` đã nhận từ lát 236 qua cùng kiểm tra
+        // `spillWindow`/`threeDSpillWindows`); trước đây ô rỗng bị ép
+        // thành 0 nên SLOPE/COVAR/... tính sai (cặp (0,0) lọt vào).
+        if spillWindow(of: expr) != nil || threeDSpillWindows(of: expr) != nil { return true }
+        // M7 lát 342: giao nhau bằng khoảng trắng của các tham chiếu (kể cả
+        // giao tràn 3D) cũng là tham chiếu theo Excel nên họ hồi quy cặp
+        // (SLOPE/INTERCEPT/RSQ/CORREL/STEYX/COVAR/FORECAST qua
+        // pairedNumbers) và hồi quy (TREND/GROWTH/LINEST qua
+        // regressionData) nhận — như grid() đã nhận giao từ lát 334 qua
+        // multiAreaDescriptor; trước đây ô rỗng trong lưới giao bị ép
+        // thành 0 nên SLOPE/... tính sai (cặp (0,0) lọt vào) và lưới
+        // giao 2D bị từ chối #VALUE! thay vì dẹt theo hàng thành một
+        // cột như cửa sổ tràn (lát 238). Hợp nhất "(A,B)" của các tham
+        // chiếu cũng vậy.
+        // M7 lát 408: giao qua tên/nhánh IF/IFS/SWITCH/CHOOSE/biến
+        // LET/tham số LAMBDA/OFFSET/INDEX cũng là tham chiếu (xem
+        // isIntersectRefExpr) — giao da vùng chứa cột chữ qua các
+        // đường đó trước đây bị ép #VALUE! thay vì bỏ cặp.
+        if isIntersectRefExpr(expr) { return true }
+        if case .union(let parts) = expr, !parts.isEmpty,
+           parts.allSatisfy({ isRegressionRefExpr($0) }) { return true }
+        return false
+    }
+
+    /// Tên định nghĩa có phải đối số hồi quy dạng vùng không (M7 lát 202):
+    /// công thức tên là OFFSET trên tràn (`spillRange` của tên, lát 123 —
+    /// kể cả OFFSET trên nhánh IF, nhờ `spillRange` theo nhánh, lát 202),
+    /// tên là tràn trực tiếp (`=D1#`, lát 115), INDEX trên tràn
+    /// (`rangeEndpoint` của công thức tên), hay nhánh IF/IFS/SWITCH/
+    /// CHOOSE chọn tràn (`branchSpillAnchor` của công thức tên, lát 200).
+    /// Theo chuỗi bí danh qua `nameSpillCallFormula` (tối đa 8 lớp); tên
+    /// không phải công thức gọi hàm → false. Chỉ dùng ở isRegressionRefExpr.
+    private func nameIsRegressionRef(_ expr: FormulaExpr) -> Bool {
+        if (try? spillRange(expr)) != nil { return true }
+        let nf: FormulaExpr?
+        switch expr {
+        case .name(let n):
+            nf = nameSpillCallFormula(n)
+        case .qualifiedName(let sh, let n):
+            nf = context.resolveSheet(sh).flatMap { nameSpillCallFormula(n, scopeSheet: $0) }
+        default:
+            return false
+        }
+        guard let formula = nf else { return false }
+        if case .call(let fname, _) = formula, fname.uppercased() == "INDEX",
+           (try? rangeEndpoint(formula)) != nil { return true }
+        if branchSpillAnchor(of: formula) != nil { return true }
+        return false
     }
 
     /// Cửa sổ tràn 3D của một biểu thức gán cho biến LET / tham số LAMBDA
@@ -1506,8 +3809,25 @@ extension FormulaEvaluator {
     /// OFFSET/INDEX); chỉ nhánh được chọn mới đánh giá nên lỗi nhánh
     /// kia không lan.
     func threeDSpillWindows(of expr: FormulaExpr, depth: Int = 0) -> [(sheet: String, range: CellRange)]? {
+        // M7 lát 228: lời gọi LAMBDA qua tên giữ lambda (`Lam(...)` →
+        // `.call`) — chuẩn hoá về `.apply` để nhánh `.apply` dưới theo
+        // được cửa sổ của thân đã ràng buộc tham số (như `spillWindow`
+        // / `lambdaEndpoint` từ lát 227).
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return threeDSpillWindows(of: f, depth: depth + 1)
+        }
         switch expr {
-        case .call(let fname, _) where fname.uppercased() == "OFFSET" || fname.uppercased() == "INDEX":
+        // M7 lát 220: TRIMRANGE trên tràn/cửa sổ tràn 3D cũng là cửa sổ
+        // theo từng sheet — `LET(vung,TRIMRANGE(S1:S3!A1#),vung)`,
+        // `LAMBDA(vung,vung)(TRIMRANGE(...))` hay tên có công thức
+        // TRIMRANGE giữ cửa sổ đã cắt; `threeDSpillRangeEndpoint` (lát
+        // 219) đã cắt rìa trống rồi ánh xạ lại thành cửa sổ theo từng
+        // sheet nên dùng chung đường OFFSET/INDEX ở đây. TRIMRANGE trên
+        // vùng thường / mảng / tràn một sheet → đầu mút nil để
+        // `spillWindow` xử lý như cũ; lỗi của TRIMRANGE trong (neo bị
+        // chặn → #SPILL!, vùng toàn trống → #REF!) lan nguyên vẹn qua
+        // `eval` của giá trị gán ở nơi gọi.
+        case .call(let fname, _) where fname.uppercased() == "OFFSET" || fname.uppercased() == "INDEX" || fname.uppercased() == "TRIMRANGE":
             guard let ep = try? threeDSpillRangeEndpoint(expr) else { return nil }
             return zip(ep.sheets, ep.perSheet).map { ($0, $1.range) }
         case .call(let fname, let fargs) where fname.uppercased() == "IF" && depth < 8:
@@ -1555,22 +3875,203 @@ extension FormulaEvaluator {
             guard fargs.count >= 2 else { return nil }
             guard let i = try? nm(fargs[0]).rounded(.towardZero), i >= 1, Int(i) < fargs.count else { return nil }
             return threeDSpillWindows(of: fargs[Int(i)], depth: depth + 1)
+        case .call(let fname, let fargs) where fname.uppercased() == "LET" && depth < 8:
+            // M7 lát 215: LET mà biến giữ cửa sổ OFFSET/INDEX trên tràn
+            // 3D — `LET(vung,LET(inner,OFFSET(S1:S3!A1#,1,0),inner),vung)`
+            // hay `LET(vung,LAMBDA(w,w)(OFFSET(...)),vung)` giữ chính vùng
+            // đã dịch của biến nên `letCall`/`letEndpoint` ghi được cửa sổ
+            // qua hàm này. Cửa sổ của LET là cửa sổ của thân trong môi
+            // trường đã gán: gán các biến như `letCall` (ghi neo/cửa sổ
+            // song song với giá trị gán — cửa sổ 3D, cửa sổ một sheet, neo
+            // một sheet, neo 3D, mã lỗi cửa sổ 3D — một biến chỉ giữ một
+            // trong năm, còn lại xóa), rồi theo cửa sổ của thân trong bộ
+            // đánh giá con. Giá trị gán là LET lồng nhau / lời gọi LAMBDA
+            // trả cửa sổ thì theo qua đệ quy (chính hàm này nay theo
+            // LET/.apply); giá trị gán lỗi → nil để đường thường trả lỗi
+            // đúng hợp đồng; số đối số sai / tên gán không phải `.name`
+            // → nil; thân không phải cửa sổ → nil. Đệ quy LET/LAMBDA
+            // lồng nhau chặn bởi `depth < 8` như các chuỗi khác.
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return nil }
+            var sub = self
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return nil }
+                let v = sub.eval(fargs[i + 1])
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                let key = n.uppercased()
+                if let w = sub.threeDSpillWindows(of: fargs[i + 1]) {
+                    sub.spillWindows3D[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = sub.spillWindow(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillWindows[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = sub.branchSpillAnchor(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillAnchors[key] = a
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = sub.threeDSpillAnchor(of: fargs[i + 1]) {
+                    sub.spillAnchors3D[key] = a3
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = sub.threeDSpillWindowError(of: fargs[i + 1]) {
+                    sub.spillWindowErrors3D[key] = e
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                } else {
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                sub.env[key] = v
+                i += 2
+            }
+            return sub.threeDSpillWindows(of: fargs[fargs.count - 1], depth: depth + 1)
+        case .apply(let callee, let argExprs) where depth < 8:
+            // M7 lát 215: lời gọi LAMBDA trả cửa sổ OFFSET/INDEX trên tràn
+            // 3D — `LAMBDA(w,w)(OFFSET(S1:S3!A1#,1,0))` hay
+            // `LAMBDA(w,OFFSET(w,1,0))(S1:S3!A1#)` trả chính vùng đã dịch
+            // của tham số/thân nên `letCall`/`applyLambdaValue` ghi được
+            // cửa sổ qua hàm này khi LET gán bằng lời gọi hay LAMBDA nhận
+            // lời gọi làm đối số. Cửa sổ của lời gọi là cửa sổ của thân
+            // trong môi trường đã ràng buộc tham số: tính callee thành giá
+            // trị lambda rồi ràng buộc như `lambdaEndpoint` (giá trị đã
+            // tính vào `env` của bộ đánh giá con + neo/cửa sổ song song),
+            // rồi theo cửa sổ của thân. Callee không phải lambda / thừa
+            // đối số / đối số lỗi → nil để đường thường trả lỗi đúng hợp
+            // đồng; thân không phải cửa sổ → nil.
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+            guard argExprs.count <= params.count else { return nil }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0, depth: depth + 1) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.map { spillWindow(of: $0) }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var sub = self
+            sub.lambdaDepth += 1
+            sub.env = captured
+            sub.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { sub.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+            }
+            sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+            }
+            sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+            }
+            sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+            }
+            sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+            return sub.threeDSpillWindows(of: body, depth: depth + 1)
         case .name(let n):
             let key = n.uppercased()
             // Biến che tên định nghĩa cùng tên (lát 17): biến giữ cửa sổ
             // thì lấy cửa sổ của biến, không theo công thức của tên.
             if env[key] != nil { return spillWindows3D[key] }
-            guard depth < 8, let nf = nameSpillCallFormula(n),
-                  case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE"].contains(fn2.uppercased()) else { return nil }
-            return threeDSpillWindows(of: nf, depth: depth + 1)
+            // M7 lát 215: tên có công thức là LET hay lời gọi LAMBDA trả
+            // cửa sổ OFFSET/INDEX trên tràn 3D — theo công thức tên như
+            // LET/gọi trực tiếp (đệ quy vào chính hàm này, chặn bởi
+            // `depth < 8` như các chuỗi tên khác); tên IF/INDEX đã theo
+            // từ trước.
+            guard depth < 8, let nf = nameSpillCallFormula(n) else { return nil }
+            if case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE", "LET"].contains(fn2.uppercased()) {
+                return threeDSpillWindows(of: nf, depth: depth + 1)
+            }
+            if case .apply = nf {
+                return threeDSpillWindows(of: nf, depth: depth + 1)
+            }
+            // M7 lát 277: tên có công thức là lời gọi LAMBDA qua tên giữ
+            // lambda trả cửa sổ 3D (Win3D = LamRow(S1:S3!A1#)) — chuẩn hoá
+            // về `.apply` như đầu hàm rồi theo cửa sổ của thân.
+            if let f = lambdaCallForm(nf) {
+                return threeDSpillWindows(of: f, depth: depth + 1)
+            }
+            return nil
         case .qualifiedName(let sh, let n):
-            guard depth < 8, let scope = context.resolveSheet(sh),
-                  let nf = nameSpillCallFormula(n, scopeSheet: scope),
-                  case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE"].contains(fn2.uppercased()) else { return nil }
-            return threeDSpillWindows(of: nf, depth: depth + 1)
+            guard depth < 8, let scope = context.resolveSheet(sh) else { return nil }
+            // M7 lát 215: tên có định rõ sheet mà công thức là LET hay
+            // lời gọi LAMBDA trả cửa sổ — như nhánh `.name` trên.
+            // M7 lát 277: thêm lời gọi LAMBDA qua tên như nhánh `.name`.
+            guard let nf = nameSpillCallFormula(n, scopeSheet: scope) else { return nil }
+            if case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE", "LET"].contains(fn2.uppercased()) {
+                return threeDSpillWindows(of: nf, depth: depth + 1)
+            }
+            if case .apply = nf {
+                return threeDSpillWindows(of: nf, depth: depth + 1)
+            }
+            if let f = lambdaCallForm(nf) {
+                return threeDSpillWindows(of: f, depth: depth + 1)
+            }
+            return nil
         default:
             return nil
         }
+    }
+
+    /// Cửa sổ tràn 3D của một biểu thức, theo từng sheet (M7 lát 319) —
+    /// dùng cho giao nhau bằng khoảng trắng: tràn 3D là một tham chiếu
+    /// vùng với một cửa sổ riêng trên mỗi sheet (kích thước tràn có thể
+    /// khác nhau từng sheet) nên không vừa `.multi` (một hộp chung).
+    /// (1) Cửa sổ OFFSET/INDEX/TRIMRANGE/nhánh/LET/LAMBDA trên tràn 3D
+    /// đã có sẵn qua `threeDSpillWindows` — dùng thẳng. (2) Tràn 3D
+    /// trực tiếp / qua tên / INDIRECT / CHOOSE / nhánh chọn tràn / biến
+    /// LET giữ tràn: neo từng sheet qua `threeDSpillAnchors`, rồi tính
+    /// lưới tràn của từng neo để lấy kích thước cửa sổ (neo = ô neo,
+    /// cửa sổ = neo + (số hàng, số cột) của lưới). Neo không tràn / bị
+    /// chặn / lỗi neo → nil để đường eval lan lỗi đúng hợp đồng
+    /// (#VALUE!/#SPILL!...) — như `spillRange` ở lát 315. Chỉ gọi khi
+    /// giá trị đã tính xong (đường nhanh gọi trước eval nên neo lỗi
+    /// cũng trả nil ở đây rồi đường eval lan lỗi sau).
+    func threeDSpillWindowList(of expr: FormulaExpr, depth: Int = 0) -> [(sheet: String, range: CellRange)]? {
+        if let w = threeDSpillWindows(of: expr, depth: depth) { return w }
+        guard let anchors = threeDSpillAnchors(of: expr, depth: depth) else { return nil }
+        var out: [(sheet: String, range: CellRange)] = []
+        for an in anchors {
+            let v = eval(.spill(.cell(sheet: an.sheet, ref: an.ref)))
+            if case .scalar(let cv) = v, case .error = cv { return nil }
+            guard case .array(let rows) = v, !rows.isEmpty else { return nil }
+            let range = CellRange(an.ref, CellReference(
+                column: an.ref.column + (rows.first?.count ?? 1) - 1,
+                row: an.ref.row + rows.count - 1))
+            out.append((an.sheet, range))
+        }
+        return out
     }
 
     /// Mã lỗi đầu mút của cửa sổ tràn 3D (M7 lát 163) — song song với
@@ -1589,6 +4090,13 @@ extension FormulaEvaluator {
     /// `threeDSpillWindows`); biến che tên thì kế thừa lỗi đã ghi của
     /// biến đó (LET lồng nhau).
     func threeDSpillWindowError(of expr: FormulaExpr, depth: Int = 0) -> String? {
+        // M7 lát 228: lời gọi LAMBDA qua tên giữ lambda (`Lam(...)` →
+        // `.call`) — chuẩn hoá về `.apply` để nhánh `.apply` dưới theo
+        // được mã lỗi đầu mút của thân đã ràng buộc tham số (như
+        // `spillWindow` / `lambdaEndpoint` từ lát 227).
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return threeDSpillWindowError(of: f, depth: depth + 1)
+        }
         switch expr {
         case .call(let fname, _) where fname.uppercased() == "OFFSET" || fname.uppercased() == "INDEX":
             do {
@@ -1645,19 +4153,156 @@ extension FormulaEvaluator {
             guard fargs.count >= 2 else { return nil }
             guard let i = try? nm(fargs[0]).rounded(.towardZero), i >= 1, Int(i) < fargs.count else { return nil }
             return threeDSpillWindowError(of: fargs[Int(i)], depth: depth + 1)
+        case .call(let fname, let fargs) where fname.uppercased() == "LET" && depth < 8:
+            // M7 lát 215: LET mà biến giữ lỗi đầu mút của cửa sổ
+            // OFFSET/INDEX trên tràn 3D — `LET(vung,LET(inner,
+            // INDEX(S1:S3!A1#,3,1),inner),...)` hay `LET(vung,
+            // LAMBDA(w,INDEX(w,3,1))(S1:S3!A1#),...)` giữ mã lỗi đã ghi
+            // của biến nên `letCall`/`letEndpoint` ghi được lỗi qua hàm
+            // này để `:` trả #REF! thay vì #VALUE!. Lỗi của LET là lỗi
+            // của thân trong môi trường đã gán: gán các biến như
+            // `letCall` (ghi neo/cửa sổ song song với giá trị gán — một
+            // biến chỉ giữ một trong năm, còn lại xóa), rồi theo lỗi của
+            // thân trong bộ đánh giá con. Giá trị gán là LET lồng nhau /
+            // lời gọi LAMBDA có đầu mút lỗi thì theo qua đệ quy (chính
+            // hàm này nay theo LET/.apply); giá trị gán lỗi → nil để
+            // đường thường trả lỗi đúng hợp đồng.
+            guard fargs.count >= 3, fargs.count % 2 == 1 else { return nil }
+            var sub = self
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return nil }
+                let v = sub.eval(fargs[i + 1])
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                let key = n.uppercased()
+                if let w = sub.threeDSpillWindows(of: fargs[i + 1]) {
+                    sub.spillWindows3D[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = sub.spillWindow(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillWindows[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = sub.branchSpillAnchor(of: fargs[i + 1], depth: depth + 1) {
+                    sub.spillAnchors[key] = a
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = sub.threeDSpillAnchor(of: fargs[i + 1]) {
+                    sub.spillAnchors3D[key] = a3
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = sub.threeDSpillWindowError(of: fargs[i + 1]) {
+                    sub.spillWindowErrors3D[key] = e
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                } else {
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                sub.env[key] = v
+                i += 2
+            }
+            return sub.threeDSpillWindowError(of: fargs[fargs.count - 1], depth: depth + 1)
+        case .apply(let callee, let argExprs) where depth < 8:
+            // M7 lát 215: lời gọi LAMBDA có đầu mút là cửa sổ OFFSET/
+            // INDEX lỗi trên tràn 3D — `LAMBDA(w,INDEX(w,3,1))
+            // (S1:S3!A1#)` giữ mã lỗi của thân nên `letCall`/
+            // `applyLambdaValue` ghi được lỗi qua hàm này khi LET gán
+            // bằng lời gọi hay LAMBDA nhận lời gọi làm đối số. Lỗi của
+            // lời gọi là lỗi của thân trong môi trường đã ràng buộc tham
+            // số: tính callee thành giá trị lambda rồi ràng buộc như
+            // `lambdaEndpoint` (giá trị đã tính vào `env` của bộ đánh giá
+            // con + neo/cửa sổ song song), rồi theo lỗi của thân.
+            // Callee không phải lambda / thừa đối số / đối số lỗi → nil
+            // để đường thường trả lỗi đúng hợp đồng.
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+            guard argExprs.count <= params.count else { return nil }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0, depth: depth + 1) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.map { spillWindow(of: $0) }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var sub = self
+            sub.lambdaDepth += 1
+            sub.env = captured
+            sub.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { sub.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+            }
+            sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+            }
+            sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+            }
+            sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+            }
+            sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+            return sub.threeDSpillWindowError(of: body, depth: depth + 1)
         case .name(let n):
             let key = n.uppercased()
             // Biến che tên định nghĩa cùng tên (lát 17): biến giữ lỗi đầu
             // mút thì kế thừa lỗi đó, không theo công thức của tên.
             if env[key] != nil { return spillWindowErrors3D[key] }
-            guard depth < 8, let nf = nameSpillCallFormula(n),
-                  case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE"].contains(fn2.uppercased()) else { return nil }
-            return threeDSpillWindowError(of: nf, depth: depth + 1)
+            // M7 lát 215: tên có công thức là LET hay lời gọi LAMBDA có
+            // đầu mút lỗi trên tràn 3D — theo công thức tên như LET/gọi
+            // trực tiếp (đệ quy vào chính hàm này, chặn bởi `depth < 8`
+            // như các chuỗi tên khác).
+            guard depth < 8, let nf = nameSpillCallFormula(n) else { return nil }
+            if case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE", "LET"].contains(fn2.uppercased()) {
+                return threeDSpillWindowError(of: nf, depth: depth + 1)
+            }
+            if case .apply = nf {
+                return threeDSpillWindowError(of: nf, depth: depth + 1)
+            }
+            return nil
         case .qualifiedName(let sh, let n):
-            guard depth < 8, let scope = context.resolveSheet(sh),
-                  let nf = nameSpillCallFormula(n, scopeSheet: scope),
-                  case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE"].contains(fn2.uppercased()) else { return nil }
-            return threeDSpillWindowError(of: nf, depth: depth + 1)
+            guard depth < 8, let scope = context.resolveSheet(sh) else { return nil }
+            // M7 lát 215: tên có định rõ sheet mà công thức là LET hay
+            // lời gọi LAMBDA có đầu mút lỗi — như nhánh `.name` trên.
+            guard let nf = nameSpillCallFormula(n, scopeSheet: scope) else { return nil }
+            if case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE", "LET"].contains(fn2.uppercased()) {
+                return threeDSpillWindowError(of: nf, depth: depth + 1)
+            }
+            if case .apply = nf {
+                return threeDSpillWindowError(of: nf, depth: depth + 1)
+            }
+            return nil
         default:
             return nil
         }
@@ -2286,6 +4931,137 @@ extension FormulaEvaluator {
             guard i >= 1, i < Double(fargs.count) else { return nil }
             return try threeDSpillRangeEndpoint(fargs[Int(i)], nameDepth: nameDepth)
         }
+        // M7 lát 215: đầu mút `:` là LET mà thân trả cửa sổ OFFSET/INDEX
+        // trên tràn 3D — `LET(vung,OFFSET(S1:S3!A1#,1,0),vung)` ở ngoài
+        // `:`; `eval` của LET trải `.array` của thân nên đường `eval`
+        // cuối không thấy tham chiếu → #VALUE!; `spillRange` cũng nil vì
+        // LET không phải tràn trực tiếp. Nay gán các biến như `letCall`/
+        // `letEndpoint` (giá trị đã tính vào `env` của bộ đánh giá con +
+        // neo/cửa sổ song song — cửa sổ 3D, cửa sổ một sheet, neo một
+        // sheet, neo 3D, mã lỗi cửa sổ 3D), rồi theo đầu mút của thân
+        // trong bộ đánh giá con qua đệ quy vào chính hàm này. Giá trị gán
+        // là LET lồng nhau / lời gọi LAMBDA trả cửa sổ thì theo qua
+        // `threeDSpillWindows` (nay theo LET/.apply); giá trị gán lỗi →
+        // nil để đường thường trả lỗi đúng hợp đồng; thân không phải đầu
+        // mút 3D → nil để `:` thường xử lý (LET trả vùng thường / tràn
+        // một sheet vẫn đi `rangeEndpoint` → `letEndpoint`).
+        if case .call(let fname, let fargs) = expr, fname.uppercased() == "LET",
+           fargs.count >= 3, fargs.count % 2 == 1 {
+            var sub = self
+            var i = 0
+            while i < fargs.count - 1 {
+                guard case .name(let n) = fargs[i] else { return nil }
+                let v = sub.eval(fargs[i + 1])
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                let key = n.uppercased()
+                if let w = sub.threeDSpillWindows(of: fargs[i + 1]) {
+                    sub.spillWindows3D[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let w = sub.spillWindow(of: fargs[i + 1]) {
+                    sub.spillWindows[key] = w
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a = sub.branchSpillAnchor(of: fargs[i + 1]) {
+                    sub.spillAnchors[key] = a
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let a3 = sub.threeDSpillAnchor(of: fargs[i + 1]) {
+                    sub.spillAnchors3D[key] = a3
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                } else if let e = sub.threeDSpillWindowError(of: fargs[i + 1]) {
+                    sub.spillWindowErrors3D[key] = e
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                } else {
+                    sub.spillAnchors.removeValue(forKey: key)
+                    sub.spillAnchors3D.removeValue(forKey: key)
+                    sub.spillWindows3D.removeValue(forKey: key)
+                    sub.spillWindows.removeValue(forKey: key)
+                    sub.spillWindowErrors3D.removeValue(forKey: key)
+                }
+                sub.env[key] = v
+                i += 2
+            }
+            return try sub.threeDSpillRangeEndpoint(fargs[fargs.count - 1], nameDepth: nameDepth)
+        }
+        // M7 lát 228: đầu mút `:` là lời gọi LAMBDA qua tên giữ lambda
+        // (`Lam(...)` → `.call`) trả cửa sổ OFFSET/INDEX/TRIMRANGE trên
+        // tràn 3D — chuẩn hoá về `.apply` rồi theo nhánh `.apply` dưới
+        // (như `lambdaEndpoint` từ lát 227); tên hàm có sẵn không lọt
+        // vì `lambdaCallForm` chỉ nhận tên thật sự giữ lambda.
+        if case .call = expr, let f = lambdaCallForm(expr) {
+            return try threeDSpillRangeEndpoint(f, nameDepth: nameDepth)
+        }
+        // M7 lát 215: đầu mút `:` là lời gọi LAMBDA trả cửa sổ OFFSET/
+        // INDEX trên tràn 3D — `LAMBDA(vung,vung)(OFFSET(S1:S3!A1#,1,0))`
+        // ở ngoài `:`; `eval` của lời gọi trả `.array` (giá trị tràn) nên
+        // đường `eval` cuối không thấy tham chiếu → #VALUE!; `spillRange`
+        // cũng nil vì lời gọi không phải tràn trực tiếp. Nay tính callee
+        // thành giá trị lambda rồi ràng buộc tham số như `lambdaEndpoint`
+        // (giá trị đã tính vào `env` của bộ đánh giá con + neo/cửa sổ
+        // song song), rồi theo đầu mút của thân trong bộ đánh giá con qua
+        // đệ quy vào chính hàm này. Callee không phải lambda / thừa đối
+        // số / đối số lỗi → nil để đường thường trả lỗi đúng hợp đồng.
+        if case .apply(let callee, let argExprs) = expr {
+            guard case .lambda(let params, let body, let captured) = eval(callee) else { return nil }
+            guard argExprs.count <= params.count else { return nil }
+            var values: [EvalValue] = []
+            values.reserveCapacity(argExprs.count)
+            for a in argExprs {
+                let v = eval(a)
+                if case .scalar(let cv) = v, case .error = cv { return nil }
+                values.append(v)
+            }
+            let anchors = argExprs.map { branchSpillAnchor(of: $0) }
+            let anchors3D = argExprs.map { threeDSpillAnchor(of: $0) }
+            let windows3D = argExprs.map { threeDSpillWindows(of: $0) }
+            let windows = argExprs.map { spillWindow(of: $0) }
+            let windowErrors3D = argExprs.map { threeDSpillWindowError(of: $0) }
+            var sub = self
+            sub.lambdaDepth += 1
+            sub.env = captured
+            sub.lambdaParamNames.formUnion(params)
+            let padded = values + Array(repeating: EvalValue.omitted, count: params.count - values.count)
+            for (p, v) in zip(params, padded) { sub.env[p] = v }
+            let paddedAnchors = anchors + Array(repeating: (sheet: String, anchor: CellReference)?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors) {
+                if let a = a { sub.spillAnchors[p] = a } else { sub.spillAnchors.removeValue(forKey: p) }
+            }
+            sub.spillAnchors = sub.spillAnchors.filter { sub.env[$0.key] != nil }
+            let paddedAnchors3D = anchors3D + Array(repeating: [(sheet: String, ref: CellReference)]?.none, count: params.count - values.count)
+            for (p, a) in zip(params, paddedAnchors3D) {
+                if let a = a { sub.spillAnchors3D[p] = a } else { sub.spillAnchors3D.removeValue(forKey: p) }
+            }
+            sub.spillAnchors3D = sub.spillAnchors3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows3D = windows3D + Array(repeating: [(sheet: String, range: CellRange)]?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows3D) {
+                if let w = w { sub.spillWindows3D[p] = w } else { sub.spillWindows3D.removeValue(forKey: p) }
+            }
+            sub.spillWindows3D = sub.spillWindows3D.filter { sub.env[$0.key] != nil }
+            let paddedWindows = windows + Array(repeating: (sheet: String, range: CellRange)?.none, count: params.count - values.count)
+            for (p, w) in zip(params, paddedWindows) {
+                if let w = w { sub.spillWindows[p] = w } else { sub.spillWindows.removeValue(forKey: p) }
+            }
+            sub.spillWindows = sub.spillWindows.filter { sub.env[$0.key] != nil }
+            let paddedWindowErrors3D = windowErrors3D + Array(repeating: String?.none, count: params.count - values.count)
+            for (p, e) in zip(params, paddedWindowErrors3D) {
+                if let e = e { sub.spillWindowErrors3D[p] = e } else { sub.spillWindowErrors3D.removeValue(forKey: p) }
+            }
+            sub.spillWindowErrors3D = sub.spillWindowErrors3D.filter { sub.env[$0.key] != nil }
+            return try sub.threeDSpillRangeEndpoint(body, nameDepth: nameDepth)
+        }
         // Tràn 3D trực tiếp `S1:S3!A1#` / `S1:S3!Tong#` (dạng `.rangeOp`).
         if case .rangeOp(let a, let b) = expr,
            let firstName = threeDFirstSheetName(a),
@@ -2353,14 +5129,117 @@ extension FormulaEvaluator {
         // không có neo trực tiếp, tên nhánh trên OFFSET/INDEX cũng vậy
         // (nhánh OFFSET/INDEX không phải neo); đệ quy vào công thức
         // tên rồi nhánh IF/... chọn nhánh OFFSET/INDEX ở trên.
+        // M7 lát 215: tên có công thức là LET hay lời gọi LAMBDA trả
+        // cửa sổ OFFSET/INDEX trên tràn 3D cũng theo được ở đây — đệ quy
+        // vào công thức tên rồi nhánh LET/.apply mới ở trên.
+        // M7 lát 219: tên có công thức là TRIMRANGE trên tràn/cửa sổ
+        // tràn 3D cũng theo được ở đây — đệ quy vào công thức tên rồi
+        // nhánh TRIMRANGE mới ở trên.
         if case .name(let n) = expr, nameDepth < 8, let nf = nameSpillCallFormula(n),
-           case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE"].contains(fn2.uppercased()) {
+           case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE", "LET", "TRIMRANGE"].contains(fn2.uppercased()) {
+            return try threeDSpillRangeEndpoint(nf, nameDepth: nameDepth + 1)
+        }
+        if case .name(let n) = expr, nameDepth < 8, let nf = nameSpillCallFormula(n),
+           case .apply = nf {
             return try threeDSpillRangeEndpoint(nf, nameDepth: nameDepth + 1)
         }
         if case .qualifiedName(let sh, let n) = expr, nameDepth < 8,
            let scope = context.resolveSheet(sh), let nf = nameSpillCallFormula(n, scopeSheet: scope),
-           case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE"].contains(fn2.uppercased()) {
+           case .call(let fn2, _) = nf, ["OFFSET", "INDEX", "IF", "IFS", "SWITCH", "CHOOSE", "LET", "TRIMRANGE"].contains(fn2.uppercased()) {
             return try threeDSpillRangeEndpoint(nf, nameDepth: nameDepth + 1)
+        }
+        if case .qualifiedName(let sh, let n) = expr, nameDepth < 8,
+           let scope = context.resolveSheet(sh), let nf = nameSpillCallFormula(n, scopeSheet: scope),
+           case .apply = nf {
+            return try threeDSpillRangeEndpoint(nf, nameDepth: nameDepth + 1)
+        }
+        // M7 lát 219: TRIMRANGE trên tràn/cửa sổ tràn 3D —
+        // `TRIMRANGE(S1:S3!A1#)`, `TRIMRANGE(OFFSET(S1:S3!A1#,1,0))`,
+        // `TRIMRANGE(IF(TRUE,LAMBDA(vung,vung)(...),0))` — cắt rìa
+        // trống trên lưới xếp chồng rồi ánh xạ lại thành cửa sổ theo
+        // từng sheet để OFFSET dịch cửa sổ đã cắt như trên cửa sổ
+        // thường (lát 138/154/156): TRIMRANGE không cắt gì thì cửa sổ
+        // giữ nguyên nên OFFSET sau nó bằng OFFSET trực tiếp; dịch
+        // cửa sổ đã cắt đọc ô thật ngoài cửa sổ trên từng sheet qua
+        // `threeDSpillOffsetIndexWindows`. Cắt theo đúng hợp đồng
+        // của `trimRange` (lát 101): trim_rows/trim_cols 0 = giữ
+        // nguyên, 1 = đầu, 2 = cuối, 3 = cả hai đầu; ngoài 0...3 →
+        // #VALUE!; vùng toàn trống → #REF!. Đầu trong không phải
+        // tràn 3D → nil để đường thường xử lý (TRIMRANGE trên vùng
+        // thường / mảng vẫn đi `trimRange` rồi OFFSET thường).
+        if case .call(let fname, let fargs) = expr, fname.uppercased() == "TRIMRANGE",
+           (1...3).contains(fargs.count),
+           let inner = try threeDSpillRangeEndpoint(fargs[0], nameDepth: nameDepth) {
+            let trimRows = fargs.count > 1 ? try nm(fargs[1]).rounded(.towardZero) : 3
+            let trimCols = fargs.count > 2 ? try nm(fargs[2]).rounded(.towardZero) : 3
+            guard trimRows.isFinite, trimCols.isFinite,
+                  (0...3).contains(trimRows), (0...3).contains(trimCols) else {
+                throw fail(FormulaErrors.value)
+            }
+            var stacked: [[CellValue]] = []
+            var maxCols = 0
+            for p in inner.perSheet {
+                stacked.append(contentsOf: p.grid)
+                maxCols = max(maxCols, p.grid.first?.count ?? 0)
+            }
+            for i in stacked.indices where stacked[i].count < maxCols {
+                while stacked[i].count < maxCols { stacked[i].append(.empty) }
+            }
+            let nRows = stacked.count, nCols = maxCols
+            guard nRows > 0, nCols > 0 else { throw fail(FormulaErrors.value) }
+            func isBlank(_ v: CellValue) -> Bool { if case .empty = v { return true }; return false }
+            func rowBlank(_ i: Int) -> Bool { stacked[i].allSatisfy(isBlank) }
+            func colBlank(_ j: Int) -> Bool { stacked.allSatisfy { isBlank($0[j]) } }
+            var r0 = 0, r1 = nRows - 1, c0 = 0, c1 = nCols - 1
+            if trimRows == 1 || trimRows == 3 { while r0 <= r1 && rowBlank(r0) { r0 += 1 } }
+            if trimRows == 2 || trimRows == 3 { while r1 >= r0 && rowBlank(r1) { r1 -= 1 } }
+            if trimCols == 1 || trimCols == 3 { while c0 <= c1 && colBlank(c0) { c0 += 1 } }
+            if trimCols == 2 || trimCols == 3 { while c1 >= c0 && colBlank(c1) { c1 -= 1 } }
+            guard r0 <= r1, c0 <= c1 else { throw fail(FormulaErrors.ref) }
+            var sheets: [String] = []
+            var out: [(range: CellRange, grid: [[CellValue]])] = []
+            var rowBase = 0
+            for (sh, p) in zip(inner.sheets, inner.perSheet) {
+                let h = p.grid.count
+                let lo = max(r0 - rowBase, 0), hi = min(r1 - rowBase, h - 1)
+                let base = rowBase
+                rowBase += h
+                guard lo <= hi else { continue }
+                let range = CellRange(
+                    CellReference(column: p.range.start.column + c0, row: p.range.start.row + lo),
+                    CellReference(column: p.range.start.column + c1, row: p.range.start.row + hi))
+                var grid: [[CellValue]] = []
+                for ri in lo...hi {
+                    grid.append(Array(stacked[base + ri][c0...c1]))
+                }
+                sheets.append(sh)
+                out.append((range, grid))
+            }
+            guard !out.isEmpty else { throw fail(FormulaErrors.ref) }
+            return ThreeDSpillEndpoint(sheets: sheets, perSheet: out)
+        }
+        // M7 lát 229: đầu mút `:` là vùng 3D thường — `S1:S3!B5`
+        // (`.range3D`) — ghép với đầu tràn 3D bên kia (`S1:S3!A1#`,
+        // INDEX/OFFSET/LET/nhánh trên tràn 3D, hay lời gọi LAMBDA qua
+        // tên giữ lambda trả TRIMRANGE 3D như lát 227/228): mỗi sheet
+        // trong khoảng lấy cùng vùng đó, lưới đọc qua `valueAt` (thấy
+        // cả giá trị tràn trong vùng, như `threeDSpillWindowGrids`).
+        // Trước lát này `threeDSpillRangeEndpoint` không có nhánh
+        // `.range3D` nên mọi `:` dạng này đều rơi về đường thường rồi
+        // #VALUE! — kể cả đối chứng trực tiếp không qua tên. Chỉ nhận
+        // khi cờ `allowPlain3DRangeEndpoint` bật (đường `:` 3D):
+        // OFFSET/INDEX/... qua cùng hàm vẫn nil với vùng thường để
+        // `OFFSET(CHOOSE(2,tran,vung-3D),1,0)` giữ #VALUE! như test
+        // đã khóa. Khoảng sheet đảo / sheet không tồn tại → nil để
+        // đường thường trả #REF! như lát 106; vùng vượt `maxGridCells`
+        // → #CALC! như hộp bao vượt ngưỡng ở `threeDSpillRangeOp`.
+        if allowPlain3DRangeEndpoint,
+           case .range3D(let first, let last, let r) = expr,
+           let sheets = threeDSheets(first: first, last: last) {
+            let nCells = (r.end.row - r.start.row + 1) * (r.end.column - r.start.column + 1)
+            guard nCells <= maxGridCells else { throw fail(FormulaErrors.calc) }
+            return ThreeDSpillEndpoint(sheets: sheets,
+                                       perSheet: threeDSpillWindowGrids(windows: sheets.map { ($0, r) }))
         }
         // Tràn 3D qua INDIRECT / CHOOSE / tên (lát 140) — M7 lát 151:
         // neo khác ô trên từng sheet cũng gộp được qua
@@ -2397,8 +5276,14 @@ extension FormulaEvaluator {
            case .spill = bLeft {
             return try threeDSpillRangeOp(.rangeOp(a, bLeft), bRight)
         }
-        guard let l = try threeDSpillRangeEndpoint(a),
-              let r = try threeDSpillRangeEndpoint(b) else { return nil }
+        // M7 lát 229: hai đầu mút `:` 3D mới nhận cả vùng 3D thường
+        // (`.range3D`) — bật cờ `allowPlain3DRangeEndpoint` trên bản
+        // sao riêng để đệ quy trong hàm này thấy, còn `offset()` và
+        // các đường khác qua cùng hàm vẫn giữ #VALUE! với vùng thường.
+        var ep = self
+        ep.allowPlain3DRangeEndpoint = true
+        guard let l = try ep.threeDSpillRangeEndpoint(a),
+              let r = try ep.threeDSpillRangeEndpoint(b) else { return nil }
         guard l.sheets == r.sheets else { return .scalar(.error(FormulaErrors.value)) }
         var total = 0
         var boxes: [CellRange] = []
@@ -2663,6 +5548,10 @@ extension FormulaEvaluator {
     /// vòng tên (tối đa 8 lớp); tên là tràn trực tiếp / hằng / vùng →
     /// nil để đường khác xử lý. Dùng cho đầu mút `:` qua tên có công
     /// thức INDEX (OFFSET đã có `nameOffsetFormula` riêng).
+    /// M7 lát 214: lời gọi LAMBDA (`LAMBDA(...)(...)`, `.apply`) cũng
+    /// là lời gọi hàm nên trả luôn — các điểm dùng cũ chỉ khớp
+    /// `case .call` nên `.apply` qua đó vẫn nil như trước; chỉ
+    /// `spillWindow`/`rangeEndpoint`/`spillRange` (lát 214) theo thêm.
     private func nameSpillCallFormula(_ name: String, scopeSheet: String? = nil) -> FormulaExpr? {
         var seen: Set<String> = []
         var current = name.uppercased()
@@ -2678,6 +5567,8 @@ extension FormulaEvaluator {
                 current = n.uppercased()
                 continue
             case .call:
+                return e
+            case .apply:
                 return e
             default: return nil
             }
@@ -2857,6 +5748,89 @@ extension FormulaEvaluator {
             let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
             return stackThreeDSpillWindows(windows)
         }
+        // M7 lát 215: OFFSET trên LET / lời gọi LAMBDA trả cửa sổ
+        // OFFSET/INDEX trên tràn 3D — dịch cửa sổ đã chọn như OFFSET trên
+        // IF (lát 156); đệ quy qua `threeDSpillRangeEndpoint` nên LET
+        // lồng nhau / LET trên tên giữ cửa sổ cũng theo được. Đối số đầu
+        // là tràn 3D trực tiếp đã bắt ở `threeDSpillAnchors` trên nên
+        // nhánh này chỉ chạy khi neo không bắt được (cửa sổ).
+        if case .call(let fname0, _) = a[0], fname0.uppercased() == "LET",
+           let inner = try threeDSpillRangeEndpoint(a[0]) {
+            let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
+            return stackThreeDSpillWindows(windows)
+        }
+        if case .apply = a[0],
+           let inner = try threeDSpillRangeEndpoint(a[0]) {
+            let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
+            return stackThreeDSpillWindows(windows)
+        }
+        // M7 lát 228: OFFSET trên lời gọi LAMBDA qua tên giữ lambda trả
+        // cửa sổ TRIMRANGE trên tràn 3D — `OFFSET(Lam(TRIMRANGE(
+        // S1:S3!A1#)),1,0)` với Lam là tên giữ lambda (`.call`, qua
+        // `lambdaCallForm`) — dịch cửa sổ đã chọn như OFFSET trên lời
+        // gọi `.apply` (lát 215); nhánh này chỉ chạy khi đầu mút là
+        // tràn 3D (một sheet đã có nhánh `lambdaEndpoint` dưới).
+        if case .call = a[0], let f = lambdaCallForm(a[0]),
+           let inner = try threeDSpillRangeEndpoint(f) {
+            let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
+            return stackThreeDSpillWindows(windows)
+        }
+        // M7 lát 293: OFFSET trên tên giữ lời gọi LAMBDA trả cửa sổ 3D
+        // (Win3D = LamRow(S1:S3!A1#)) — giải tên ra công thức rồi chuẩn
+        // hoá về `.apply` như nhánh lát 228 cho lời gọi trực tiếp; tên
+        // có định rõ sheet cũng theo như vậy.
+        if case .name(let n) = a[0],
+           let nf = nameSpillCallFormula(n),
+           let f = lambdaCallForm(nf),
+           let inner = try threeDSpillRangeEndpoint(f) {
+            let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
+            return stackThreeDSpillWindows(windows)
+        }
+        if case .qualifiedName(let sh, let n) = a[0],
+           let scope = context.resolveSheet(sh),
+           let nf = nameSpillCallFormula(n, scopeSheet: scope),
+           let f = lambdaCallForm(nf),
+           let inner = try threeDSpillRangeEndpoint(f) {
+            let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
+            return stackThreeDSpillWindows(windows)
+        }
+        // M7 lát 219: OFFSET trên TRIMRANGE của tràn/cửa sổ tràn 3D —
+        // `OFFSET(TRIMRANGE(S1:S3!A1#),...)`,
+        // `OFFSET(TRIMRANGE(IF(TRUE,LAMBDA(vung,vung)(OFFSET(...)),0)),...)`
+        // — TRIMRANGE trả `.array` nên đường thường cho #VALUE!; nay
+        // dịch cửa sổ đã cắt qua `threeDSpillRangeEndpoint` (lát 219)
+        // như OFFSET trên INDEX (lát 154). TRIMRANGE trên vùng thường /
+        // mảng / tràn một sheet vẫn đi đường thường (đầu mút nil → rơi
+        // xuống dưới); lỗi của TRIMRANGE trong lan nguyên vẹn qua đầu mút.
+        if case .call(let fname0, _) = a[0], fname0.uppercased() == "TRIMRANGE",
+           let inner = try threeDSpillRangeEndpoint(a[0]) {
+            let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
+            return stackThreeDSpillWindows(windows)
+        }
+        // M7 lát 227: OFFSET trên lời gọi LAMBDA trả TRIMRANGE/cửa sổ một
+        // sheet — `OFFSET(LAMBDA(v,TRIMRANGE(v))(TRIMRANGE(S1!A1#)),1,0)`
+        // hay `OFFSET(Lam(TRIMRANGE(S1!A1#)),1,0)` với Lam là tên giữ
+        // lambda (`.call`, qua `lambdaCallForm`). Lời gọi trả `.array`
+        // nên đường thường cho #VALUE!; nay theo đầu mút của thân đã
+        // ràng buộc tham số qua `lambdaEndpoint` rồi dịch cửa sổ như
+        // OFFSET trên cửa sổ LET (`offsetWindowValue`, lát 203). Chỉ khi
+        // đầu mút có lưới tràn (`spillGrid != nil`); thân trả vùng thường
+        // → nil để đường thường xử lý (OFFSET trên vùng thường vốn là
+        // `.ref`). Tràn 3D đã bắt ở nhánh `.apply` 3D trên nên nhánh này
+        // chỉ chạy khi đầu mút một sheet.
+        // M7 lát 231: thân là OFFSET/INDEX trên tràn thì `range` của đầu
+        // mút đã dịch (vd. OFFSET(v,1,0) → A2:A3) nhưng `spillGrid` vẫn
+        // là lưới NEO chưa dịch (A1:A3) — `:` cần lưới neo để trải giá
+        // trị ngoài cửa sổ (lát 120), còn `offsetWindowValue` căn lưới
+        // theo đầu cửa sổ nên đọc lệch hàng (OFFSET(LamOff(S1!A1#),1,0)
+        // trả 5 thay vì 3). Nay cắt lưới theo đúng `range` qua
+        // `indexSpillWindowGrid` (lát 205) trước khi dịch; thân
+        // TRIMRANGE có `range` = `spillRange` nên cắt là đồng nhất,
+        // hành vi cũ giữ nguyên.
+        if let ep = try lambdaEndpoint(a[0]), ep.spillGrid != nil,
+           let grid = indexSpillWindowGrid(ep) {
+            return try offsetWindowValue(window: (ep.sheet, ep.range), grid: grid, a)
+        }
         // M7 lát 113: OFFSET trên vùng tràn D1# — tham chiếu tràn là tham chiếu
         // hợp lệ trong Excel nên OFFSET nhận như mọi tham chiếu khác.
         if case .spill(let inner) = a[0] {
@@ -2888,6 +5862,13 @@ extension FormulaEvaluator {
                     let shifted = try threeDSpillOffsetIndexWindows(inner: inner, a)
                     return stackThreeDSpillWindows(shifted)
                 }
+                // M7 lát 203: OFFSET trên biến LET/LAMBDA giữ cửa sổ một
+                // sheet — dịch cửa sổ đã ghi (lưới là giá trị mảng đã
+                // gán) như OFFSET trên cửa sổ tràn 3D ở trên; biến giữ
+                // tràn trực tiếp vẫn đi nhánh `spillAnchors` dưới.
+                if let w = spillWindows[key], case .array(let grid) = eval(.name(n)) {
+                    return try offsetWindowValue(window: w, grid: grid, a)
+                }
                 if let anchor = spillAnchors[key] {
                     return try offsetSpillAnchor(.cell(sheet: anchor.sheet, ref: anchor.anchor), a)
                 }
@@ -2912,6 +5893,19 @@ extension FormulaEvaluator {
                 // OFFSET trong lan nguyên vẹn qua
                 // `flattenNestedThreeDSpillOffset`.
                 return try offsetThreeDSpillAnchors(anchors: flat.anchors, flat.args)
+            } else if nameDepth < 8, let nf = nameOffsetFormula(n),
+                      let w = try offsetCallWindow(of: nf, depth: nameDepth + 1) {
+                // M7 lát 206: OFFSET qua tên có công thức là
+                // OFFSET(INDEX(...)) trên tràn (OffIdx =
+                // OFFSET(INDEX(AC1#,0,1),0,0)) — flatten (lát 121/123)
+                // không gộp được vì neo trong là INDEX
+                // (`spillOffsetAnchorExpr` không theo INDEX); nay dịch
+                // cửa sổ đã dịch của tên qua `offsetWindowValue` như
+                // OFFSET trên nhánh INDEX (lát 205). OFFSET trên tên
+                // OFFSET neo tràn trực tiếp đã bắt ở `flatten` trên nên
+                // nhánh này chỉ chạy khi gộp thất bại; lỗi của OFFSET
+                // trong tên lan nguyên vẹn qua `offsetCallWindow`.
+                return try offsetWindowValue(window: (w.sheet, w.range), grid: w.grid, a)
             } else if nameOffsetFormula(n) == nil, let inner = try threeDSpillRangeEndpoint(.name(n)) {
                 // M7 lát 156: OFFSET qua tên có công thức là IF/IFS/SWITCH/
                 // CHOOSE/INDEX trên OFFSET/INDEX tràn 3D — dịch cửa sổ của
@@ -2924,6 +5918,33 @@ extension FormulaEvaluator {
                 // (DichA↔DichB2) đệ quy vô hạn tới tràn stack.
                 let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
                 return stackThreeDSpillWindows(windows)
+            } else if nameDepth < 8, let nf = nameSpillCallFormula(n),
+                      isTrimRangeWindowFormula(nf),
+                      let w = spillWindow(of: nf, depth: nameDepth + 1),
+                      case .array(let grid) = eval(.name(n)) {
+                // M7 lát 221: OFFSET qua tên có công thức là TRIMRANGE
+                // trên tràn/cửa sổ một sheet (TrimS1 = TRIMRANGE(S1!A1#))
+                // hay LET giữ TRIMRANGE đó — dịch cửa sổ đã cắt qua
+                // `offsetWindowValue` như OFFSET trên biến giữ cửa sổ
+                // (lát 203). Tên TRIMRANGE tràn 3D đã bắt ở nhánh 3D
+                // trên; tên TRIMRANGE trên vùng thường trả `.ref` nên
+                // rơi xuống đường thường ở dưới. Lỗi của TRIMRANGE trong
+                // lan nguyên vẹn qua đầu mút (`spillWindow`/`eval`).
+                return try offsetWindowValue(window: w, grid: grid, a)
+            } else if nameDepth < 8, let nf = nameSpillCallFormula(n),
+                      let f = lambdaCallForm(nf),
+                      let w = spillWindow(of: f, depth: nameDepth + 1),
+                      case .array(let grid) = eval(.name(n)) {
+                // M7 lát 277: OFFSET qua tên có công thức là lời gọi
+                // LAMBDA qua tên giữ lambda trả cửa sổ (Win =
+                // LamRow(S1!A1#)) — dịch cửa sổ của lời gọi qua
+                // `offsetWindowValue` như tên TRIMRANGE (lát 221).
+                // Tên giữ cửa sổ 3D đã bắt ở nhánh 3D trên; tên giữ
+                // vùng thường trả `.ref` nên rơi xuống đường thường ở
+                // dưới. Lỗi của lời gọi trong lan nguyên vẹn qua
+                // `spillWindow`/`eval` (neo không tràn → #VALUE!,
+                // bị chặn → #SPILL!).
+                return try offsetWindowValue(window: w, grid: grid, a)
             }
         }
         // M7 lát 115: tên có định rõ sheet, vd. Data!Alias với Alias = D1#.
@@ -2946,6 +5967,52 @@ extension FormulaEvaluator {
            let flat = try flattenNestedThreeDSpillOffset([nf] + Array(a.dropFirst()), nameDepth: nameDepth + 1) {
             return try offsetThreeDSpillAnchors(anchors: flat.anchors, flat.args)
         }
+        // M7 lát 206: tên có định rõ sheet mà công thức là
+        // OFFSET(INDEX(...)) trên tràn — như nhánh `.name` trên.
+        if case .qualifiedName(let sh, let n) = a[0],
+           let scope = context.resolveSheet(sh),
+           nameDepth < 8, let nf = nameOffsetFormula(n, scopeSheet: scope),
+           let w = try offsetCallWindow(of: nf, depth: nameDepth + 1) {
+            return try offsetWindowValue(window: (w.sheet, w.range), grid: w.grid, a)
+        }
+        // M7 lát 222: tên có định rõ sheet mà công thức là IF/IFS/SWITCH/
+        // CHOOSE/INDEX/TRIMRANGE trên tràn 3D — như nhánh `.name` (lát
+        // 156): dịch cửa sổ của nhánh được chọn như OFFSET trên INDEX
+        // (lát 154). Chỉ vào khi công thức tên KHÔNG phải OFFSET: tên
+        // OFFSET đã có đường flatten riêng (lát 123/152) — vào lại qua
+        // đầu mút sẽ reset `nameDepth` và vòng tên OFFSET qua nhau đệ quy
+        // vô hạn tới tràn stack.
+        if case .qualifiedName(let sh, let n) = a[0],
+           let scope = context.resolveSheet(sh),
+           nameOffsetFormula(n, scopeSheet: scope) == nil,
+           let inner = try threeDSpillRangeEndpoint(a[0]) {
+            let windows = try threeDSpillOffsetIndexWindows(inner: inner, a)
+            return stackThreeDSpillWindows(windows)
+        }
+        // M7 lát 222: tên có định rõ sheet mà công thức là TRIMRANGE trên
+        // tràn/cửa sổ một sheet — như nhánh `.name` (lát 221): dịch cửa
+        // sổ đã cắt qua `offsetWindowValue`. Tên TRIMRANGE tràn 3D đã bắt
+        // ở nhánh 3D trên; tên TRIMRANGE trên vùng thường trả `.ref` nên
+        // rơi xuống đường thường ở dưới. Lỗi của TRIMRANGE trong lan
+        // nguyên vẹn qua đầu mút (`spillWindow`/`eval`).
+        if case .qualifiedName(let sh, let n) = a[0],
+           let scope = context.resolveSheet(sh),
+           nameDepth < 8, let nf = nameSpillCallFormula(n, scopeSheet: scope),
+           isTrimRangeWindowFormula(nf),
+           let w = spillWindow(of: nf, depth: nameDepth + 1),
+           case .array(let grid) = eval(.qualifiedName(sheet: sh, name: n)) {
+            return try offsetWindowValue(window: w, grid: grid, a)
+        }
+        // M7 lát 277: tên có định rõ sheet mà công thức là lời gọi LAMBDA
+        // qua tên giữ lambda trả cửa sổ — như nhánh `.name` (lát 277).
+        if case .qualifiedName(let sh, let n) = a[0],
+           let scope = context.resolveSheet(sh),
+           nameDepth < 8, let nf = nameSpillCallFormula(n, scopeSheet: scope),
+           let f = lambdaCallForm(nf),
+           let w = spillWindow(of: f, depth: nameDepth + 1),
+           case .array(let grid) = eval(.qualifiedName(sheet: sh, name: n)) {
+            return try offsetWindowValue(window: w, grid: grid, a)
+        }
         // M7 lát 116: OFFSET(INDIRECT("D1#"),...) — INDIRECT trả `.array`
         // nên OFFSET chỉ thấy mảng → #VALUE!; nay nhận dạng chuỗi tràn của
         // INDIRECT qua `indirectSpillInner` rồi dịch trên lưới tràn như
@@ -2965,6 +6032,44 @@ extension FormulaEvaluator {
            let inner = try chooseSpillInner(fargs) {
             return try offsetSpillAnchor(inner, a)
         }
+        // M7 lát 201: OFFSET(IF/IFS/SWITCH chọn tràn,...) — như
+        // OFFSET(CHOOSE(1,D1#),...) (lát 118): theo nhánh được chọn tới
+        // neo tràn qua branchSpillAnchor (lát 200) rồi dịch trên lưới
+        // tràn như OFFSET(D1#,...) trực tiếp (lát 113). Điều kiện/khóa
+        // lỗi, mảng/vùng, không nhánh nào khớp → nil, đường thường cho
+        // IF/IFS/SWITCH tự trả lỗi đúng hợp đồng.
+        if case .call(let fname, _) = a[0], ["IF", "IFS", "SWITCH"].contains(fname.uppercased()),
+           let b = branchSpillAnchor(of: a[0]) {
+            return try offsetSpillAnchor(.cell(sheet: b.sheet, ref: b.anchor), a)
+        }
+        // M7 lát 204: OFFSET NGOÀI bọc nhánh IF/IFS/SWITCH/CHOOSE mà
+        // nhánh được chọn là OFFSET trên tràn — OFFSET ngoài chỉ thấy
+        // mảng của nhánh nên rơi đường thường → #VALUE!; nay gộp dịch
+        // ngoài vào cửa sổ đã dịch của nhánh qua `branchOffsetWindow`
+        // (lát 203) rồi dịch như OFFSET trên cửa sổ LET (`offsetWindowValue`,
+        // lát 203). Nhánh được chọn là tràn trực tiếp đã bắt ở
+        // `branchSpillAnchor` trên (lát 201); nhánh không phải OFFSET
+        // trên tràn (kể cả nhánh là INDEX — xem lát 205) → nil,
+        // đường thường cho lỗi đúng hợp đồng; lỗi của OFFSET trong
+        // nhánh lan nguyên vẹn qua `branchOffsetWindow`.
+        if case .call(let fname0, _) = a[0], ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname0.uppercased()),
+           let w = try branchOffsetWindow(of: a[0]) {
+            return try offsetWindowValue(window: (w.sheet, w.range), grid: w.grid, a)
+        }
+        // M7 lát 205: OFFSET trên INDEX của tràn (trực tiếp, qua nhánh
+        // IF/IFS/SWITCH/CHOOSE được chọn, qua tên có công thức INDEX/
+        // nhánh INDEX) — INDEX(...,0,...) trên tràn là tham chiếu cả
+        // cột/hàng của lưới tràn (lát 202) nên OFFSET nhận như mọi tham
+        // chiếu khác: dịch cửa sổ INDEX đã chọn qua `branchIndexEndpoint`
+        // rồi đọc lưới như OFFSET trên cửa sổ (`offsetWindowValue`, lát
+        // 203). INDEX trên vùng thường đã đi đường `eval` thường (.ref)
+        // nên nhánh này chỉ chạy khi có lưới tràn (`spillGrid != nil`);
+        // INDEX trên mảng trực tiếp → nil, đường thường cho #VALUE! như
+        // Excel; lỗi của INDEX/nhánh lan nguyên vẹn qua `rangeEndpoint`.
+        if let ep = try branchIndexEndpoint(of: a[0]),
+           let grid = indexSpillWindowGrid(ep) {
+            return try offsetWindowValue(window: (ep.sheet, ep.range), grid: grid, a)
+        }
         // M7 lát 121: OFFSET lồng nhau trên vùng tràn — OFFSET(OFFSET(D1#,...),...)
         // OFFSET trong trả mảng giá trị (lát 113) nên OFFSET ngoài chỉ thấy
         // mảng → #VALUE!; nay gộp thành một lần dịch trên lưới neo qua
@@ -2974,13 +6079,37 @@ extension FormulaEvaluator {
            let flat = try flattenNestedSpillOffset(a, nameDepth: nameDepth) {
             return try offsetSpillAnchor(flat.anchor, flat.args)
         }
+        // M7 lát 206: OFFSET lồng nhau trên OFFSET(INDEX(...)) —
+        // OFFSET(OFFSET(INDEX(AC1#,0,1),0,0),1,0) — flatten (lát 121)
+        // không gộp được vì neo trong là INDEX; nay dịch cửa sổ đã
+        // dịch của OFFSET trong qua `offsetWindowValue` như OFFSET trên
+        // tên OFFSET(INDEX) ở trên. OFFSET trong trên neo tràn trực
+        // tiếp đã bắt ở `flatten` trên nên nhánh này chỉ chạy khi gộp
+        // thất bại; lỗi của OFFSET trong lan nguyên vẹn qua
+        // `offsetCallWindow` (dịch ra rồi dịch về vẫn đọc đúng ô tràn
+        // gốc nhờ `offsetWindowValue` đọc ô thật ngoài lưới).
+        if case .call(let fname, _) = a[0], fname.uppercased() == "OFFSET",
+           let w = try offsetCallWindow(of: a[0], depth: nameDepth) {
+            return try offsetWindowValue(window: (w.sheet, w.range), grid: w.grid, a)
+        }
         let (sh, r): (String, CellRange)
         switch eval(a[0]) {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
             throw fail(FormulaErrors.value)
         case .lambda, .omitted: throw fail(FormulaErrors.value)
-        case .array, .areas: throw fail(FormulaErrors.value)
+        case .array:
+            // M7 lát 309: OFFSET trên vùng thường qua nhánh IF / ràng
+            // buộc LAMBDA/LET — `eval` trải `.ref` thành `.array`
+            // (ifScalarCond, lát 117) nên đường thường cho #VALUE!;
+            // nay theo vùng tĩnh qua `plainRangeRef` (vùng của biến đã
+            // ghi trong `plainRefs`, hoặc theo biểu thức như các lift
+            // lát 305–308) rồi dịch như OFFSET trên vùng thường trực
+            // tiếp. Cửa sổ tràn đã bắt ở các nhánh trên nên chỉ vùng
+            // thường tới đây; mảng hằng/kết quả hàm → nil → #VALUE!.
+            guard let pr = plainRangeRef(of: a[0]) else { throw fail(FormulaErrors.value) }
+            (sh, r) = pr
+        case .areas: throw fail(FormulaErrors.value)
         case .ref(let s, let rg): (sh, r) = (s, rg)
         }
         let dRows = try nm(a[1]).rounded(.towardZero)
@@ -3130,6 +6259,7 @@ extension FormulaEvaluator {
         sub.intersectAnchor = r.start
         sub.spillDepth = spillDepth + 1
         sub.spillInProgress = spillInProgress
+        sub.spillProbe = spillProbe
         sub.spillInProgress.insert(anchorAddr)
         let grid: [[CellValue]]
         switch sub.eval(expr) {
@@ -3196,6 +6326,52 @@ extension FormulaEvaluator {
         return .array(out)
     }
 
+    /// OFFSET trên biến LET/LAMBDA giữ cửa sổ một sheet (M7 lát 203):
+    /// dịch cửa sổ đã ghi như `offsetSpillAnchor` dịch lưới neo — vùng
+    /// đích đọc lưới cửa sổ chỗ chồng lấn, ngoài đó đọc ô thật (kể cả
+    /// phủ tràn khác trong vùng đích). Cao/rộng mặc định = kích thước
+    /// cửa sổ; dịch ra khỏi bảng → #REF!; cao/rộng ≤ 0 → #VALUE!;
+    /// vượt 4M ô → #CALC!.
+    private func offsetWindowValue(window: (sheet: String, range: CellRange), grid: [[CellValue]], _ a: [FormulaExpr]) throws -> EvalValue {
+        let (sh, r) = window
+        let gridH = grid.count, gridW = grid.first?.count ?? 0
+        let dRows = try nm(a[1]).rounded(.towardZero)
+        let dCols = try nm(a[2]).rounded(.towardZero)
+        guard dRows.isFinite, dCols.isFinite,
+              abs(dRows) <= Double(CellReference.maxRow),
+              abs(dCols) <= Double(CellReference.maxColumn) else { throw fail(FormulaErrors.ref) }
+        let dH = a.count > 3 ? try nm(a[3]).rounded(.towardZero) : Double(gridH)
+        let dW = a.count > 4 ? try nm(a[4]).rounded(.towardZero) : Double(gridW)
+        guard dH.isFinite, dW.isFinite else { throw fail(FormulaErrors.value) }
+        guard dH >= 1, dW >= 1 else { throw fail(FormulaErrors.value) }
+        guard dH <= Double(CellReference.maxRow),
+              dW <= Double(CellReference.maxColumn) else { throw fail(FormulaErrors.ref) }
+        guard dH * dW <= Double(maxGridCells) else { throw fail(FormulaErrors.calc) }
+        let r0 = r.start.row + Int(dRows), c0 = r.start.column + Int(dCols)
+        let r1 = r0 + Int(dH) - 1, c1 = c0 + Int(dW) - 1
+        guard r0 >= 1, c0 >= 1,
+              r1 <= CellReference.maxRow, c1 <= CellReference.maxColumn else { throw fail(FormulaErrors.ref) }
+        var out: [[CellValue]] = []
+        out.reserveCapacity(Int(dH))
+        let destRange = CellRange(CellReference(column: c0, row: r0), CellReference(column: c1, row: r1))
+        let destOverlay = spillOverlay(sheet: sh, range: destRange)
+        for row in r0...r1 {
+            var line: [CellValue] = []
+            line.reserveCapacity(Int(dW))
+            for col in c0...c1 {
+                let gr = row - r.start.row, gc = col - r.start.column
+                if gr >= 0, gr < gridH, gc >= 0, gc < gridW {
+                    line.append(grid[gr][gc])
+                } else {
+                    let ref = CellReference(column: col, row: row)
+                    line.append(destOverlay[ref] ?? context.cellValue(sheet: sh, ref: ref))
+                }
+            }
+            out.append(line)
+        }
+        return .array(out)
+    }
+
     // MARK: TRIMRANGE (M7 lát 101)
 
     /// TRIMRANGE(vùng, [trim_rows=3], [trim_cols=3]): cắt hàng/cột trống ở rìa
@@ -3219,22 +6395,39 @@ extension FormulaEvaluator {
               (0...3).contains(trimRows), (0...3).contains(trimCols) else {
             throw fail(FormulaErrors.value)
         }
+        // M7 lat 384: 3D thuong -> #VALUE! (Excel chi nhan 3D o ho
+        // tong hop); hop nhat nhieu vung qua ten/LET/IF (eval ra
+        // `.areas` nen lot qua chan `.union` truc tiep o tren) cung
+        // -> #VALUE! qua mo ta; giao tran thu gon mot vung van cat
+        // duoc (mo ta khong phai `.union` nhieu phan).
+        let v0 = eval(a[0])
+        if isPlain3DBlocked(v0, a[0]) { throw fail(FormulaErrors.value) }
+        if let d = multiAreaDescriptor(of: a[0]), case .union(let parts) = d, parts.count > 1 {
+            throw fail(FormulaErrors.value)
+        }
         let isRef: Bool
         let sh: String
         let r: CellRange
         let rows: [[CellValue]]
-        switch eval(a[0]) {
+        switch v0 {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
             throw fail(FormulaErrors.value)
         case .lambda, .omitted: throw fail(FormulaErrors.value)
-        case .array(let arr), .areas(let arr):
+        case .array(let arr), .areas(let arr, _):
             isRef = false; sh = ""; r = CellRange(CellReference(column: 1, row: 1),
                                                   CellReference(column: 1, row: 1))
             rows = arr
         case .ref(let s, let rg):
             isRef = true; sh = s; r = rg
             rows = try grid(a[0]).rows
+            // M7 lát 395: vùng toàn trống -> grid rỗng. Excel cho
+            // #REF! khi cắt hết (trước đây #VALUE! ở guard dưới);
+            // không cắt gì (0,0) thì trả nguyên vùng.
+            if rows.isEmpty {
+                if trimRows == 0 && trimCols == 0 { return .ref(sheet: sh, range: r) }
+                throw fail(FormulaErrors.ref)
+            }
         }
         let nRows = rows.count, nCols = rows.first?.count ?? 0
         guard nRows > 0, nCols > 0 else { throw fail(FormulaErrors.value) }
@@ -3270,12 +6463,27 @@ extension FormulaEvaluator {
         // M7 lát 84: hợp nhất nhiều vùng không phải một tham chiếu đơn — Excel
         // trả #VALUE! (xếp chồng trong unionValue chỉ phục vụ hàm tổng hợp).
         if case .union = a[0] { throw fail(FormulaErrors.value) }
+        // M7 lát 322: tham chiếu đa vùng qua LET/IF/CHOOSE/tên hoặc vùng 3D
+        // thường qua LET — eval ra `.areas` nhưng đã xếp lưới, mất ranh
+        // giới vùng, nên tính từ mô tả (`multiAreaDescriptor`, theo được
+        // LET/LAMBDA qua `descriptorRefs` và tràn 3D qua
+        // `spaceOperandDescriptor`): ROW/COLUMN của Ô ĐẦU VÙNG ĐẦU TIÊN
+        // (quy tắc MS Learn); hợp nhất → #VALUE! (như lát 84, không lấy
+        // vùng đầu). Tràn 3D trần eval ra `.array` nên không vào đây (neo
+        // qua `rowColumnArray`); mảng thường → `multiAreaDescriptor` nil
+        // nên rơi xuống đường eval dưới như cũ.
+        if case .areas = eval(a[0]), let desc = multiAreaDescriptor(of: a[0]) {
+            guard let box = desc.firstAreaRange else { throw fail(FormulaErrors.value) }
+            return .number(Double(isRow ? box.start.row : box.start.column))
+        }
         switch eval(a[0]) {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
             throw fail(FormulaErrors.value)
         case .lambda, .omitted: throw fail(FormulaErrors.value)
-        case .array, .areas: return .number(1)
+        case .array, .areas: return .number(1) // M7 lát 183: hằng mảng đã
+            // đi qua rowColumnArray (→ #VALUE!); chỉ .areas (hợp nhất/3D)
+            // còn về đây và giữ 1 như trước.
         case .ref(_, let r): return .number(Double(isRow ? r.start.row : r.start.column))
         }
     }
@@ -3305,15 +6513,97 @@ extension FormulaEvaluator {
             return sheets.count
         case .union(let parts):
             var n = 0
-            for p in parts { n += try countAreas(p) }
+            for p in parts {
+                // M7 lát 275: thành viên hợp nhất là lời gọi trả giá trị
+                // vô hướng → #NAME? (khóa lát 84); lỗi của thành viên lan
+                // nguyên vẹn.
+                if p.isUnionableCall {
+                    switch eval(p) {
+                    case .scalar(let v):
+                        if case .error = v { throw Abort(value: v) }
+                        throw fail(FormulaErrors.name)
+                    default: break
+                    }
+                }
+                n += try countAreas(p)
+            }
             return n
-        default:
+        case .spaceIntersect(let a, let b):
+            // M7 lát 313: giao 3D — AREAS đếm số sheet của tham chiếu giao
+            // (quy ước lát 106: AREAS(3D) = số sheet); giao suy về một
+            // sheet / giao 2D → 1 qua `.ref`. Lỗi vô hướng của toán hạng
+            // lan nguyên vẹn (kể cả #NULL! khi không giao nhau).
             switch eval(e) {
             case .scalar(let v):
                 if case .error = v { throw Abort(value: v) }
                 throw fail(FormulaErrors.value)
+            case .ref: return 1
+            case .areas:
+                guard let lDesc = spaceOperandDescriptor(of: a, eval: eval(a)),
+                      let rDesc = spaceOperandDescriptor(of: b, eval: eval(b)),
+                      let hit = lDesc.intersection(rDesc) else {
+                    throw fail(FormulaErrors.value)
+                }
+                // M7 lát 314: giao hợp nhất đếm tổng số vùng (3D tính
+                // theo số sheet, quy ước lát 106).
+                return hit.areaCount
+            case .lambda, .omitted, .array: throw fail(FormulaErrors.value)
+            }
+        default:
+            switch eval(e) {
+            case .scalar(let v):
+                if case .error = v { throw Abort(value: v) }
+                // M7 lát 318: kết quả INDEX 1 ô trên tràn — eval là vô
+                // hướng nên rơi vào đây thay vì `.array` (hàng/cột 0)
+                // hay `.ref` (vùng thường); hình qua `spillWindow`
+                // (INDEX trực tiếp, biến LET/LAMBDA giữ kết quả INDEX).
+                // Chỉ số lỗi / vượt lưới → `spillWindow` nil nên vẫn
+                // #VALUE! như cũ.
+                if spillWindow(of: e) != nil { return 1 }
+                throw fail(FormulaErrors.value)
             case .lambda, .omitted: throw fail(FormulaErrors.value)
-            case .array, .areas: throw fail(FormulaErrors.value)
+            case .array:
+                // M7 lát 185: tham chiếu tràn (D1# / biến LET giữ tràn /
+                // INDIRECT("D1#")) là một tham chiếu → 1 (như SHEET/SHEETS/
+                // CELL, lát 184); mảng hằng/kết quả hàm không phải tham
+                // chiếu → #VALUE!. Neo không tràn không về đây: toán tử "#"
+                // trực tiếp trả #VALUE! (nhánh .scalar trên), như lát 111;
+                // INDIRECT("...#") không tràn trả #REF! (lát 112).
+                // M7 lát 243: cửa sổ qua tên LAMBDA — như ROW/CELL, lấy
+                // neo qua spillWindow khi spillAnchor nil.
+                // M7 lát 275: cửa sổ 3D qua tên cũng là một tham chiếu → 1.
+                // M7 lát 309: vùng thường qua nhánh IF / ràng buộc
+                // LAMBDA/LET — một tham chiếu → 1 (như vùng trực tiếp).
+                // M7 lát 324: tràn 3D trực tiếp (`S1:S3!A1#`, cả dạng
+                // nháy `'S1:S3'!A1#`) cũng là một tham chiếu → 1 (như
+                // cửa sổ 3D qua tên đã khóa lát 275, và ISREF 3D = TRUE
+                // lát 247); `threeDSpillWindows` chỉ đọc bản đồ biến
+                // LET/LAMBDA nên tràn trực tiếp cần `threeDSpillWindowList`
+                // tính từ biểu thức (như `spaceOperandDescriptor`).
+                if spillAnchor(of: e) != nil || spillWindow(of: e) != nil
+                    || threeDSpillWindows(of: e) != nil || plainRangeRef(of: e) != nil
+                    || threeDSpillWindowList(of: e) != nil { return 1 }
+                if case .call(let fname, let fargs) = e, fname.uppercased() == "INDIRECT",
+                   (try? indirectSpillInner(fargs)) != nil { return 1 }
+                // M7 lát 324: nhánh IF/IFS/SWITCH/CHOOSE trải kết quả
+                // giao/hợp nhất/3D (`.areas`) thành lưới thường (`.array`,
+                // `ifScalarCond` lát 117) nên các kiểm trên trượt, nhưng
+                // mô tả vẫn còn qua `selectedBranch` (như nhánh `.areas`
+                // dưới) — đếm theo mô tả; mảng hằng/kết quả hàm không có
+                // mô tả nên vẫn #VALUE! như cũ.
+                if let desc = multiAreaDescriptor(of: e) { return desc.areaCount }
+                throw fail(FormulaErrors.value)
+            case .areas:
+                // M7 lát 324: tham chiếu đa vùng bọc trong LET/IF/CHOOSE/
+                // tên/lời gọi LAMBDA (giao nhau/hợp nhất/vùng 3D — eval
+                // ra `.areas` nhưng đã xếp lưới, mất ranh giới vùng) —
+                // đếm từ mô tả (`multiAreaDescriptor`, theo được LET/
+                // LAMBDA qua `descriptorRefs`, như ROWS ở lát 322); giao
+                // tràn 3D đếm theo số cửa sổ, 3D theo số sheet (quy ước
+                // lát 106/319). Không mô tả được (hằng/mảng/lỗi) → giữ
+                // #VALUE! như cũ.
+                if let desc = multiAreaDescriptor(of: e) { return desc.areaCount }
+                throw fail(FormulaErrors.value)
             case .ref: return 1
             }
         }
@@ -3328,15 +6618,63 @@ extension FormulaEvaluator {
             return .number(Double(isRows ? r.end.row - r.start.row + 1
                                          : r.end.column - r.start.column + 1))
         }
+        // M7 lát 313: giao 3D — hình của MỘT sheet (như tham chiếu 3D,
+        // lát 106), không phải lưới xếp chồng; giao suy về một sheet /
+        // giao 2D đi đường eval dưới (`.ref`). M7 lát 314: giao hợp nhất
+        // còn nhiều vùng → #VALUE! (như hợp nhất trần — lát 84).
+        // M7 lát 319: giao tràn 3D còn nhiều cửa sổ khác hộp → hình của
+        // cửa sổ sheet đầu (quy ước lát 106: hình của MỘT sheet; các
+        // cửa sổ sau có thể khác kích thước — cần Windows kiểm chứng
+        // trên Excel thật qua #11). Không khớp `.areas` thì rơi xuống
+        // đường eval dưới (lỗi vô hướng lan ở đó).
+        if case .spaceIntersect(let x, let y) = a[0],
+           case .areas = eval(a[0]),
+           let lDesc = spaceOperandDescriptor(of: x, eval: eval(x)),
+           let rDesc = spaceOperandDescriptor(of: y, eval: eval(y)),
+           let hit = lDesc.intersection(rDesc) {
+            let r: CellRange
+            if case .spill3D(let windows) = hit, let first = windows.first {
+                r = first.range
+            } else {
+                guard let rr = hit.range else { throw fail(FormulaErrors.value) }
+                r = rr
+            }
+            return .number(Double(isRows ? r.end.row - r.start.row + 1
+                                         : r.end.column - r.start.column + 1))
+        }
         // M7 lát 84: hợp nhất nhiều vùng không phải một tham chiếu đơn — Excel
         // trả #VALUE! (xếp chồng trong unionValue chỉ phục vụ hàm tổng hợp).
         if case .union = a[0] { throw fail(FormulaErrors.value) }
+        // M7 lát 322: tham chiếu đa vùng qua LET/IF/CHOOSE/tên hoặc vùng 3D
+        // thường qua LET — eval ra `.areas` nhưng đã xếp lưới, mất ranh
+        // giới vùng, nên tính từ mô tả (`multiAreaDescriptor`, theo được
+        // LET/LAMBDA qua `descriptorRefs` và tràn 3D qua
+        // `spaceOperandDescriptor`): ROWS/COLUMNS của VÙNG ĐẦU TIÊN (quy
+        // tắc MS Learn); hợp nhất → #VALUE! (như lát 84, không lấy vùng
+        // đầu). Tràn 3D trần eval ra `.array` nên không vào đây (giữ 7×2
+        // của lát 134); mảng thường → `multiAreaDescriptor` nil nên rơi
+        // xuống đường eval dưới như cũ.
+        if case .areas = eval(a[0]), let desc = multiAreaDescriptor(of: a[0]) {
+            guard let box = desc.firstAreaRange else { throw fail(FormulaErrors.value) }
+            return .number(Double(isRows ? box.end.row - box.start.row + 1
+                                         : box.end.column - box.start.column + 1))
+        }
         switch eval(a[0]) {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
+            // M7 lát 318: kết quả INDEX 1 ô trên tràn — eval là vô hướng
+            // nên rơi vào đây thay vì `.array` (hàng/cột 0) hay `.ref`
+            // (vùng thường); hình qua `spillWindow` (INDEX trực tiếp,
+            // biến LET/LAMBDA giữ kết quả INDEX). Chỉ số lỗi / vượt lưới
+            // → `spillWindow` nil nên vẫn #VALUE! như cũ.
+            if let w = spillWindow(of: a[0]) {
+                let r = w.range
+                return .number(Double(isRows ? r.end.row - r.start.row + 1
+                                             : r.end.column - r.start.column + 1))
+            }
             throw fail(FormulaErrors.value)
         case .lambda, .omitted: throw fail(FormulaErrors.value)
-        case .array(let rows), .areas(let rows):
+        case .array(let rows), .areas(let rows, _):
             return .number(Double(isRows ? rows.count : (rows.first?.count ?? 0)))
         case .ref(_, let r):
             return .number(Double(isRows ? r.end.row - r.start.row + 1
@@ -3366,6 +6704,34 @@ extension FormulaEvaluator {
     /// Lỗi trong đối số lan truyền nguyên vẹn; đối số a1 không ép được kiểu bool
     /// → #VALUE!. Chưa mô phỏng tính volatile của Excel (engine tính lại toàn
     /// bộ công thức mỗi lần recalculate nên không ảnh hưởng kết quả).
+    /// Phần của chuỗi hợp nhất/giao trong INDIRECT có phải tham chiếu
+    /// thuần không (M7 lát 385, mở rộng lát 404): ô/vùng/3D/tên/tham
+    /// chiếu cấu trúc/hợp nhất lồng nhau/giao của hai tham chiếu/tràn
+    /// của neo ô-tên-3D; hằng, lời gọi → không.
+    private static func isIndirectUnionPart(_ e: FormulaExpr) -> Bool {
+        switch e {
+        case .cell, .range, .range3D, .name, .qualifiedName, .structuredRef:
+            return true
+        case .union(let parts):
+            return parts.allSatisfy { isIndirectUnionPart($0) }
+        case .spaceIntersect(let x, let y):
+            // M7 lát 404: giao trong chuỗi INDIRECT là tham chiếu
+            // hợp lệ khi cả hai toán hạng đều là tham chiếu (kể cả
+            // giao lồng nhau); toán hạng không phải tham chiếu →
+            // #REF! theo hợp đồng INDIRECT.
+            return isIndirectUnionPart(x) && isIndirectUnionPart(y)
+        case .spill(let inner):
+            switch inner {
+            case .cell, .name, .qualifiedName, .range3D:
+                return true
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
     private func indirect(_ a: [FormulaExpr]) throws -> EvalValue {
         try need(a, 1...2)
         let refText = try tx(a[0])
@@ -3403,6 +6769,29 @@ extension FormulaEvaluator {
                 // của tham chiếu trực tiếp (lát 103): bảng/cột lạ → #REF!,
                 // `#This Row` lấy hàng ô công thức làm neo.
                 return eval(.structuredRef(table: table, sections: sections, columns: columns))
+            case .union(let parts):
+                // M7 lát 385: INDIRECT("(S1!A1:A2,S2!A1:A2)") — Excel nhận
+                // chuỗi hợp nhất có ngoặc làm tham chiếu đa vùng; dùng
+                // chung đường đánh giá của hợp nhất trực tiếp (`.areas`
+                // xếp chồng). Phần không phải tham chiếu (hằng, lời gọi)
+                // → #REF! theo hợp đồng INDIRECT.
+                guard parts.allSatisfy({ Self.isIndirectUnionPart($0) }) else {
+                    throw fail(FormulaErrors.ref)
+                }
+                return eval(expr)
+            case .spaceIntersect:
+                // M7 lát 404: INDIRECT("Tbl[Gia] Data!B3:B4") — giao
+                // khoảng trắng là toán tử tham chiếu (ECMA-376) nên
+                // chuỗi giao là tham chiếu hợp lệ như chuỗi hợp nhất
+                // (lát 385); dùng chung đường đánh giá của giao trực
+                // tiếp (`.ref`/`.areas`, giao rỗng → #NULL! lan nguyên
+                // vẹn). Toán hạng không phải tham chiếu → #REF! theo
+                // hợp đồng INDIRECT. Trước đây rơi xuống `default` →
+                // #REF! cả khi giao hợp lệ.
+                guard Self.isIndirectUnionPart(expr) else {
+                    throw fail(FormulaErrors.ref)
+                }
+                return eval(expr)
             case .spill(let inner):
                 // M7 lát 112: INDIRECT("D1#") — vùng tràn của neo.
                 return try indirectSpill(inner)
@@ -3423,6 +6812,73 @@ extension FormulaEvaluator {
             }
         }
         let trimmed = refText.trimmingCharacters(in: .whitespaces)
+        // M7 lat 412: chuoi R1C1 hop nhat/giao co ngoac — "(R2C2:R6C2,
+        // R2C5:R6C5)", "(R2C2:R6C2 Tbl[Gia],R2C3:R6C3)" — Excel nhan
+        // toan tu tham chieu trong van ban R1C1 nhu A1 (lat 385/404);
+        // moi phan la vung R1C1 (co the kem tien to sheet) hoac tham
+        // chieu cau truc/ten (khong phu thuoc kieu A1/R1C1). Phan
+        // khong phai tham chieu -> #REF! theo hop dong INDIRECT.
+        if trimmed.hasPrefix("("), trimmed.hasSuffix(")") {
+            let anchor = intersectAnchor ?? position
+            func r1c1Operand(_ text: String) -> FormulaExpr? {
+                let t = text.trimmingCharacters(in: .whitespaces)
+                if t.isEmpty { return nil }
+                let (sh, bd) = Self.splitSheetPrefix(t)
+                let ps = bd.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+                if ps.count == 1 || ps.count == 2,
+                   let f = Self.parseR1C1Endpoint(ps[0], anchor: anchor) {
+                    let l = ps.count == 2 ? Self.parseR1C1Endpoint(ps[1], anchor: anchor) : f
+                    guard let l, let s = context.resolveSheet(sh) else { return nil }
+                    return .range(sheet: s, range: CellRange(f, l))
+                }
+                // Tham chieu cau truc / ten: phan tich nhu A1 (khong
+                // phu thuoc kieu); dang khac -> nil (#REF!).
+                guard let ex = try? FormulaParser.parse(t) else { return nil }
+                switch ex {
+                case .structuredRef, .name, .qualifiedName: return ex
+                default: return nil
+                }
+            }
+            func r1c1Part(_ text: String) -> FormulaExpr? {
+                // Giao khoang trang o cap tren cung (ngoai ngoac vuong).
+                var depth = 0
+                var ops: [String] = []
+                var cur = ""
+                for ch in text {
+                    if ch == "[" { depth += 1 }
+                    if ch == "]" { depth -= 1 }
+                    if ch == " ", depth == 0 {
+                        if !cur.isEmpty { ops.append(cur); cur = "" }
+                    } else { cur.append(ch) }
+                }
+                if !cur.isEmpty { ops.append(cur) }
+                guard !ops.isEmpty else { return nil }
+                var acc: FormulaExpr? = nil
+                for op in ops {
+                    guard let e = r1c1Operand(op) else { return nil }
+                    acc = acc.map { .spaceIntersect($0, e) } ?? e
+                }
+                return acc
+            }
+            let inner = String(trimmed.dropFirst().dropLast())
+            var depth = 0
+            var parts: [String] = []
+            var cur = ""
+            for ch in inner {
+                if ch == "[" || ch == "(" { depth += 1 }
+                if ch == "]" || ch == ")" { depth -= 1 }
+                if ch == ",", depth == 0 {
+                    parts.append(cur); cur = ""
+                } else { cur.append(ch) }
+            }
+            parts.append(cur)
+            var exprs: [FormulaExpr] = []
+            for p in parts {
+                guard let e = r1c1Part(p) else { throw fail(FormulaErrors.ref) }
+                exprs.append(e)
+            }
+            return eval(exprs.count == 1 ? exprs[0] : .union(exprs))
+        }
         let (sheetName, body) = Self.splitSheetPrefix(trimmed)
         // M7 lát 112: "R1C4#" (kiểu R1C1) — vùng tràn của neo; "#" sau vùng
         // ("R1C4:R3C4#"), sau hàng ("R3#") hay sau cột ("C4#") → #REF!.
@@ -4118,8 +7574,15 @@ extension FormulaEvaluator {
         let v = try sc(e)
         var d: Double
         if case .string(let s) = v {
-            guard let p = ExcelDate.parse(s) else { throw fail(FormulaErrors.value) }
-            d = p
+            // Excel ép chuỗi số thành serial (YEAR("45292") = 2024,
+            // YEAR("7") = 1900) trước khi thử đọc dạng ngày/giờ.
+            if let n = Double(s.trimmingCharacters(in: .whitespaces)) {
+                d = n
+            } else if let p = ExcelDate.parse(s) {
+                d = p
+            } else {
+                throw fail(FormulaErrors.value)
+            }
         } else {
             guard let n = number(v) else { throw fail(FormulaErrors.value) }
             d = n
@@ -4141,8 +7604,11 @@ extension FormulaEvaluator {
 
     private func ymd(_ name: String, _ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...1)
-        guard let c = ExcelDate.civil(fromSerial: try dateArg(a[0])) else { throw fail(FormulaErrors.num) }
-        return .number(Double(name == "YEAR" ? c.year : (name == "MONTH" ? c.month : c.day)))
+        let s = try dateArg(a[0])
+        guard let c = ExcelDate.civil(fromSerial: s) else { throw fail(FormulaErrors.num) }
+        // Excel: YEAR(0) = 1899 (serial 0 = 1899-12-31) nhưng MONTH(0) = 1, DAY(0) = 0.
+        let year = s == 0 ? 1899 : c.year
+        return .number(Double(name == "YEAR" ? year : (name == "MONTH" ? c.month : c.day)))
     }
 
     /// M7 lát 85: THAIYEAR / THAIMONTHOFYEAR / THAIDAYOFWEEK — lịch Thái (Phật giáo):
@@ -4155,7 +7621,8 @@ extension FormulaEvaluator {
         let s = try dateArg(a[0])
         guard let c = ExcelDate.civil(fromSerial: s) else { throw fail(FormulaErrors.num) }
         switch name {
-        case "THAIYEAR": return .number(Double(c.year + 543))
+        // Excel: THAIYEAR(0) = 2442 (1899 + 543, như YEAR(0) = 1899).
+        case "THAIYEAR": return .number(Double((s == 0 ? 1899 : c.year) + 543))
         case "THAIMONTHOFYEAR": return .number(Double(c.month))
         default: return .number(Double(ExcelDate.weekday(s)))
         }
@@ -4195,9 +7662,13 @@ extension FormulaEvaluator {
     private func isOmitted(_ a: [FormulaExpr]) throws -> CellValue {
         guard a.count == 1, case .name(let n) = a[0] else { throw fail(FormulaErrors.value) }
         let key = n.uppercased()
-        guard let v = env[key] else { throw fail(FormulaErrors.value) }
-        if case .omitted = v { return .bool(true) }
-        guard lambdaParamNames.contains(key) else { throw fail(FormulaErrors.value) }
+        if let v = env[key], case .omitted = v { return .bool(true) }
+        guard lambdaParamNames.contains(key) else {
+            // M7 lát 395: tên không phải tham số LAMBDA trong phạm vi
+            // (gồm dùng ngoài LAMBDA) -> #CALC! như Excel; trước đây
+            // #VALUE!. Đối số không phải tên / sai số lượng giữ #VALUE!.
+            throw fail(FormulaErrors.calc)
+        }
         return .bool(false)
     }
 
@@ -4277,7 +7748,7 @@ extension FormulaEvaluator {
     private func isMultiValue(_ v: EvalValue) -> Bool {
         switch v {
         case .scalar, .lambda, .omitted: return false
-        case .array(let rows), .areas(let rows): return rows.count > 1 || (rows.first?.count ?? 0) > 1
+        case .array(let rows), .areas(let rows, _): return rows.count > 1 || (rows.first?.count ?? 0) > 1
         case .ref(_, let r): return r.start != r.end
         }
     }
@@ -4300,7 +7771,7 @@ extension FormulaEvaluator {
             guard rows.count > 1 || (rows.first?.count ?? 0) > 1 else { return true }
             // Trong CSE, scalar() rút được về giá trị hoặc #N/A.
             return position != nil && arrayOrigin != nil
-        case .areas(let rows):
+        case .areas(let rows, _):
             // M7 lát 108: như .array, nhưng scalar() ngoài CSE KHÔNG rút được
             // (.areas → #VALUE!); trong CSE rút được như mảng.
             guard rows.count > 1 || (rows.first?.count ?? 0) > 1 else { return true }
@@ -4311,20 +7782,24 @@ extension FormulaEvaluator {
     }
 
     /// XOR: TRUE khi số đối số TRUE là lẻ. Trong vùng/mảng, chữ và ô trống bị bỏ qua; số khác 0 tính là TRUE;
-    /// không có giá trị logic/số nào → #VALUE!. Chuỗi viết thẳng làm đối số → #VALUE!.
+    /// không có giá trị logic/số nào → #VALUE!. Chuỗi viết thẳng làm đối số → ép "TRUE"/"FALSE" như AND/OR
+    /// (M7 lát 186 — trước đây ném #VALUE! với mọi chuỗi viết thẳng, kể cả "TRUE", trái Excel; đường cũ
+    /// dùng grid() nên mất phân biệt trực tiếp/gián tiếp). Chuỗi không ép được → #VALUE!.
     private func xor(_ a: [FormulaExpr]) throws -> CellValue {
         guard !a.isEmpty else { throw fail(FormulaErrors.value) }
         var seen = false
         var trues = 0
-        for e in a {
-            if case .string = e { throw fail(FormulaErrors.value) }
-            for v in try grid(e).flat {
-                switch v {
-                case .bool(let b): seen = true; if b { trues += 1 }
-                case .number(let n): seen = true; if n != 0 { trues += 1 }
-                case .error: throw Abort(value: v)
-                case .string, .empty: continue
-                }
+        for (v, direct) in flatten(a) {
+            switch v {
+            case .error: throw Abort(value: v)
+            case .empty: continue
+            case .string:
+                if !direct { continue }
+                guard let b = bool(v) else { throw fail(FormulaErrors.value) }
+                seen = true; if b { trues += 1 }
+            default:
+                guard let b = bool(v) else { continue }
+                seen = true; if b { trues += 1 }
             }
         }
         guard seen else { throw fail(FormulaErrors.value) }
@@ -4532,8 +8007,15 @@ extension FormulaEvaluator {
         let v = try sc(e)
         var d: Double
         if case .string(let s) = v {
-            guard let p = ExcelDate.parse(s) else { throw fail(FormulaErrors.value) }
-            d = p
+            // Excel ép chuỗi số thành serial (HOUR("0.5") = 12) trước khi
+            // thử đọc dạng ngày/giờ, như dateArg.
+            if let n = Double(s.trimmingCharacters(in: .whitespaces)) {
+                d = n
+            } else if let p = ExcelDate.parse(s) {
+                d = p
+            } else {
+                throw fail(FormulaErrors.value)
+            }
         } else {
             guard let n = number(v) else { throw fail(FormulaErrors.value) }
             d = n
@@ -4766,7 +8248,16 @@ extension FormulaEvaluator {
             try need(a, 1...2)
             let x = try nm(a[0])
             let base = a.count == 2 ? try nm(a[1]) : 10
-            guard x > 0, base > 0, base != 1 else { throw fail(FormulaErrors.num) }
+            // M7 lát 260: cơ số 1 → #DIV/0! như Excel (log(x)/log(1),
+            // mẫu số 0) — 4 nguồn công khai độc lập đều ghi vậy
+            // (excelmojo, exceldemy ×2, tutorialspoint, educba); trước
+            // đây gộp chung vào #NUM!. x ≤ 0 hoặc base ≤ 0 vẫn #NUM!;
+            // LibreOffice trả #VALUE! (artefact xuất Err nội bộ, xem
+            // KNOWN_ORACLE_DIFFERENCES/UNVERIFIED_VS_EXCEL trong
+            // run_oracle.py — oracle ghi LOG(10,1) "chưa kiểm được với
+            // Excel", nay đã đối chiếu xong bằng tài liệu công khai).
+            guard x > 0, base > 0 else { throw fail(FormulaErrors.num) }
+            guard base != 1 else { throw fail(FormulaErrors.div0) }
             let r = log(x) / log(base)
             return r.isFinite ? .number(r) : .error(FormulaErrors.num)
         default:
@@ -4955,9 +8446,12 @@ extension FormulaEvaluator {
     private func decToBase(_ a: [FormulaExpr], base: Int, bits: Int) throws -> CellValue {
         try need(a, 1...2)
         let d = try nm(a[0])
+        // M7 lat 391: Excel cat so ve nguyen truoc khi kiem mien
+        // (DEC2BIN(511.9) = "111111111", DEC2BIN(-512.9) = "1000000000").
+        let td = d.rounded(.towardZero)
         let lo = -Double(1 << (bits - 1)), hi = Double((1 << (bits - 1)) - 1)
-        guard d.isFinite, d >= lo, d <= hi else { throw fail(FormulaErrors.num) }
-        let v = Int64(d.rounded(.towardZero))
+        guard d.isFinite, td >= lo, td <= hi else { throw fail(FormulaErrors.num) }
+        let v = Int64(td)
         return .string(try formatBase(v, base: base, bits: bits, places: try optPlaces(a, 1)))
     }
 
@@ -5110,8 +8604,13 @@ extension FormulaEvaluator {
     }
 
     /// Đọc một đối số thành số phức; chuỗi không hợp lệ → #NUM!.
+    /// M7 lát 188: logic viết thẳng ép thành 1/0 (như SUM(TRUE) = 1;
+    /// LO IMSUM(TRUE) = 1, IMSUB(TRUE,"1") = 0, IMREAL(TRUE) = 1) —
+    /// Excel ép đối số trực tiếp thành số trong mọi hàm số học.
     private func cx(_ e: FormulaExpr) throws -> Complex {
-        guard let z = parseComplex(try tx(e)) else { throw fail(FormulaErrors.num) }
+        let v = try sc(e)
+        if case .bool(let b) = v { return (b ? 1 : 0, 0) }
+        guard let z = parseComplex(FormulaEvaluator.text(v)) else { throw fail(FormulaErrors.num) }
         return z
     }
 
@@ -5162,12 +8661,48 @@ extension FormulaEvaluator {
         return .string(formatComplex((z.re, -z.im)))
     }
 
+    /// M7 lát 188: trải phẳng các đối số thành số phức cho IMSUM/
+    /// IMPRODUCT — qua flatten() như họ SUM (trải phẳng hằng mảng/vùng/
+    /// tràn/union/3D, giữ cờ trực_tiếp): số → (n,0); chuỗi (kể cả trong
+    /// vùng/mảng — số phức trong Excel vốn là chữ) → parse, không ép
+    /// được → #NUM! (golden batch6: IMREAL("abc") → #NUM!; LO ghi
+    /// #VALUE! là gom mã lỗi đã biết); rỗng → bỏ qua; logic viết thẳng
+    /// → 1/0 (như SUM(TRUE), LO IMSUM(TRUE) = 1), logic trong vùng/mảng
+    /// → bỏ qua (quy tắc họ SUM — LO cộng là lệch đã biết, như
+    /// SUM(D!E1:E2)); "" viết thẳng → #NUM!, "" trong mảng/vùng → bỏ
+    /// qua (LO IMSUM({"","1+2i"}) = "1+2i"); lỗi → lan truyền.
+    private func flattenComplex(_ a: [FormulaExpr]) throws -> [Complex] {
+        var out: [Complex] = []
+        for (v, direct) in flatten(a) {
+            switch v {
+            case .error: throw Abort(value: v)
+            case .empty: continue
+            case .number(let d):
+                guard d.isFinite else { throw fail(FormulaErrors.num) }
+                out.append((d, 0))
+            case .bool(let b):
+                if direct { out.append((b ? 1 : 0, 0)) }
+            case .string(let s):
+                if s.isEmpty {
+                    if direct { throw fail(FormulaErrors.num) }
+                    continue
+                }
+                guard let z = parseComplex(s) else { throw fail(FormulaErrors.num) }
+                out.append(z)
+            }
+        }
+        return out
+    }
+
     /// M7 lát 54: IMSUM — cộng 1...255 số phức; tràn số → #NUM!.
+    /// M7 lát 188: gộp — trải phẳng mọi đối số qua flattenComplex (hằng
+    /// mảng/vùng/tràn) thay vì chỉ lấy phần tử góc trên-trái qua cx();
+    /// không có số phức nào sau khi trải phẳng → "0" (LO IMSUM trên vùng
+    /// toàn trống = 0).
     private func imSum(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...255)
         var re = 0.0, im = 0.0
-        for e in a {
-            let z = try cx(e)
+        for z in try flattenComplex(a) {
             re += z.re
             im += z.im
         }
@@ -5185,18 +8720,23 @@ extension FormulaEvaluator {
     }
 
     /// M7 lát 54: IMPRODUCT — nhân 1...255 số phức; tràn số → #NUM!.
+    /// M7 lát 188: gộp — trải phẳng mọi đối số qua flattenComplex như
+    /// IMSUM; không có số phức nào sau khi trải phẳng → "0" (LO
+    /// IMPRODUCT trên vùng toàn trống = 0; PRODUCT rỗng của engine
+    /// cũng 0).
     private func imProduct(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...255)
         var re = 1.0, im = 0.0
-        for e in a {
-            let z = try cx(e)
+        var seen = false
+        for z in try flattenComplex(a) {
+            seen = true
             let nr = re * z.re - im * z.im
             let ni = re * z.im + im * z.re
             re = nr
             im = ni
         }
         guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
-        return .string(formatComplex((re, im)))
+        return .string(formatComplex(seen ? (re, im) : (0, 0)))
     }
 
     /// M7 lát 54: IMDIV — chia đúng 2 số phức; mẫu số 0 → #NUM!.
@@ -5310,7 +8850,9 @@ extension FormulaEvaluator {
         q /= dm
         var r = Decimal()
         NSDecimalRound(&r, &q, 0, mode)
-        return NSDecimalNumber(decimal: r * dm).doubleValue
+        // M7 lát 286: như FormulaEvaluator.round — Double("\(…)") làm tròn
+        // đúng, NSDecimalNumber.doubleValue trên Linux lệch 1 ulp.
+        return Double("\(r * dm)") ?? NSDecimalNumber(decimal: r * dm).doubleValue
     }
 
     /// M7 lát 47: MROUND — làm tròn về bội số gần nhất, giữa chừng ra xa 0;
@@ -5381,10 +8923,25 @@ extension FormulaEvaluator {
 
     /// TRUNC(number, [num_digits]) — cắt về phía 0 tới num_digits chữ số
     /// thập phân (âm: cắt bên trái dấu thập phân). num_digits cắt về nguyên.
+    /// M7 lát 286: KHÔNG dùng x - remainder nhị phân với unit = 10^-digits
+    /// (0.1 nhị phân làm 2.5 → 2.4 và -3.7 → -3.6); cắt trên Decimal như
+    /// roundDir, chuyển về Double qua Double("\(dec)").
     private func truncFn(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...2)
         let x = try nm(a[0])
         let digits = a.count >= 2 ? (truncInt(try nm(a[1])) ?? 0) : 0
+        if x == 0 { return .number(0) }
+        if abs(digits) <= 100, var dec = Decimal(string: String(format: "%.15g", x)) {
+            let shift = Decimal(sign: .plus, exponent: digits, significand: 1)
+            var scaled = dec * shift
+            var out = Decimal()
+            // Cắt về phía 0: số dương làm tròn xuống, số âm làm tròn lên.
+            NSDecimalRound(&out, &scaled, 0, x > 0 ? .down : .up)
+            dec = out / shift
+            let r = Double("\(dec)") ?? NSDecimalNumber(decimal: dec).doubleValue
+            guard r.isFinite else { throw fail(FormulaErrors.num) }
+            return .number(r == 0 ? 0 : r) // tránh −0
+        }
         let unit = pow(10.0, Double(-digits))
         guard unit.isFinite, unit > 0 else {
             // digits quá lớn: dương → x giữ nguyên; âm → về 0.
@@ -5478,6 +9035,10 @@ extension FormulaEvaluator {
 
     /// C(n, k) bằng tích rút gọn, k lấy min(k, n−k). Giả thiết 0 ≤ k ≤ n.
     /// k > 1030 thì chắc chắn tràn (C(2k,k) ≥ 4^k/(2k+1) > 1e308).
+    /// M7 lát 392: hệ số nhị thức luôn là số nguyên — làm tròn về
+    /// nguyên gần nhất để khử nhiễu ulp của tích lặp (trước đây
+    /// C(11,5) = 462.00000000000006 qua 210·(11/5), Excel trả 462
+    /// đúng; MULTINOMIAL(1,2,5,6) lệch 504504.00000000006).
     private func combinValue(_ n: Int, _ k: Int) throws -> Double {
         let kk = min(k, n - k)
         guard kk <= 1030 else { throw fail(FormulaErrors.num) }
@@ -5488,7 +9049,7 @@ extension FormulaEvaluator {
                 guard r.isFinite else { throw fail(FormulaErrors.num) }
             }
         }
-        return r
+        return r.rounded()
     }
 
     /// M7 lát 49: FACT — n! với n cắt về nguyên; n < 0 hoặc n > 170 → #NUM!
@@ -5651,6 +9212,12 @@ extension FormulaEvaluator {
         let xv = xg.flat, yv = yg.flat
         guard xv.count == yv.count else { throw fail(FormulaErrors.na) }
         func isNum(_ v: CellValue) -> Bool { if case .number = v { return true }; return false }
+        // M7 lát 238: cửa sổ qua tên LAMBDA cũng là tham chiếu vùng — cặp
+        // có ô chữ/rỗng bị bỏ như vùng thường (như pairedNumbers); trước
+        // đây chỉ vùng thường (grid.sheet != nil) được bỏ nên chữ trong
+        // cửa sổ → #VALUE!.
+        let xIsRef = xg.sheet != nil || isRegressionRefExpr(a[0])
+        let yIsRef = yg.sheet != nil || isRegressionRefExpr(a[1])
         var total = 0.0
         for (x, y) in zip(xv, yv) {
             if case .error(let e) = x { throw fail(e) }
@@ -5661,7 +9228,7 @@ extension FormulaEvaluator {
                 continue
             }
             // Một phía từ vùng mà không phải số → bỏ cả cặp.
-            if (xg.sheet != nil && !isNum(x)) || (yg.sheet != nil && !isNum(y)) { continue }
+            if (xIsRef && !isNum(x)) || (yIsRef && !isNum(y)) { continue }
             guard let xd = number(x), let yd = number(y) else { throw fail(FormulaErrors.value) }
             total += sumX2Term(xd, yd, kind)
             guard total.isFinite else { throw fail(FormulaErrors.num) }
@@ -5703,7 +9270,9 @@ extension FormulaEvaluator {
     private func median(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...255)
         let nums = try orderStatsNumbers(a).sorted()
-        guard !nums.isEmpty else { throw fail(FormulaErrors.div0) }
+        // M7 lát 373: không có số nào → #NUM! như Excel (MEDIAN rỗng),
+        // không phải #DIV/0! (đó là của AVERAGE); khớp groupAggregate.
+        guard !nums.isEmpty else { throw fail(FormulaErrors.num) }
         let m = nums.count / 2
         if nums.count % 2 == 1 { return .number(nums[m]) }
         return .number((nums[m - 1] + nums[m]) / 2)
@@ -5729,7 +9298,19 @@ extension FormulaEvaluator {
         let x = try nm(a[0])
         // Hợp nhất "(A1:B2,C3:D4)" là tham chiếu nhiều vùng, vẫn được chấp nhận;
         // hằng mảng / mảng trả về không phải tham chiếu → #VALUE!.
-        if case .union = a[1] {} else if case .array = eval(a[1]) { throw fail(FormulaErrors.value) }
+        // M7 lát 237: cửa sổ tràn là tham chiếu theo Excel nên RANK nhận
+        // (cùng quy tắc lát 236 cho họ *IF(S)); hằng mảng / mảng do hàm trả
+        // về vẫn #VALUE! như lát 91.
+        if case .union = a[1] {} else if case .array = eval(a[1]) {
+            let isWindow: Bool
+            if case .spill = a[1] { isWindow = true }
+            // M7 lat 382: tran 3D truc tiep `S1:S3!A1#` la `.rangeOp`
+            // (lat 124) nen khong khop `.spill`/`threeDSpillWindows`
+            // — nhan qua danh sach cua so tran 3D (lat 319) nhu mot
+            // tham chieu vung; truoc day RANK(20,S1:S3!A1#) -> #VALUE!.
+            else { isWindow = spillWindow(of: a[1]) != nil || threeDSpillWindows(of: a[1]) != nil || threeDSpillWindowList(of: a[1]) != nil }
+            guard isWindow else { throw fail(FormulaErrors.value) }
+        }
         let nums = try orderStatsNumbers([a[1]])
         guard !nums.isEmpty, nums.contains(x) else { throw fail(FormulaErrors.na) }
         let ascending = a.count == 3 ? try nm(a[2]).rounded(.towardZero) != 0 : false
@@ -5745,7 +9326,18 @@ extension FormulaEvaluator {
     private func rankAvg(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...3)
         let x = try nm(a[0])
-        if case .union = a[1] {} else if case .array = eval(a[1]) { throw fail(FormulaErrors.value) }
+        // M7 lát 237: như rank(): cửa sổ tràn là tham chiếu nên RANK.AVG nhận;
+        // hằng mảng / mảng do hàm trả về vẫn #VALUE! như lát 91.
+        if case .union = a[1] {} else if case .array = eval(a[1]) {
+            let isWindow: Bool
+            if case .spill = a[1] { isWindow = true }
+            // M7 lat 382: tran 3D truc tiep `S1:S3!A1#` la `.rangeOp`
+            // (lat 124) nen khong khop `.spill`/`threeDSpillWindows`
+            // — nhan qua danh sach cua so tran 3D (lat 319) nhu mot
+            // tham chieu vung; truoc day RANK(20,S1:S3!A1#) -> #VALUE!.
+            else { isWindow = spillWindow(of: a[1]) != nil || threeDSpillWindows(of: a[1]) != nil || threeDSpillWindowList(of: a[1]) != nil }
+            guard isWindow else { throw fail(FormulaErrors.value) }
+        }
         let nums = try orderStatsNumbers([a[1]])
         guard !nums.isEmpty, nums.contains(x) else { throw fail(FormulaErrors.na) }
         let ascending = a.count == 3 ? try nm(a[2]).rounded(.towardZero) != 0 : false
@@ -6781,6 +10373,19 @@ extension FormulaEvaluator {
     /// - Đối số vùng/ô đơn: đọc từng ô để biết hàng ẩn + công thức lồng nhau (flatten
     ///   thường làm mất thông tin hàng). Chữ/logic trong vùng bị bỏ qua (trừ COUNTA
     ///   vẫn đếm — xử lý ở `groupAggregate`); ô trống bỏ qua.
+    /// Mảng `.array` của biểu thức này có phải tham chiếu (cửa sổ tràn
+    /// một sheet/3D, vùng thường qua nhánh/tên/LET/LAMBDA, giao nhau)
+    /// hay giá trị mảng thuần (hằng mảng, kết quả hàm mảng)? Tham
+    /// chiếu → ngữ nghĩa vùng trong họ tổng hợp (chữ/logic bỏ qua);
+    /// giá trị thuần → trực tiếp (ép kiểu như SUM). Cùng tập kiểm tra
+    /// với `grid(requireRange:)` (lát 236/334) cộng `plainRangeRef`
+    /// (lát 309) và `spillAnchor` (lát 185).
+    private func isReferenceArray(_ e: FormulaExpr) -> Bool {
+        spillAnchor(of: e) != nil || spillWindow(of: e) != nil
+            || threeDSpillWindows(of: e) != nil || threeDSpillWindowList(of: e) != nil
+            || plainRangeRef(of: e) != nil || multiAreaDescriptor(of: e) != nil
+    }
+
     /// - Đối số trực tiếp (số, chữ, logic, hằng mảng): giữ cờ direct để ép kiểu như SUM.
     /// - `ignoreErrors`: bỏ lỗi trong vùng (và cả lỗi trực tiếp, theo LO) thay vì lan truyền.
     private func collectAggregateValues(_ args: [FormulaExpr], ignoreHiddenRows: Bool,
@@ -6807,12 +10412,47 @@ extension FormulaEvaluator {
                                        ignoreErrors: ignoreErrors, ignoreNested: ignoreNested, into: &out)
                 } else {
                     // Tên hằng/công thức: tính như giá trị trực tiếp.
-                    try appendDirect(try scalar(eval(e)), ignoreErrors: ignoreErrors, into: &out)
+                    // M7 lát 287: tên là công thức trả cửa sổ tràn (vd.
+                    // LamRow(S1!X5#)) — scalar() rút gọn về ô góc trên-trái
+                    // nên SUBTOTAL(9,WinS) chỉ còn 3; nay trải như mảng/vùng.
+                    switch eval(e) {
+                    case .scalar(let v):
+                        try appendDirect(v, ignoreErrors: ignoreErrors, into: &out)
+                    case .array(let rows):
+                        // M7 lát 373: tên giữ cửa sổ tràn/vùng là tham
+                        // chiếu — trải như vùng (chữ/logic bỏ qua), không
+                        // như trực tiếp (xem isReferenceArray).
+                        if isReferenceArray(e) {
+                            appendAreaValues(rows, ignoreErrors: ignoreErrors, into: &out)
+                        } else {
+                            for v in rows.flatMap({ $0 }) {
+                                try appendDirect(v, ignoreErrors: ignoreErrors, into: &out)
+                            }
+                        }
+                    case .areas(let rows, _):
+                        // M7 lát 334: lưới đa vùng là tham chiếu — trải như
+                        // vùng (xem appendAreaValues), không như trực tiếp.
+                        // M7 lát 385: có mô tả vùng thuần thì đọc từng
+                        // vùng để bỏ hàm lồng/hàng ẩn (appendDescriptorAreas).
+                        if !(try appendDescriptorAreas(e, ignoreHiddenRows: ignoreHiddenRows,
+                                                       ignoreErrors: ignoreErrors, ignoreNested: ignoreNested,
+                                                       into: &out)) {
+                            appendAreaValues(rows, ignoreErrors: ignoreErrors, into: &out)
+                        }
+                    case .ref(let sh, let r):
+                        try appendRefRange(sheet: sh, range: r, ignoreHiddenRows: ignoreHiddenRows,
+                                           ignoreErrors: ignoreErrors, ignoreNested: ignoreNested, into: &out)
+                    case .lambda, .omitted:
+                        throw fail(FormulaErrors.value)
+                    }
                 }
             case .union(let parts):
                 // M7 lát 84: hợp nhất trải thành từng vùng (chữ/logic trong vùng
                 // bị bỏ qua như vùng thường; hàng ẩn vẫn được tôn trọng từng vùng).
+                // M7 lát 275: thành viên là lời gọi trả giá trị → lỗi của nó
+                // (#NAME? cho vô hướng, #VALUE! cho mảng giá trị).
                 for p in parts {
+                    if let err = unionCallPartError(p) { throw fail(err) }
                     out += try collectAggregateValues([p], ignoreHiddenRows: ignoreHiddenRows,
                                                       ignoreErrors: ignoreErrors, ignoreNested: ignoreNested)
                 }
@@ -6820,9 +10460,29 @@ extension FormulaEvaluator {
                 switch eval(e) {
                 case .scalar(let v):
                     try appendDirect(v, ignoreErrors: ignoreErrors, into: &out)
-                case .array(let rows), .areas(let rows):
-                    for v in rows.flatMap({ $0 }) {
-                        try appendDirect(v, ignoreErrors: ignoreErrors, into: &out)
+                case .array(let rows):
+                    // M7 lát 373: mảng từ cửa sổ tràn/vùng (A1#, tràn 3D,
+                    // OFFSET/INDEX/TRIMRANGE trên tràn, nhánh chọn tràn)
+                    // là tham chiếu theo Excel — chữ/logic trong đó bị
+                    // bỏ qua như vùng, không ép kiểu như hằng mảng trực
+                    // tiếp (trước đây AGGREGATE(9,6, tràn chứa "t") trả
+                    // #VALUE! thay vì bỏ qua chữ như Excel).
+                    if isReferenceArray(e) {
+                        appendAreaValues(rows, ignoreErrors: ignoreErrors, into: &out)
+                    } else {
+                        for v in rows.flatMap({ $0 }) {
+                            try appendDirect(v, ignoreErrors: ignoreErrors, into: &out)
+                        }
+                    }
+                case .areas(let rows, _):
+                    // M7 lát 334: lưới đa vùng là tham chiếu — trải như
+                    // vùng (xem appendAreaValues), không như trực tiếp.
+                    // M7 lát 385: có mô tả vùng thuần thì đọc từng vùng
+                    // để bỏ hàm lồng/hàng ẩn (appendDescriptorAreas).
+                    if !(try appendDescriptorAreas(e, ignoreHiddenRows: ignoreHiddenRows,
+                                                   ignoreErrors: ignoreErrors, ignoreNested: ignoreNested,
+                                                   into: &out)) {
+                        appendAreaValues(rows, ignoreErrors: ignoreErrors, into: &out)
                     }
                 case .ref(let sh, let r):
                     try appendRefRange(sheet: sh, range: r, ignoreHiddenRows: ignoreHiddenRows,
@@ -6840,6 +10500,52 @@ extension FormulaEvaluator {
         if case .error = v, ignoreErrors { return }
         if case .empty = v { return }
         out.append((v, true))
+    }
+
+    /// M7 lát 385: lưới đa vùng (`.areas`) có mô tả vùng thuần (đơn/3D/
+    /// hợp nhất, kể cả qua tên/LET/INDIRECT) thì đọc từng vùng qua
+    /// `appendRefRange` để tôn trọng hàng ẩn + bỏ SUBTOTAL/AGGREGATE
+    /// lồng nhau như hợp nhất viết thẳng — lưới xếp chồng đã mất thông
+    /// tin ô nên `appendAreaValues` không bỏ được hàm lồng qua
+    /// tên/LET/INDIRECT. Mô tả chứa cửa sổ tràn 3D hoặc không có mô tả
+    /// → false, giữ đường lưới cũ (ô tràn không chứa công thức lồng).
+    private func appendDescriptorAreas(_ e: FormulaExpr, ignoreHiddenRows: Bool,
+                                       ignoreErrors: Bool, ignoreNested: Bool,
+                                       into out: inout [(CellValue, Bool)]) throws -> Bool {
+        guard let desc = multiAreaDescriptor(of: e) else { return false }
+        var areas: [(String, CellRange)] = []
+        func collect(_ d: ReferenceDescriptor) -> Bool {
+            switch d {
+            case .single(let sh, let r):
+                areas.append((sh, r)); return true
+            case .multi(let sheets, let r):
+                for s in sheets { areas.append((s, r)) }
+                return true
+            case .union(let ds):
+                return ds.allSatisfy { collect($0) }
+            case .spill3D:
+                return false
+            }
+        }
+        guard collect(desc) else { return false }
+        for (sh, r) in areas {
+            try appendRefRange(sheet: sh, range: r, ignoreHiddenRows: ignoreHiddenRows,
+                               ignoreErrors: ignoreErrors, ignoreNested: ignoreNested, into: &out)
+        }
+        return true
+    }
+
+    /// Các giá trị của một lưới đa vùng (`.areas`: tham chiếu 3D, giao nhau
+    /// bằng khoảng trắng, hợp nhất qua eval) — ngữ nghĩa VÙNG như Excel:
+    /// chữ/logic bị bỏ qua (trừ COUNTA vẫn đếm), KHÁC mảng/hằng (direct).
+    /// M7 lát 334: trước đây trải như trực tiếp nên SUBTOTAL(2, giao)
+    /// đếm TRUE thành 1 và AGGREGATE(9,6, giao) vấp #VALUE! ở chuỗi "t".
+    private func appendAreaValues(_ rows: [[CellValue]], ignoreErrors: Bool, into out: inout [(CellValue, Bool)]) {
+        for v in rows.flatMap({ $0 }) {
+            if case .empty = v { continue }
+            if case .error = v, ignoreErrors { continue }
+            out.append((v, false))
+        }
     }
 
     private func appendRefCell(sheet: String, ref: CellReference, ignoreHiddenRows: Bool,
@@ -7225,7 +10931,16 @@ extension FormulaEvaluator {
             rank = exclusive ? (pos + 1) / Double(n + 1) : pos / Double(n - 1)
         }
         guard sig <= 15 else { return .number(rank) }
-        let scale = pow(10.0, sig)
+        // Excel CẮT (không làm tròn) theo significance — khóa bởi golden
+        // (PERCENTRANK 2/3 = 0.666, 5.5/7 = 0.785); lát 287 đã thử đổi sang
+        // làm tròn và golden lệch 2 case nên hoàn lại.
+        // M7 lat 412: significance la so chu so CO NGHIA (Microsoft):
+        // rank 1/11 = 0.0909... cat 3 chu so co nghia -> 0.0909, khong
+        // phai 0.09 (cat 3 chu so thap phan). Voi rank >= 0.1 hai cach
+        // trung nhau nen golden cu khong doi.
+        if rank == 0 { return .number(0) }
+        let exp10 = floor(log10(rank))
+        let scale = pow(10.0, sig - 1 - exp10)
         return .number((rank * scale).rounded(.towardZero) / scale)
     }
 
@@ -7239,6 +10954,18 @@ extension FormulaEvaluator {
         let yg = try grid(yExpr), xg = try grid(xExpr)
         let yv = yg.flat, xv = xg.flat
         guard yv.count == xv.count else { throw fail(FormulaErrors.na) }
+        // M7 lát 192: tham chiếu tràn (D1#) / tên LET giữ neo tràn LÀ một
+        // tham chiếu vùng — ô chữ/logic/rỗng trong lưới tràn bị bỏ cùng
+        // cặp như vùng thường (như regressionData lát 191); chỉ hằng
+        // mảng/kết quả hàm mới ép trực tiếp (chữ → #VALUE!).
+        // M7 lát 197: INDIRECT("D1#") cũng là tham chiếu tràn
+        // (isSpillRefExpr, qua indirectSpillInner).
+        // M7 lát 201: nhánh IF/IFS/SWITCH/CHOOSE chọn tràn và OFFSET
+        // trên tràn cũng là tham chiếu vùng (isRegressionRefExpr).
+        // M7 lát 201: nhánh IF/IFS/SWITCH/CHOOSE chọn tràn và OFFSET
+        // trên tràn cũng là tham chiếu vùng (isRegressionRefExpr).
+        let yIsRef = yg.sheet != nil || isRegressionRefExpr(yExpr)
+        let xIsRef = xg.sheet != nil || isRegressionRefExpr(xExpr)
         func isNum(_ v: CellValue) -> Bool { if case .number = v { return true }; return false }
         var ys: [Double] = [], xs: [Double] = []
         for (yv1, xv1) in zip(yv, xv) {
@@ -7248,7 +10975,7 @@ extension FormulaEvaluator {
                 ys.append(y); xs.append(x); continue
             }
             // Một phía từ vùng mà không phải số → bỏ cả cặp.
-            if (yg.sheet != nil && !isNum(yv1)) || (xg.sheet != nil && !isNum(xv1)) { continue }
+            if (yIsRef && !isNum(yv1)) || (xIsRef && !isNum(xv1)) { continue }
             guard let y = number(yv1), let x = number(xv1) else { throw fail(FormulaErrors.value) }
             ys.append(y); xs.append(x)
         }
@@ -7328,6 +11055,11 @@ extension FormulaEvaluator {
     /// theo data_completion), ô trống ở timeline → #VALUE!; lỗi lan truyền.
     /// Cặp được sắp theo timeline tăng dần.
     private func etsPairs(_ vExpr: FormulaExpr, _ tExpr: FormulaExpr) throws -> [(t: Double, y: Double?)] {
+        // M7 lat 384: values/timeline la 3D thuong -> #VALUE! (cong
+        // plain3D; grid() xep chong ca 3D thuong truoc day).
+        if isPlain3DBlocked(eval(vExpr), vExpr) || isPlain3DBlocked(eval(tExpr), tExpr) {
+            throw fail(FormulaErrors.value)
+        }
         let vg = try grid(vExpr), tg = try grid(tExpr)
         let vv = vg.flat, tv = tg.flat
         guard vv.count == tv.count else { throw fail(FormulaErrors.na) }
@@ -7405,6 +11137,13 @@ extension FormulaEvaluator {
                     while j < nGrid, y[j].isNaN { j += 1 }
                     if k == 0 {
                         for q in 0..<j { y[q] = y[j] }
+                    } else if j >= nGrid {
+                        // M7 lát 395: đoạn thiếu ở CUỐI chuỗi (giá trị trống
+                        // tại điểm timeline cuối) — trước đây đọc y[nGrid]
+                        // ngoài mảng; nay giữ giá trị biết cuối cùng (Excel
+                        // nội suy điểm thiếu giữa hai điểm biết; điểm cuối
+                        // thiếu chờ Windows xác nhận qua #11).
+                        for q in k..<j { y[q] = y[k - 1] }
                     } else {
                         let lo = y[k - 1], hi = y[j]
                         for q in k..<j { y[q] = lo + (hi - lo) * Double(q - k + 1) / Double(j - k + 1) }
@@ -7953,14 +11692,19 @@ extension FormulaEvaluator {
         besselIJSeries(x, n, alternating: false)
     }
 
-    /// J_n(x): chuỗi khi |x| ≤ 12; Miller (truy hồi ngược, chuẩn hóa
-    /// bằng Σ J_k = 1) khi 12 < |x| ≤ 50; Hankel khi |x| > 50.
+    /// J_n(x): chuỗi khi |x| ≤ 12; Hankel khi |x| > 50 và n nhỏ so
+    /// với x (n² ≤ x/4 — số hạng hiệu chỉnh đầu (4n²−1)/8x ≤ 1/8);
+    /// còn lại Miller (truy hồi ngược, chuẩn hóa bằng Σ J_k = 1).
+    /// M7 lát 379: trước đây mọi |x| > 50 đều qua Hankel, vỡ ở vùng
+    /// chuyển tiếp n ≈ x (J_100(100) trả 3590 thay vì 0,0964) vì
+    /// tiệm cận Hankel chỉ đúng khi x ≫ n²; Miller đúng ở mọi vùng
+    /// (chuẩn hóa chính xác), Hankel giữ cho x rất lớn, n nhỏ.
     private func besselJ(_ x: Double, _ n: Int) -> Double {
         if x == 0 { return n == 0 ? 1 : 0 }
         let ax = abs(x)
         if ax <= 12 { return besselIJSeries(x, n, alternating: true) }
-        if ax <= 50 { return besselJMiller(x, n) }
-        return besselJHankel(x, n)
+        if ax > 50, Double(n) * Double(n) <= ax / 4 { return besselJHankel(x, n) }
+        return besselJMiller(x, n)
     }
 
     /// J_n(x) bằng thuật toán Miller: f_M = 0, f_{M−1} = 1, truy hồi
@@ -7983,6 +11727,16 @@ extension FormulaEvaluator {
             fNext = fCurr
             fCurr = fPrev
             k -= 1
+            // M7 lát 379: khi n ≫ x, f phình siêu cấp số nhân trên
+            // đoạn k từ m xuống x và tràn Double (J_330(20) → inf →
+            // NaN → #NUM! oan); co giãn mọi lượng tích lũy cùng một
+            // hệ số giữ nguyên tỉ số fN/norm.
+            if abs(fCurr) > 1e200 {
+                fCurr *= 1e-200
+                fNext *= 1e-200
+                fN *= 1e-200
+                norm *= 1e-200
+            }
         }
         guard norm != 0, norm.isFinite, fN.isFinite else { return .nan }
         return fN / norm
@@ -8181,9 +11935,66 @@ extension FormulaEvaluator {
 
     private func sumifSingle(_ average: Bool, _ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...3)
-        let g = try grid(a[0], requireRange: true)
+        // Sau hàng cuối có dữ liệu thì vùng cộng toàn trống: không đóng góp gì → cắt (issue #11, lan06 311 s).
+        let rowsCap = rowsNeeded(a.count == 3 ? [a[0], a[2]] : [a[0]])
+        // Chỉ mục dùng chung cho tiêu chí "=văn bản" (xem FormulaAggregateCache).
+        var cacheKey: String?
+        // Chỉ tham chiếu viết thẳng (A1:B5, Sheet!A:A): vùng sinh ra từ OFFSET/INDIRECT không nằm trong
+        // phụ thuộc tĩnh nên ô trong đó chưa chắc đã tính xong khi SUMIF chạy.
+        func literalRef(_ e: FormulaExpr) -> Bool {
+            switch e { case .cell, .range: return true; default: return false }
+        }
+        if let cache = context.aggregateCache, literalRef(a[0]), a.count == 2 || literalRef(a[2]),
+           case .ref(let s0, let r0) = eval(a[0]) {
+            var k = "\(s0)\u{1}\(r0)\u{1}\(rowsCap ?? -1)"
+            if a.count == 3 {
+                if case .ref(let s2, let r2) = eval(a[2]) { k += "\u{1}\(s2)\u{1}\(r2)" } else { k = "" }
+            }
+            if !k.isEmpty {
+                cacheKey = k
+                if let index = cache.sumif[k] {
+                    let crit = try criterion(a[1])
+                    let hit: FormulaAggregateCache.Bucket?? = crit.plainEqualsKey.map { index.text[$0] }
+                        ?? crit.plainEqualsNumber.map { index.number[$0] }
+                    if let found = hit {
+                        let b = found ?? FormulaAggregateCache.Bucket()
+                        if let e = b.firstError { return .error(e) }
+                        if average { return b.count > 0 ? .number(b.sum / Double(b.count)) : .error(FormulaErrors.div0) }
+                        return .number(b.sum)
+                    }
+                }
+            }
+        }
+        let cycleEventsBefore = context.cycleEvents
+        let g = try grid(a[0], requireRange: true, maxRows: rowsCap)
         let crit = try criterion(a[1])
-        let target = a.count == 3 ? aligned(try grid(a[2], requireRange: true), rows: g.nRows, cols: g.nCols) : g.rows
+        let target = a.count == 3 ? aligned(try grid(a[2], requireRange: true, maxRows: rowsCap), rows: g.nRows, cols: g.nCols) : g.rows
+        if let cacheKey, let cache = context.aggregateCache, crit.plainEqualsKey != nil || crit.plainEqualsNumber != nil,
+           cache.sumif[cacheKey] == nil, context.cycleEvents == cycleEventsBefore {
+            var index = FormulaAggregateCache.Index()
+            func add(_ b: inout FormulaAggregateCache.Bucket, _ t: CellValue) {
+                switch t {
+                case .error(let e): if b.firstError == nil { b.firstError = e }
+                case .number(let d): if b.firstError == nil { b.sum += d; b.count += 1 }
+                default: break
+                }
+            }
+            for r in 0..<g.nRows {
+                for c in 0..<g.nCols {
+                    switch g.rows[r][c] {
+                    case .string(let s):
+                        add(&index.text[FormulaCriterion.cellKey(s), default: FormulaAggregateCache.Bucket()], target[r][c])
+                        if let d = FormulaCriterion.numberKey(s) {
+                            add(&index.number[d, default: FormulaAggregateCache.Bucket()], target[r][c])
+                        }
+                    case .number(let d):
+                        add(&index.number[d, default: FormulaAggregateCache.Bucket()], target[r][c])
+                    default: break
+                    }
+                }
+            }
+            cache.sumif[cacheKey] = index
+        }
         var total = 0.0, n = 0
         for r in 0..<g.nRows {
             for c in 0..<g.nCols where crit.matches(g.rows[r][c]) {
@@ -8203,13 +12014,16 @@ extension FormulaEvaluator {
 
     private func countif(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...2)
-        let g = try grid(a[0], requireRange: true)
+        let m = rowsNeeded([a[0]])
+        let g = try grid(a[0], requireRange: true, maxRows: m)
         let crit = try criterion(a[1])
-        return .number(Double(g.flat.filter { crit.matches($0) }.count))
+        // Ô trống bị cắt vẫn được đếm nếu tiêu chí khớp ô trống (COUNTIF(A:A,"")).
+        let extra = crit.matches(.empty) ? clippedEmptyCells(a[0], maxRows: m) : 0
+        return .number(Double(g.flat.filter { crit.matches($0) }.count + extra))
     }
 
     /// Các cặp (vùng, tiêu chí) bắt đầu từ `a[from]`; trả về mặt nạ ô thỏa mọi tiêu chí.
-    private func mask(_ a: [FormulaExpr], from: Int, shape: (Int, Int)?) throws -> (mask: [[Bool]], rows: Int, cols: Int) {
+    private func mask(_ a: [FormulaExpr], from: Int, shape: (Int, Int)?, maxRows: Int? = nil, requireRange: Bool = false) throws -> (mask: [[Bool]], rows: Int, cols: Int) {
         guard (a.count - from) >= 2, (a.count - from) % 2 == 0 else { throw fail(FormulaErrors.value) }
         var m: [[Bool]] = []
         var rows = shape?.0 ?? 0, cols = shape?.1 ?? 0
@@ -8217,7 +12031,7 @@ extension FormulaEvaluator {
         var first = shape == nil
         if let sh = shape { m = Array(repeating: Array(repeating: true, count: sh.1), count: sh.0) }
         while i < a.count {
-            let g = try grid(a[i], requireRange: true)
+            let g = try grid(a[i], requireRange: requireRange, maxRows: maxRows)
             let crit = try criterion(a[i + 1])
             if first { rows = g.nRows; cols = g.nCols; m = Array(repeating: Array(repeating: true, count: cols), count: rows); first = false }
             guard g.nRows == rows, g.nCols == cols else { throw fail(FormulaErrors.value) }
@@ -8229,15 +12043,24 @@ extension FormulaEvaluator {
 
     private func countifs(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...Int.max)
-        let m = try mask(a, from: 0, shape: nil)
-        return .number(Double(m.mask.flatMap { $0 }.filter { $0 }.count))
+        let ranges = stride(from: 0, to: a.count - 1, by: 2).map { a[$0] }
+        let rowsCap = a.count % 2 == 0 ? rowsNeeded(ranges, sameHeight: true) : nil
+        let m = try mask(a, from: 0, shape: nil, maxRows: rowsCap, requireRange: true)
+        // Hàng bị cắt toàn trống: được đếm khi MỌI tiêu chí khớp ô trống.
+        var extra = 0
+        if rowsCap != nil, try stride(from: 1, to: a.count, by: 2).allSatisfy({ try criterion(a[$0]).matches(.empty) }) {
+            extra = clippedEmptyCells(a[0], maxRows: rowsCap)
+        }
+        return .number(Double(m.mask.flatMap { $0 }.filter { $0 }.count + extra))
     }
 
     /// SUMPRODUCT: nhân từng cặp phần tử của các mảng cùng kích thước rồi cộng.
     /// Ô chữ/logic/rỗng trong mảng tính là 0 (kể cả chuỗi số); lỗi lan truyền; lệch kích thước -> #VALUE!.
     private func sumproduct(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...255)
-        let grids = try a.map { try grid($0) }
+        // Hàng sau dữ liệu toàn trống → tích = 0 → cắt (chỉ khi mọi vùng cao bằng nhau).
+        let rowsCap = rowsNeeded(a, sameHeight: true)
+        let grids = try a.map { try grid($0, maxRows: rowsCap) }
         let rows = grids[0].nRows, cols = grids[0].nCols
         for g in grids where g.nRows != rows || g.nCols != cols { throw fail(FormulaErrors.value) }
         var sum = 0.0
@@ -8259,8 +12082,10 @@ extension FormulaEvaluator {
 
     private func sumifs(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 3...Int.max)
-        let sum = try grid(a[0], requireRange: true)
-        let m = try mask(a, from: 1, shape: (sum.nRows, sum.nCols))
+        // Vùng cộng sau hàng cuối có dữ liệu toàn trống → cắt cả nhóm (chỉ khi mọi vùng cao bằng nhau).
+        let rowsCap = a.count % 2 == 1 ? rowsNeeded([a[0]] + stride(from: 1, to: a.count - 1, by: 2).map { a[$0] }, sameHeight: true) : nil
+        let sum = try grid(a[0], requireRange: true, maxRows: rowsCap)
+        let m = try mask(a, from: 1, shape: (sum.nRows, sum.nCols), maxRows: rowsCap, requireRange: true)
         var total = 0.0
         for r in 0..<m.rows {
             for c in 0..<m.cols where m.mask[r][c] {
@@ -8427,10 +12252,17 @@ extension FormulaEvaluator {
     /// field là số (cắt phần lẻ, 1-based, ngoài khoảng → #VALUE!) hoặc tên
     /// cột (không phân biệt hoa/thường, không có → #VALUE!); field trống →
     /// #VALUE!; lỗi ở field lan truyền. Nhiều dòng tiêu chí = OR, trong một
-    /// dòng = AND; dòng tiêu chí toàn trống → khớp; tiêu chí trỏ cột không có
-    /// trong database → dòng đó không khớp; criteria chỉ có tiêu đề → khớp tất cả.
+    /// dòng = AND; dòng tiêu chí toàn trống → khớp; nhãn tiêu chí không
+    /// khớp nhãn cột nào của database → #VALUE! như Excel, trừ cột tiêu
+    /// chí tính toán (nhãn trống/lạ + ô công thức, lát 381); criteria chỉ
+    /// có tiêu đề → khớp tất cả.
     private func dbSelect(_ a: [FormulaExpr]) throws -> [CellValue] {
         try need(a, 3...3)
+        // Database/criteria 3D thường xếp chồng qua grid() như lưới
+        // `.areas` (đã khóa lát 339/360; Excel thật có xếp chồng đủ
+        // các sheet hay không vẫn là câu hỏi mở #11 — LibreOffice chỉ
+        // lấy sheet đầu). Field 3D thường thì không nâng (lát 381,
+        // liftDbField).
         let db = try grid(a[0])
         let crit = try grid(a[2])
         guard db.nRows >= 1, crit.nRows >= 1 else { throw fail(FormulaErrors.value) }
@@ -8449,15 +12281,112 @@ extension FormulaEvaluator {
             column = idx
         }
         let critHeaders = crit.rows[0].map { FormulaEvaluator.text($0).lowercased() }
+        // M7 lát 381: tiêu chí tính toán (computed criteria của Excel):
+        // cột tiêu chí có tiêu đề trống hoặc không khớp nhãn cột nào
+        // của database, ô tiêu chí chứa công thức trả TRUE/FALSE tham
+        // chiếu hàng bản ghi đầu tiên (vd. `=$B2>12`) — công thức được
+        // đánh giá lại cho từng bản ghi với các tham chiếu tới hàng
+        // bản ghi đầu tiên dịch theo bản ghi hiện tại. Chỉ áp dụng
+        // khi database là vùng thật (có origin) và criteria là vùng
+        // thật (lấy được công thức từng ô); cột tiêu đề khớp nhãn
+        // database giữ nguyên đường thường (giá trị công thức là tiêu
+        // chí, vd. `=">"&15`). Trước đây cột tiêu đề lạ làm dòng
+        // không khớp nên tiêu chí tính toán luôn cho tập rỗng.
+        var critFormulas: [Int: [Int: FormulaExpr]] = [:]
+        var critSheet: String? = nil
+        // M7 lát 415: database/criteria đa vùng (hợp nhất) — origin
+        // lấy từ mô tả tham chiếu vùng đầu tiên (grid() của `.areas`
+        // không giữ origin), hàng bản ghi dịch theo chỉ số xếp chồng;
+        // công thức tiêu chí lấy theo từng vùng của mô tả tiêu chí.
+        let dbOrigin = db.origin ?? multiAreaDescriptor(of: a[0])?.firstAreaIncludingUnion?.range.start
+        let dbSheet = db.sheet ?? multiAreaDescriptor(of: a[0])?.firstAreaIncludingUnion?.sheet
+        if dbOrigin != nil {
+            var critAreas: [(sheet: String, range: CellRange)] = []
+            if let desc = multiAreaDescriptor(of: a[2]) {
+                for e in desc.rangeExprs() {
+                    if case .range(let s, let r) = e { critAreas.append((s ?? "", r)) }
+                }
+            }
+            if critAreas.isEmpty, case .ref(let csh, let cr) = eval(a[2]) {
+                critAreas = [(csh, cr)]
+            }
+            if let first = critAreas.first {
+                critSheet = first.sheet
+                var rowBase = 0
+                for area in critAreas {
+                    let h = area.range.end.row - area.range.start.row + 1
+                    for o in 0..<h {
+                        let ri = rowBase + o
+                        guard ri >= 1, ri < crit.nRows else { continue }
+                        for k in 0..<critHeaders.count {
+                            guard critHeaders[k].isEmpty || !headers.contains(critHeaders[k]) else { continue }
+                            let ref = CellReference(column: area.range.start.column + k,
+                                                    row: area.range.start.row + o)
+                            if let f = context.formulaExpr(sheet: area.sheet, ref: ref) {
+                                // M7 lát 415 (triage G1): chỉ công thức trả
+                                // VÔ HƯỚNG (hoặc lưới/ref 1x1) mới là tiêu
+                                // chí tính toán — công thức neo tràn/mảng
+                                // nhiều ô SINH giá trị cho lưới tiêu chí
+                                // (vd. S2!A1 =IF(SEQUENCE(2,1,10,10)=20,
+                                // NA(),...) trong tiêu chí giao hợp nhất
+                                // U1) nên giá trị của nó đã nằm trong lưới
+                                // crit; nhận nó làm tiêu chí tính toán sẽ
+                                // đánh giá mảng theo từng bản ghi (scalar
+                                // lấy góc trên-trái 10 → khớp mọi hàng) và
+                                // miễn trừ sai quy tắc nhãn lạ → #VALUE!.
+                                let isComputed: Bool
+                                switch eval(f) {
+                                case .scalar: isComputed = true
+                                case .array(let rows), .areas(let rows, _):
+                                    isComputed = rows.count == 1 && (rows.first?.count ?? 0) == 1
+                                case .ref(_, let r): isComputed = r.start == r.end
+                                case .lambda, .omitted: isComputed = false
+                                }
+                                if isComputed {
+                                    critFormulas[ri, default: [:]][k] = f
+                                }
+                            }
+                        }
+                    }
+                    rowBase += h
+                }
+            }
+        }
+        // M7 lát 415: nhãn tiêu chí không khớp nhãn cột nào của
+        // database → #VALUE! như Excel (trước đây dòng đó lặng lẽ
+        // không khớp nên DSUM cho 0). Ngoại lệ: cột tiêu chí tính
+        // toán (ô công thức dưới nhãn trống/lạ, lát 381) và cột nhãn
+        // trống toàn ô trống (không đặt điều kiện).
+        for k in 0..<critHeaders.count {
+            if headers.contains(critHeaders[k]) { continue }
+            let hasFormula = (1..<crit.nRows).contains { critFormulas[$0]?[k] != nil }
+            if hasFormula { continue }
+            if critHeaders[k].isEmpty {
+                let hasValue = (1..<crit.nRows).contains { ri in
+                    k < crit.rows[ri].count && !dbBlank(crit.rows[ri][k])
+                }
+                if !hasValue { continue }
+            }
+            throw fail(FormulaErrors.value)
+        }
         var out: [CellValue] = []
         for r in 1..<db.nRows {
             let matched: Bool
             if crit.nRows == 1 {
                 matched = true
             } else {
-                matched = crit.rows[1...].contains { row in
+                matched = crit.rows[1...].enumerated().contains { (ri0, row) in
+                    let ri = ri0 + 1
                     for k in 0..<critHeaders.count {
                         guard k < row.count else { continue }
+                        if let f = critFormulas[ri]?[k] {
+                            if !dbComputedMatch(f, recordIndex: r - 1, dbSheet: dbSheet,
+                                                 critSheet: critSheet,
+                                                 firstRecordRow: (dbOrigin?.row ?? 0) + 1) {
+                                return false
+                            }
+                            continue
+                        }
                         let c = row[k]
                         if dbBlank(c) { continue }
                         guard let dbCol = headers.firstIndex(of: critHeaders[k]) else { return false }
@@ -8469,6 +12398,47 @@ extension FormulaEvaluator {
             if matched { out.append(db.rows[r][column]) }
         }
         return out
+    }
+
+    /// Đánh giá một ô tiêu chí tính toán cho một bản ghi: dịch các
+    /// tham chiếu ô/vùng một hàng trỏ tới hàng bản ghi đầu tiên của
+    /// database (cùng sheet với database; tham chiếu không ghi sheet
+    /// tính theo sheet chứa criteria) xuống `recordIndex` hàng rồi
+    /// đánh giá; khớp khi kết quả là TRUE hoặc số khác 0 (lỗi/chữ/
+    /// trống -> không khớp). AST không giữ dấu `$` nên tham chiếu
+    /// tuyệt đối tới hàng bản ghi đầu tiên cũng dịch — lệch Excel ở
+    /// ca ngoại lệ đó (câu hỏi mở #11).
+    private func dbComputedMatch(_ f: FormulaExpr, recordIndex: Int, dbSheet: String?,
+                                 critSheet: String?, firstRecordRow: Int) -> Bool {
+        func shift(_ e: FormulaExpr) -> FormulaExpr {
+            switch e {
+            case .cell(let s, let r):
+                guard (s ?? critSheet) == dbSheet, r.row == firstRecordRow else { return e }
+                return .cell(sheet: s, ref: CellReference(column: r.column, row: r.row + recordIndex))
+            case .range(let s, let r):
+                guard (s ?? critSheet) == dbSheet,
+                      r.start.row == firstRecordRow, r.end.row == firstRecordRow else { return e }
+                return .range(sheet: s, range: CellRange(
+                    CellReference(column: r.start.column, row: r.start.row + recordIndex),
+                    CellReference(column: r.end.column, row: r.end.row + recordIndex)))
+            case .unary(let op, let x): return .unary(op, shift(x))
+            case .percent(let x): return .percent(shift(x))
+            case .intersect(let x): return .intersect(shift(x))
+            case .spill(let x): return .spill(shift(x))
+            case .binary(let op, let x, let y): return .binary(op, shift(x), shift(y))
+            case .call(let n, let args): return .call(n, args.map(shift))
+            case .apply(let c, let args): return .apply(shift(c), args.map(shift))
+            case .union(let parts): return .union(parts.map(shift))
+            case .rangeOp(let x, let y): return .rangeOp(shift(x), shift(y))
+            case .spaceIntersect(let x, let y): return .spaceIntersect(shift(x), shift(y))
+            default: return e
+            }
+        }
+        switch scalar(eval(shift(f))) {
+        case .bool(let b): return b
+        case .number(let d): return d != 0
+        default: return false
+        }
     }
 
     /// Như dbSelect, cộng thêm: lỗi trong cột field của hàng khớp lan truyền
@@ -8526,8 +12496,13 @@ extension FormulaEvaluator {
     /// Lỗi không phải tham chiếu → FALSE (không lan truyền).
     private func isRef(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...1)
-        if case .ref = eval(a[0]) { return .bool(true) }
-        return .bool(false)
+        // M7 lát 275: hợp nhất (`.areas`) cũng là tham chiếu như Excel —
+        // ISREF((A1:B2,C3:D4)) = TRUE; `.areas` chỉ sinh từ hợp nhất hoặc
+        // xếp chồng 3D, đều là tham chiếu.
+        switch eval(a[0]) {
+        case .ref, .areas: return .bool(true)
+        default: return .bool(false)
+        }
     }
 
     /// ISFORMULA: TRUE khi ô đơn được tham chiếu chứa công thức; vùng nhiều ô hoặc
@@ -8615,12 +12590,29 @@ extension FormulaEvaluator {
         let res: Double
         if rate == 0 {
             res = -(fv + pmt * nper)
+        } else if rate == -1 {
+            // Excel: PV(-1, ...) chia cho (1+rate)^nper = 0 → #DIV/0!.
+            throw fail(FormulaErrors.div0)
         } else {
             let g = try growth(rate, nper)
             res = -(fv + pmt * (1 + rate * type) * (g - 1) / rate) / g
         }
         guard res.isFinite else { throw fail(FormulaErrors.num) }
         return .number(res)
+    }
+
+    /// M7 lat 414: doi so danh gia thanh luoi 0 hang (`.areas`/
+    /// `.array` rong — hop nhat/giao toan vung rong) khac cot cau
+    /// truc rong tran (`.scalar(.empty)`, lat 103): ho gop tai
+    /// chinh tren luoi 0 hang -> #VALUE! (khoa lat 406 tren truc
+    /// giao: NPV/IRR/FVSCHEDULE giao cot 0 hang #VALUE!), con cot
+    /// rong tran giu ngu nghia cu (NPV 0, IRR #NUM!, FVSCHEDULE
+    /// principal — lat 398).
+    private func isZeroRowGridArg(_ e: FormulaExpr) -> Bool {
+        switch eval(e) {
+        case .areas(let rows, _), .array(let rows): return rows.isEmpty
+        default: return false
+        }
     }
 
     /// NPV(rate, value1, [value2...]): chiết khấu từng giá trị về hiện tại, giá trị
@@ -8631,6 +12623,12 @@ extension FormulaEvaluator {
         let rate = try nm(a[0])
         guard rate != -1 else { throw fail(FormulaErrors.div0) }
         let vals = try orderStatsNumbers(Array(a.dropFirst()))
+        // M7 lat 414: khong con gia tri so nao va co doi so luoi
+        // 0 hang -> #VALUE! (lat 406); vung toan o trong/chu van
+        // cho 0 nhu cu (o trong bi bo qua, tong rong = 0).
+        if vals.isEmpty, a.dropFirst().contains(where: isZeroRowGridArg) {
+            throw fail(FormulaErrors.value)
+        }
         var sum = 0.0
         for (i, v) in vals.enumerated() { sum += v / pow(1 + rate, Double(i + 1)) }
         guard sum.isFinite else { throw fail(FormulaErrors.num) }
@@ -8643,6 +12641,9 @@ extension FormulaEvaluator {
     private func irr(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...2)
         let vals = try orderStatsNumbers([a[0]])
+        // M7 lat 414: values la luoi 0 hang -> #VALUE! (lat 406);
+        // cot rong tran (vals rong khong luoi 0 hang) giu #NUM!.
+        if vals.isEmpty, isZeroRowGridArg(a[0]) { throw fail(FormulaErrors.value) }
         let guess = try optNum(a, 1, 0.1)
         guard vals.count >= 2, vals.contains(where: { $0 > 0 }), vals.contains(where: { $0 < 0 }) else {
             throw fail(FormulaErrors.num)
@@ -8891,6 +12892,9 @@ extension FormulaEvaluator {
     /// Ô trống trong vùng lãi suất được bỏ qua; chữ không phải số → #VALUE!.
     private func fvSchedule(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...2)
+        // M7 lat 414: schedule la luoi 0 hang -> #VALUE! (lat
+        // 406); cot rong tran giu principal (lat 398).
+        if isZeroRowGridArg(a[1]) { throw fail(FormulaErrors.value) }
         var result = try nm(a[0])
         for v in try grid(a[1]).flat {
             switch v {
@@ -8913,6 +12917,8 @@ extension FormulaEvaluator {
         try need(a, 4...4)
         let rate = try nm(a[0]), per = try nm(a[1]), nper = try nm(a[2]), pv = try nm(a[3])
         guard nper != 0 else { throw fail(FormulaErrors.div0) }
+        // Excel: per < 0 hoặc per > nper → #NUM! (per = nper → 0).
+        guard per >= 0, per <= nper else { throw fail(FormulaErrors.num) }
         let res = pv * rate * (per / nper - 1)
         guard res.isFinite else { throw fail(FormulaErrors.num) }
         return .number(res)
@@ -8924,6 +12930,8 @@ extension FormulaEvaluator {
     private func mirr(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 3...3)
         let vals = try orderStatsNumbers([a[0]])
+        // M7 lat 414: values la luoi 0 hang -> #VALUE! (nhu IRR).
+        if vals.isEmpty, isZeroRowGridArg(a[0]) { throw fail(FormulaErrors.value) }
         let fr = try nm(a[1]), rr = try nm(a[2])
         let n = vals.count
         guard n >= 2, vals.contains(where: { $0 > 0 }), vals.contains(where: { $0 < 0 }) else {
@@ -8957,6 +12965,7 @@ extension FormulaEvaluator {
     private func rri(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 3...3)
         let nper = try nm(a[0]), pv = try nm(a[1]), fv = try nm(a[2])
+        // Excel: RRI(0, ...) = #NUM! (golden batch5 ghi tu Excel 2016).
         guard nper > 0, pv != 0 else { throw fail(FormulaErrors.num) }
         let res = pow(fv / pv, 1 / nper) - 1
         guard res.isFinite else { throw fail(FormulaErrors.num) }
@@ -9003,6 +13012,11 @@ extension FormulaEvaluator {
     /// rate ≤ 0, số ô lệch nhau, hoặc ngày trước ngày đầu → #NUM!.
     private func xnpv(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 3...3)
+        // M7 lat 414: values/dates la luoi 0 hang -> #VALUE!
+        // truoc kiem lech so o #NUM! (lat 406).
+        if isZeroRowGridArg(a[1]) || isZeroRowGridArg(a[2]) {
+            throw fail(FormulaErrors.value)
+        }
         let vg = try grid(a[1]), dg = try grid(a[2])
         guard vg.flat.count == dg.flat.count else { throw fail(FormulaErrors.num) }
         let rate = try nm(a[0])
@@ -9030,6 +13044,11 @@ extension FormulaEvaluator {
     /// trước ngày đầu → #NUM!.
     private func xirr(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...3)
+        // M7 lat 414: values/dates la luoi 0 hang -> #VALUE!
+        // truoc kiem lech so o #NUM! (lat 406).
+        if isZeroRowGridArg(a[0]) || isZeroRowGridArg(a[1]) {
+            throw fail(FormulaErrors.value)
+        }
         let vg = try grid(a[0]), dg = try grid(a[1])
         guard vg.flat.count == dg.flat.count else { throw fail(FormulaErrors.num) }
         let guess = a.count >= 3 ? try nm(a[2]) : 0.1
@@ -9149,13 +13168,18 @@ extension FormulaEvaluator {
         guard fraction != 0 else { throw fail(FormulaErrors.div0) }
         let integer = price.rounded(.towardZero)
         let frac = abs(price - integer)
-        let digits = ceil(log10(fraction))
+        // Thang chữ số = số chữ số thập phân của mẫu số (Excel/MS-XLSX):
+        // mẫu số 1 và 10^k cũng chiếm đủ chữ số (DOLLARDE(1.02,1) = 1.2,
+        // DOLLARDE(1.02,10) = 1.2) — ceil(log10) cho 0/1 ở các mốc này là sai.
+        var digits = 1
+        var scale = 10.0
+        while scale <= fraction { digits += 1; scale *= 10 }
         let sign: Double = price == 0 ? 1 : (price > 0 ? 1 : -1)
         let res: Double
         if toFraction {
-            res = integer + sign * (frac * fraction) / pow(10, digits)
+            res = integer + sign * (frac * fraction) / pow(10, Double(digits))
         } else {
-            res = integer + sign * (frac * pow(10, digits)) / fraction
+            res = integer + sign * (frac * pow(10, Double(digits))) / fraction
         }
         guard res.isFinite else { throw fail(FormulaErrors.num) }
         return .number(res)
@@ -9303,7 +13327,13 @@ extension FormulaEvaluator {
 
     /// Phần VDB (port từ JS vdb): no_switch thì cộng trực tiếp từng kỳ
     /// (hệ số phần lẻ ở hai đầu); ngược lại trừ phần trước start rồi tính
-    /// lại trên phần còn lại — có hiệu chỉnh khi start lẻ nằm sau nửa life.
+    /// lại trên phần còn lại với đời còn lại (life − start) — khởi động
+    /// lại số dư tại start như Excel (golden batch 5:
+    /// VDB(2400,300,10,3.5,6.2) = 497.221632, khác hiệu tích lũy
+    /// 501.94 của LibreOffice). M7 lát 380: bỏ "hiệu chỉnh start lẻ sau
+    /// nửa life" của bản port JS (dịch cửa sổ [6.5,8] về [5,6.5], cho
+    /// 220.20 thay vì 158.5446912) — không có golden nào đỡ, trái ngữ
+    /// nghĩa khởi động lại mà golden chứng minh.
     private static func vdbValue(cost: Double, salvage: Double, life: Double, start: Double, end: Double, factor: Double, noSwitch: Bool) -> Double {
         let intStart = Int(start.rounded(.down)), intEnd = Int(end.rounded(.up))
         if noSwitch {
@@ -9321,16 +13351,8 @@ extension FormulaEvaluator {
             }
             return total
         }
-        var life1 = life
-        var s = start, e = end
-        if abs(s - s.rounded(.down)) > 1e-12, factor > 1, s >= life / 2 {
-            let part = s - life / 2
-            s = life / 2
-            e -= part
-            life1 += 1
-        }
-        let costAfter = cost - vdbCore(cost: cost, salvage: salvage, life: life, life1: life1, period: s, factor: factor)
-        return vdbCore(cost: costAfter, salvage: salvage, life: life, life1: life - s, period: e - s, factor: factor)
+        let costAfter = cost - vdbCore(cost: cost, salvage: salvage, life: life, life1: life, period: start, factor: factor)
+        return vdbCore(cost: costAfter, salvage: salvage, life: life, life1: life - start, period: end - start, factor: factor)
     }
 
     /// DISC(settle, maturity, pr, redemption, [basis]): tỷ lệ chiết khấu.
@@ -10759,7 +14781,23 @@ extension FormulaEvaluator {
         let d = try nm(a[0])
         guard d.isFinite, abs(d) < 1e15 else { throw fail(FormulaErrors.num) }
         let negative = d < 0
-        let cents = Int64((abs(d) * 100).rounded(.toNearestOrAwayFromZero))
+        // M7 lát 394: tính satang bằng Decimal từ chuỗi thập phân 15 chữ
+        // số (generalNumberString, như THAINUMSTRING) thay vì nhân Double
+        // với 100 — phép nhân Double làm tròn ở vùng >2^53 nên
+        // BAHTTEXT(999999999999999) ra thừa 4 satang (999999999999999*100
+        // = 99999999999999904 trong Double) trong khi Excel đọc số theo
+        // thập phân 15 chữ số nên hết lẻ. Decimal cũng cho nửa satang
+        // tròn xa 0 theo thập phân (2.675 -> 68 satang như ROUND của
+        // Excel) thay vì theo nhiễu nhị phân.
+        let cents: Int64
+        if var dec = Decimal(string: FormulaEvaluator.generalNumberString(abs(d))) {
+            dec *= 100
+            var rounded = Decimal()
+            NSDecimalRound(&rounded, &dec, 0, .plain)
+            cents = NSDecimalNumber(decimal: rounded).int64Value
+        } else {
+            cents = Int64((abs(d) * 100).rounded(.toNearestOrAwayFromZero))
+        }
         let baht = cents / 100
         let satang = cents % 100
         let sign = negative ? "ลบ" : ""
@@ -10774,6 +14812,8 @@ extension FormulaEvaluator {
     }
 
     /// Chữ Thái cho số nguyên ≥ 0, nhóm 6 chữ số, mỗi nhóm trên thêm một "ล้าน".
+    /// Nhóm đơn vị đúng bằng 1 mà có nhóm cao hơn → "เอ็ด" (M7 lát 296:
+    /// 1000001 = "หนึ่งล้านเอ็ด", 2000001 = "สองล้านเอ็ด").
     private func thaiBahtWords(_ n: UInt64) -> String {
         if n == 0 { return "ศูนย์" }
         var parts: [String] = []
@@ -10789,25 +14829,26 @@ extension FormulaEvaluator {
             rest /= 1_000_000
             level += 1
         }
+        if parts.count > 1, parts.last == "หนึ่ง" { parts[parts.count - 1] = "เอ็ด" }
         return parts.joined()
     }
 
     /// Chữ Thái cho 0 < g < 1.000.000: แสน หมื่น พัน ร้อย สิบ + đơn vị.
-    /// 1 ở chục → "สิบ", 2 ở chục → "ยี่สิบ", 1 ở đơn vị sau chục → "เอ็ด".
+    /// 1 ở chục → "สิบ", 2 ở chục → "ยี่สิบ", 1 ở đơn vị cuối của số
+    /// nhiều chữ số → "เอ็ด" (quy tắc tiếng Thái — M7 lát 296: không
+    /// chỉ sau chục mà sau mọi hàng cao hơn: 101, 1001, 10001).
     private func thaiSixDigits(_ g: UInt64) -> String {
         let word = ["ศูนย์", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"]
         let places: [(UInt64, String)] = [
             (100_000, "แสน"), (10_000, "หมื่น"), (1_000, "พัน"), (100, "ร้อย"), (10, "สิบ"),
         ]
         var out = ""
-        var tensDigit = 0
         var rest = g
         for (value, place) in places {
             let d = rest / value
             rest %= value
             guard d > 0 else { continue }
             if place == "สิบ" {
-                tensDigit = Int(d)
                 if d == 1 { out += "สิบ" }
                 else if d == 2 { out += "ยี่สิบ" }
                 else { out += word[Int(d)] + "สิบ" }
@@ -10816,7 +14857,7 @@ extension FormulaEvaluator {
             }
         }
         if rest > 0 {
-            if rest == 1 && tensDigit > 0 { out += "เอ็ด" } else { out += word[Int(rest)] }
+            if rest == 1 && !out.isEmpty { out += "เอ็ด" } else { out += word[Int(rest)] }
         }
         return out
     }
