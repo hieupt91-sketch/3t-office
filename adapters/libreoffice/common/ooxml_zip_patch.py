@@ -14686,7 +14686,8 @@ def overlay_fodp_source_transitions(fodp_xml: str | None, pptx_bytes: bytes) -> 
             if open_tag:
                 tag = re.sub(r'\s+vno:src-(?:transition|advance)="[^"]*"', "", open_tag.group(0))
                 advance = f"click:{1 if click else 0};after:{after if after is not None else ''}"
-                tag = tag[:-1].rstrip("/ ") + f' vno:src-transition="{payload}" vno:src-advance="{advance}">'
+                self_closing = bool(re.search(r"/\s*>$", tag))
+                tag = tag[:-1].rstrip("/ ") + f' vno:src-transition="{payload}" vno:src-advance="{advance}"' + ("/>" if self_closing else ">")
                 block = tag + block[open_tag.end():]
         pieces.append(block)
         cursor = end
