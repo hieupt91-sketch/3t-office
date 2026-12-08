@@ -278,6 +278,30 @@ class WriterAnchorPassthroughTests(unittest.TestCase):
         self.assertNotIn("Frame1", xml)
         self.assertNotIn("Frame2", xml)
 
+    def test_group_flow_text_present_in_source_is_not_removed(self):
+        source_xml = (
+            '<w:body>'
+            '<w:p><w:r><w:drawing><wp:anchor><wp:docPr id="1" name="Group 1"/>'
+            '<wpg:wgp><wps:wsp><wps:txbx><w:txbxContent>'
+            '<w:p><w:r><w:t>Trạm SS04 tủ CEM-DAS</w:t></w:r></w:p>'
+            '</w:txbxContent></wps:txbx></wps:wsp></wpg:wgp>'
+            '</wp:anchor></w:drawing></w:r></w:p>'
+            '<w:p><w:r><w:t>Trạm SS04 tủ CEM-DAS</w:t></w:r></w:p>'
+            '</w:body>'
+        )
+        converted_xml = (
+            '<w:body>'
+            '<w:p><w:bookmarkStart w:id="1" w:name="vno-untouched-0"/>'
+            '<w:r><w:t>Trạm SS04 tủ CEM-DAS</w:t></w:r></w:p>'
+            '</w:body>'
+        )
+
+        kept = patcher._remove_duplicate_writer_group_flow_paragraphs(
+            converted_xml, source_xml,
+        )
+
+        self.assertIn("Trạm SS04 tủ CEM-DAS", kept)
+
     def test_empty_textbox_frame_restores_source_name(self):
         source = make_docx(
             '<w:p><w:r><w:drawing><wp:anchor><wp:docPr id="44" name="Rectangle 44"/>'

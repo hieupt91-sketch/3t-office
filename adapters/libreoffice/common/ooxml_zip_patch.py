@@ -24911,7 +24911,13 @@ def _relocate_passthrough_anchors(
 def _remove_duplicate_writer_group_flow_paragraphs(
     converted_xml: str, original_xml: str, pristine_document: bool = False,
 ) -> str:
-    """Remove LO-expanded body text already rendered by restored WPG groups."""
+    """Remove LO-expanded body text already rendered by restored WPG groups.
+
+    A source document can intentionally contain the same label both inside a
+    grouped drawing and as a normal flow paragraph (for example a diagram
+    caption/index).  Keep that many source flow occurrences; only remove
+    occurrences beyond the source's own flow count.
+    """
     group_texts = [
         _paragraph_plain_text(original_xml[start:end])
         for start, end in _xml_element_ranges(original_xml, "wpg:wgp")
@@ -24919,6 +24925,14 @@ def _remove_duplicate_writer_group_flow_paragraphs(
     group_texts = [text for text in group_texts if text]
     if not group_texts:
         return converted_xml
+    source_flow_counts: dict[str, int] = {}
+    for start, end in _writer_body_paragraph_ranges(original_xml):
+        source_paragraph = original_xml[start:end]
+        flow_text = _writer_flow_text(source_paragraph)
+        if flow_text:
+            key = _paragraph_match_key(source_paragraph)
+            source_flow_counts[key] = source_flow_counts.get(key, 0) + 1
+    preserved_source_flow: dict[str, int] = {}
     removals: list[tuple[int, int]] = []
     for start, end in _writer_body_paragraph_ranges(converted_xml):
         paragraph = converted_xml[start:end]
@@ -24928,6 +24942,10 @@ def _remove_duplicate_writer_group_flow_paragraphs(
                 and not _writer_outer_inline_blocks(paragraph)
                 and not _writer_has_page_break(paragraph)
                 and any(text in group_text for group_text in group_texts)):
+            key = _paragraph_match_key(paragraph)
+            if preserved_source_flow.get(key, 0) < source_flow_counts.get(key, 0):
+                preserved_source_flow[key] = preserved_source_flow.get(key, 0) + 1
+                continue
             removals.append((start, end))
     result = converted_xml
     for start, end in reversed(removals):
