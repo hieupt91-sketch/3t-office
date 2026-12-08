@@ -109,7 +109,9 @@ final class FormulaWebTextTests: XCTestCase {
         XCTAssertEqual(str("BAHTTEXT(1)"), "หนึ่งบาทถ้วน")
         XCTAssertEqual(str("BAHTTEXT(11)"), "สิบเอ็ดบาทถ้วน")
         XCTAssertEqual(str("BAHTTEXT(21)"), "ยี่สิบเอ็ดบาทถ้วน")
-        XCTAssertEqual(str("BAHTTEXT(101)"), "หนึ่งร้อยหนึ่งบาทถ้วน")
+        // M7 lát 296: 1 cuối số nhiều chữ số → "เอ็ด" (quy tắc tiếng Thái):
+        // 101 = "หนึ่งร้อยเอ็ด", 1000001 = "หนึ่งล้านเอ็ด" (trước đây khóa sai "หนึ่ง").
+        XCTAssertEqual(str("BAHTTEXT(101)"), "หนึ่งร้อยเอ็ดบาทถ้วน")
         XCTAssertEqual(str("BAHTTEXT(1000000)"), "หนึ่งล้านบาทถ้วน")
         XCTAssertEqual(str("BAHTTEXT(1234.56)"), "หนึ่งพันสองร้อยสามสิบสี่บาทห้าสิบหกสตางค์")
         XCTAssertEqual(str("BAHTTEXT(1234567.89)"),
@@ -121,7 +123,7 @@ final class FormulaWebTextTests: XCTestCase {
         XCTAssertEqual(str("BAHTTEXT(1000000000000)"), "หนึ่งล้านล้านบาทถ้วน")
         XCTAssertEqual(str("BAHTTEXT(10.10)"), "สิบบาทสิบสตางค์")
         XCTAssertEqual(str("BAHTTEXT(20)"), "ยี่สิบบาทถ้วน")
-        XCTAssertEqual(str("BAHTTEXT(1000001)"), "หนึ่งล้านหนึ่งบาทถ้วน")
+        XCTAssertEqual(str("BAHTTEXT(1000001)"), "หนึ่งล้านเอ็ดบาทถ้วน")
         XCTAssertEqual(calc("=BAHTTEXT(\"abc\")"), err("#VALUE!"), "không phải số")
         XCTAssertEqual(calc("=BAHTTEXT()"), err("#VALUE!"), "thiếu đối số")
     }

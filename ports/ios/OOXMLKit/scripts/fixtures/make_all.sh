@@ -3,4 +3,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 F=Tests/OOXMLTestSupport/Fixtures
-for s in zip xlsx docx pptx; do python3 -I "scripts/fixtures/make_${s}_fixtures.py" "$F"; done
+for s in zip xlsx docx pptx lazy_edge; do python3 -I "scripts/fixtures/make_${s}_fixtures.py" "$F"; done

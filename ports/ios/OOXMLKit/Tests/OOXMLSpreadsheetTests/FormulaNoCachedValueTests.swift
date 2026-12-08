@@ -113,4 +113,76 @@ final class FormulaNoCachedValueTests: XCTestCase {
         XCTAssertEqual(e.value(sheet: "S", at: "B2"), .number(60))
         XCTAssertEqual(e.value(sheet: "S", at: "B3"), .string("60.00"))
     }
+
+    // MARK: M7 lát 178 — neo tràn liên sheet thiếu `<v>`
+
+    /// Sổ 2 sheet như probe lát 177/178 (database Data!A1:E8 + tiêu chí G1:G2,
+    /// neo tràn F1 = hằng mảng, H10 = công thức chuỗi, I1 = SEQUENCE; mọi `<f>`
+    /// đều không có `<v>`). Lát 177 ghi nhầm "giới hạn mới: eval không tính công
+    /// thức sheet khác sheet đích" — thực ra probe_lat177.py không hề ghi F1/H10
+    /// vào tệp (sheet_xml chỉ lặp trên DATA), nên engine trả đúng rỗng/#VALUE!
+    /// cho ô không tồn tại. Sửa probe (lát 178) xong engine ra đúng mọi ca.
+    private func crossSheetSpillWorkbook() throws -> Workbook {
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships"
+        let od = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        let package = OPCPackage()
+        package.setData(Data("<?xml version=\"1.0\"?><workbook xmlns=\"\(ns)\" xmlns:r=\"\(od)\"><sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Cases\" sheetId=\"2\" r:id=\"rId2\"/></sheets><calcPr fullCalcOnLoad=\"1\"/></workbook>".utf8),
+                        for: PartName("/xl/workbook.xml"),
+                        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
+        let dataXML = "<?xml version=\"1.0\"?><worksheet xmlns=\"\(ns)\"><sheetData>"
+            + "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Tree</t></is></c><c r=\"B1\" t=\"inlineStr\"><is><t>Height</t></is></c><c r=\"C1\" t=\"inlineStr\"><is><t>Age</t></is></c><c r=\"D1\" t=\"inlineStr\"><is><t>Yield</t></is></c><c r=\"E1\" t=\"inlineStr\"><is><t>Profit</t></is></c><c r=\"F1\"><f>{\"Tree\";\"Apple\"}</f></c><c r=\"G1\" t=\"inlineStr\"><is><t>Tree</t></is></c><c r=\"I1\"><f>_xlfn.SEQUENCE(3)</f></c></row>"
+            + "<row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>Apple</t></is></c><c r=\"B2\"><v>18</v></c><c r=\"C2\"><v>20</v></c><c r=\"D2\"><v>14</v></c><c r=\"E2\"><v>105</v></c><c r=\"G2\" t=\"inlineStr\"><is><t>Apple</t></is></c></row>"
+            + "<row r=\"3\"><c r=\"A3\" t=\"inlineStr\"><is><t>Pear</t></is></c><c r=\"B3\"><v>12</v></c><c r=\"C3\"><v>12</v></c><c r=\"D3\"><v>10</v></c><c r=\"E3\"><v>96</v></c></row>"
+            + "<row r=\"4\"><c r=\"A4\" t=\"inlineStr\"><is><t>Cherry</t></is></c><c r=\"B4\"><v>13</v></c><c r=\"C4\"><v>14</v></c><c r=\"D4\"><v>9</v></c><c r=\"E4\"><v>105</v></c></row>"
+            + "<row r=\"5\"><c r=\"A5\" t=\"inlineStr\"><is><t>Apple</t></is></c><c r=\"B5\"><v>14</v></c><c r=\"C5\"><v>15</v></c><c r=\"D5\"><v>10</v></c><c r=\"E5\"><v>75</v></c></row>"
+            + "<row r=\"6\"><c r=\"A6\" t=\"inlineStr\"><is><t>Pear</t></is></c><c r=\"B6\"><v>9</v></c><c r=\"C6\"><v>8</v></c><c r=\"D6\"><v>8</v></c><c r=\"E6\"><v>77</v></c></row>"
+            + "<row r=\"7\"><c r=\"A7\" t=\"inlineStr\"><is><t>Apple</t></is></c><c r=\"B7\"><v>8</v></c><c r=\"C7\"><v>9</v></c><c r=\"D7\"><v>6</v></c><c r=\"E7\"><v>45</v></c></row>"
+            + "<row r=\"8\"><c r=\"A8\" t=\"inlineStr\"><is><t>Pear</t></is></c><c r=\"B8\"><v>9</v></c><c r=\"C8\"><v>8</v></c><c r=\"D8\"><v>7</v></c><c r=\"E8\"><v>50</v></c></row>"
+            + "<row r=\"10\"><c r=\"H10\"><f>\"Apple\"</f></c></row>"
+            + "</sheetData></worksheet>"
+        let casesXML = "<?xml version=\"1.0\"?><worksheet xmlns=\"\(ns)\"><sheetData>"
+            + "<row r=\"1\"><c r=\"B1\"><f>DSUM(Data!A1:E8,\"Yield\",Data!F1#)</f></c></row>"
+            + "<row r=\"2\"><c r=\"B2\"><f>Data!F1</f></c></row>"
+            + "<row r=\"3\"><c r=\"B3\"><f>COUNTA(Data!F1#)</f></c></row>"
+            + "<row r=\"4\"><c r=\"B4\"><f>COUNTA(Data!F1:F2)</f></c></row>"
+            + "<row r=\"5\"><c r=\"B5\"><f>Data!H10</f></c></row>"
+            + "<row r=\"6\"><c r=\"B6\"><f>COUNTA(Data!H10)</f></c></row>"
+            + "<row r=\"7\"><c r=\"B7\"><f>SUM(Data!I1#)</f></c></row>"
+            + "<row r=\"8\"><c r=\"B8\"><f>COUNTA(Data!I1#)</f></c></row>"
+            + "<row r=\"9\"><c r=\"B9\"><f>DSUM(Data!A1:E8,\"Yield\",Data!G1:G2)</f></c></row>"
+            + "</sheetData></worksheet>"
+        package.setData(Data(dataXML.utf8), for: PartName("/xl/worksheets/sheet1.xml"),
+                        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+        package.setData(Data(casesXML.utf8), for: PartName("/xl/worksheets/sheet2.xml"),
+                        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+        package.setData(Data("<?xml version=\"1.0\"?><Relationships xmlns=\"\(rels)\"><Relationship Id=\"rId1\" Type=\"\(od)/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>".utf8),
+                        for: PartName("/_rels/.rels"))
+        package.setData(Data("<?xml version=\"1.0\"?><Relationships xmlns=\"\(rels)\"><Relationship Id=\"rId1\" Type=\"\(od)/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"\(od)/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>".utf8),
+                        for: PartName("/xl/_rels/workbook.xml.rels"))
+        return try Workbook(data: try package.save())
+    }
+
+    /// Trước khi tính lại, neo tràn và ô công thức liên sheet đều rỗng (đúng
+    /// quan sát #11); sau `recalculate()` mọi ca trong probe lát 178 đều đúng.
+    func testCrossSheetSpillAnchorWithoutCachedValue() throws {
+        let wb = try crossSheetSpillWorkbook()
+        let e = try FormulaEngine(workbook: wb)
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B1"), .empty, "DSUM qua F1# chưa tính phải rỗng")
+        XCTAssertEqual(e.value(sheet: "Data", at: "F1"), .empty, "neo tràn chưa tính phải rỗng")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B1"), .number(30), "DSUM tieu chi tran lien sheet F1#")
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B2"), .string("Tree"), "doc truc tiep neo tran lien sheet")
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B3"), .number(2), "COUNTA(F1#) = 2 o tran")
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B4"), .number(2), "COUNTA(F1:F2) doc duoc o tran")
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B5"), .string("Apple"), "o cong thuc chuoi lien sheet")
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B6"), .number(1), "COUNTA(H10) = 1")
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B7"), .number(6), "SUM tran SEQUENCE lien sheet = 1+2+3")
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B8"), .number(3), "COUNTA(I1#) = 3 o tran SEQUENCE")
+        XCTAssertEqual(e.value(sheet: "Cases", at: "B9"), .number(30), "doi chung tieu chi vung G1:G2")
+        XCTAssertEqual(e.value(sheet: "Data", at: "F1"), .string("Tree"), "neo giu gia tri goc tren-trai")
+        XCTAssertEqual(e.value(sheet: "Data", at: "F2"), .string("Apple"), "o tran F2 doc qua chi muc tran")
+        XCTAssertEqual(e.value(sheet: "Data", at: "I2"), .number(2), "o tran SEQUENCE I2")
+        XCTAssertTrue(e.circularCells.isEmpty)
+    }
 }

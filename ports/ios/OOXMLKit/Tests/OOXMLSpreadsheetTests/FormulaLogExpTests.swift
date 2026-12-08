@@ -77,7 +77,12 @@ final class FormulaLogExpTests: XCTestCase {
     func testLogErrors() {
         XCTAssertEqual(calc("LOG(0,10)"), err("#NUM!"))
         XCTAssertEqual(calc("LOG(-8,2)"), err("#NUM!"))
-        XCTAssertEqual(calc("LOG(100,1)"), err("#NUM!"), "cơ số 1")
+        // M7 lát 260: cơ số 1 → #DIV/0! như Excel (log(x)/log(1), mẫu số
+        // 0) — 4 nguồn công khai độc lập đều ghi vậy (excelmojo,
+        // exceldemy ×2, tutorialspoint, educba); kỳ vọng cũ #NUM! là sai,
+        // sửa test theo hành vi Excel, không sửa để xanh. x ≤ 0 / base ≤ 0
+        // vẫn #NUM!.
+        XCTAssertEqual(calc("LOG(100,1)"), err("#DIV/0!"), "cơ số 1")
         XCTAssertEqual(calc("LOG(100,0)"), err("#NUM!"))
         XCTAssertEqual(calc("LOG(100,-2)"), err("#NUM!"))
         XCTAssertEqual(calc("LOG()"), err("#VALUE!"))

@@ -19,9 +19,9 @@ import OOXMLPackage
 ///   bằng byte thô gốc + các `<si>` mới, chỉ sửa 2 thuộc tính
 ///   `count`/`uniqueCount` trên thẻ mở `<sst>`.
 ///
-/// Giả định (đúng với tệp Excel / LibreOffice / OOXMLKit ghi ra):
-/// `<sst>` không có tiền tố namespace, `<si>` không có tiền tố, nội dung
-/// `<t>` đã escape XML nên chuỗi byte `<si` không xuất hiện trong text.
+/// Giả định: nội dung `<t>` đã escape XML nên chuỗi byte `<si` không xuất hiện trong text.
+/// Hỗ trợ: tiền tố namespace tùy ý (`<x:sst>`, `<x:si>`… như tệp do OpenXML SDK .NET ghi; phần tử con dùng cùng tiền tố
+/// với `<sst>`), BOM đầu tệp, và `<sst …/>` tự đóng (bảng rỗng — Excel ghi như vậy khi tệp không có chuỗi chia sẻ).
 public final class LazySharedStrings {
 
     public enum InitError: Error {
@@ -43,6 +43,11 @@ public final class LazySharedStrings {
     private let sstStart: Int
     private let sstOpenEnd: Int
     private let sstCloseStart: Int
+    /// `<sst …/>` tự đóng (không có thẻ đóng): bảng rỗng.
+    private let selfClosing: Bool
+    /// Tiền tố của `<sst>` kèm dấu ":" (rỗng nếu không có), và dạng không có ":" để khai báo `xmlns:` khi bọc.
+    private let prefix: String
+    private let prefixName: String
     private let namespaceURI: String
     private let entries: [Entry]
     private let baseCount: Int
@@ -75,47 +80,55 @@ public final class LazySharedStrings {
     public init(data: Data) throws {
         let bytes = [UInt8](data)
         self.raw = bytes
-        guard let start = LazySharedStrings.find([0x3C, 0x73, 0x73, 0x74], in: bytes, from: 0,
-                                                 boundaryAfter: true),
-              let openEnd = LazySharedStrings.findByte(0x3E, in: bytes, from: start) else {
-            throw InitError.missingSST
-        }
+        // Tiền tố của `<sst>`: tìm thẻ mở có tên cục bộ `sst` (`<sst`, `<x:sst`), bỏ qua khai báo XML/chú thích.
+        guard let (start, pfx) = LazySharedStrings.findSSTOpen(in: bytes) else { throw InitError.missingSST }
+        prefix = pfx
+        prefixName = pfx.isEmpty ? "" : String(pfx.dropLast())
+        guard let openEnd = LazySharedStrings.findTagEnd(in: bytes, from: start) else { throw InitError.missingSST }
         sstStart = start
         sstOpenEnd = openEnd
-        guard let closeStart = LazySharedStrings.findLast(
-            [0x3C, 0x2F, 0x73, 0x73, 0x74, 0x3E], in: bytes) else {
+        let selfClose = openEnd > start && bytes[openEnd - 1] == 0x2F // `<sst …/>`
+        selfClosing = selfClose
+        let closeNeedle = Array("</\(pfx)sst>".utf8)
+        let closeStart: Int
+        if selfClose {
+            closeStart = openEnd + 1
+        } else if let c = LazySharedStrings.findLast(closeNeedle, in: bytes) {
+            closeStart = c
+        } else {
             throw InitError.missingSST
         }
         sstCloseStart = closeStart
 
         let tag = String(bytes: bytes[start...openEnd], encoding: .utf8) ?? ""
-        namespaceURI = LazySharedStrings.attribute(tag, name: "xmlns")
+        namespaceURI = (pfx.isEmpty ? LazySharedStrings.attribute(tag, name: "xmlns")
+                                    : LazySharedStrings.attribute(tag, name: "xmlns:" + String(pfx.dropLast())))
             ?? NS.s.primaryURI
         let parsedCount = LazySharedStrings.attribute(tag, name: "count").flatMap(Int.init)
         let parsedUnique = LazySharedStrings.attribute(tag, name: "uniqueCount").flatMap(Int.init)
 
         var found: [Entry] = []
+        let siOpen = Array("<\(pfx)si".utf8)
+        let siClose = Array("</\(pfx)si>".utf8)
         var pos = openEnd + 1
-        while pos < closeStart {
-            guard let si = LazySharedStrings.find(
-                [0x3C, 0x73, 0x69], in: bytes, from: pos, boundaryAfter: true),
-                si < closeStart else { break }
-            if si + 3 < bytes.count, bytes[si + 3] == 0x2F { // <si/>
-                guard si + 4 < bytes.count, bytes[si + 4] == 0x3E else {
+        while !selfClose, pos < closeStart {
+            guard let si = LazySharedStrings.find(siOpen, in: bytes, from: pos, boundaryAfter: true),
+                  si < closeStart else { break }
+            if si + siOpen.count < bytes.count, bytes[si + siOpen.count] == 0x2F { // <si/>
+                guard si + siOpen.count + 1 < bytes.count, bytes[si + siOpen.count + 1] == 0x3E else {
                     throw InitError.unterminatedSI
                 }
-                found.append(Entry(offset: si, length: 5, rich: false))
-                pos = si + 5
+                found.append(Entry(offset: si, length: siOpen.count + 2, rich: false))
+                pos = si + siOpen.count + 2
                 continue
             }
             guard let gt = LazySharedStrings.findByte(0x3E, in: bytes, from: si),
-                  let close = LazySharedStrings.find(
-                    [0x3C, 0x2F, 0x73, 0x69, 0x3E], in: bytes, from: gt) else {
+                  let close = LazySharedStrings.find(siClose, in: bytes, from: gt) else {
                 throw InitError.unterminatedSI
             }
-            let rich = LazySharedStrings.containsRichRun(in: bytes, from: gt + 1, to: close)
-            found.append(Entry(offset: si, length: close + 5 - si, rich: rich))
-            pos = close + 5
+            let rich = LazySharedStrings.containsRichRun(in: bytes, prefix: Array(pfx.utf8), from: gt + 1, to: close)
+            found.append(Entry(offset: si, length: close + siClose.count - si, rich: rich))
+            pos = close + siClose.count
         }
         entries = found
         baseCount = parsedCount ?? found.count
@@ -152,8 +165,9 @@ public final class LazySharedStrings {
             }
             let e = entries[index]
             let slice = Data(raw[e.offset ..< e.offset + e.length])
-            let wrapped = Data("<sst xmlns=\"\(namespaceURI)\">".utf8)
-                + slice + Data("</sst>".utf8)
+            let nsDecl = prefix.isEmpty ? "xmlns=\"\(namespaceURI)\"" : "xmlns:\(prefixName)=\"\(namespaceURI)\""
+            let wrapped = Data("<\(prefix)sst \(nsDecl)>".utf8)
+                + slice + Data("</\(prefix)sst>".utf8)
             guard let doc = try? XDocument(data: wrapped),
                   let si = doc.root.children(NS.s, "si").first else { return nil }
             let t = SharedStrings.text(of: si)
@@ -193,8 +207,8 @@ public final class LazySharedStrings {
         let escaped = SharedStrings.escape(text)
         let preserve = text.first?.isWhitespace == true
             || text.last?.isWhitespace == true || text.contains("\n")
-        let tOpen = preserve ? "<t xml:space=\"preserve\">" : "<t>"
-        tailXML.append("<si>\(tOpen)\(LazySharedStrings.xmlEscape(escaped))</t></si>")
+        let tOpen = preserve ? "<\(prefix)t xml:space=\"preserve\">" : "<\(prefix)t>"
+        tailXML.append("<\(prefix)si>\(tOpen)\(LazySharedStrings.xmlEscape(escaped))</\(prefix)t></\(prefix)si>")
         tailTexts.append(text)
         let i = entries.count + tailTexts.count - 1
         seen[text] = i
@@ -226,8 +240,9 @@ public final class LazySharedStrings {
         guard i >= 0, i < entries.count else { return nil }
         let e = entries[i]
         let end = e.offset + e.length
-        let prefixes: [[UInt8]] = [Array("<si><t>".utf8), Array("<si><t xml:space=\"preserve\">".utf8)]
-        let suffix = Array("</t></si>".utf8)
+        let p = prefix
+        let prefixes: [[UInt8]] = [Array("<\(p)si><\(p)t>".utf8), Array("<\(p)si><\(p)t xml:space=\"preserve\">".utf8)]
+        let suffix = Array("</\(p)t></\(p)si>".utf8)
         guard e.length > suffix.count, raw[(end - suffix.count)..<end].elementsEqual(suffix) else { return nil }
         for prefix in prefixes where e.length >= prefix.count + suffix.count
             && raw[e.offset..<(e.offset + prefix.count)].elementsEqual(prefix) {
@@ -258,6 +273,10 @@ public final class LazySharedStrings {
             return Data(raw)
         }
         var tag = String(bytes: raw[sstStart...sstOpenEnd], encoding: .utf8) ?? ""
+        if selfClosing {
+            // `<sst …/>` → `<sst …>` rồi thêm `<si>` và thẻ đóng.
+            tag = String(tag.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines) + ">"
+        }
         tag = LazySharedStrings.patchAttribute(tag, name: "uniqueCount",
                                                value: String(uniqueCount))
         tag = LazySharedStrings.patchAttribute(tag, name: "count",
@@ -265,9 +284,15 @@ public final class LazySharedStrings {
         var out = Data()
         out.append(contentsOf: raw[0..<sstStart])
         out.append(contentsOf: tag.utf8)
-        out.append(contentsOf: raw[(sstOpenEnd + 1)..<sstCloseStart])
-        for xml in tailXML { out.append(contentsOf: xml.utf8) }
-        out.append(contentsOf: raw[sstCloseStart...])
+        if selfClosing {
+            for xml in tailXML { out.append(contentsOf: xml.utf8) }
+            out.append(contentsOf: "</\(prefix)sst>".utf8)
+            out.append(contentsOf: raw[(sstOpenEnd + 1)...])
+        } else {
+            out.append(contentsOf: raw[(sstOpenEnd + 1)..<sstCloseStart])
+            for xml in tailXML { out.append(contentsOf: xml.utf8) }
+            out.append(contentsOf: raw[sstCloseStart...])
+        }
         return out
     }
 
@@ -334,11 +359,12 @@ public final class LazySharedStrings {
 
     /// Có `<r` (+ biên) trong khoảng — `<rPh` / `<rPr` bị loại vì byte sau
     /// `<r` là `P`, không phải biên.
-    private static func containsRichRun(in bytes: [UInt8], from: Int, to: Int) -> Bool {
+    private static func containsRichRun(in bytes: [UInt8], prefix: [UInt8], from: Int, to: Int) -> Bool {
+        let needle = [0x3C] + prefix + [0x72] // `<r` hoặc `<x:r`
         var i = from
-        while i + 1 < to {
-            if bytes[i] == 0x3C, bytes[i + 1] == 0x72 {
-                let after = i + 2
+        while i + needle.count <= to {
+            if bytes[i] == 0x3C, bytes[i..<i + needle.count].elementsEqual(needle) {
+                let after = i + needle.count
                 if after >= to { return true }
                 switch bytes[after] {
                 case 0x3E, 0x20, 0x09, 0x0A, 0x0D, 0x2F: return true
@@ -348,6 +374,39 @@ public final class LazySharedStrings {
             i += 1
         }
         return false
+    }
+
+    /// Thẻ mở của phần tử gốc `sst` (tên cục bộ `sst`, có thể có tiền tố): trả (vị trí `<`, tiền tố kèm ":").
+    private static func findSSTOpen(in bytes: [UInt8]) -> (Int, String)? {
+        var i = 0
+        while i < bytes.count {
+            guard let lt = findByte(0x3C, in: bytes, from: i) else { return nil }
+            if lt + 1 < bytes.count, bytes[lt + 1] == 0x3F || bytes[lt + 1] == 0x21 { // <? hoặc <!
+                guard let gt = findByte(0x3E, in: bytes, from: lt) else { return nil }
+                i = gt + 1
+                continue
+            }
+            var e = lt + 1
+            while e < bytes.count, !(bytes[e] == 0x20 || bytes[e] == 0x09 || bytes[e] == 0x0A || bytes[e] == 0x0D
+                                    || bytes[e] == 0x3E || bytes[e] == 0x2F) { e += 1 }
+            let name = String(decoding: bytes[(lt + 1)..<e], as: UTF8.self)
+            if name == "sst" { return (lt, "") }
+            if name.hasSuffix(":sst") { return (lt, String(name.dropLast(3))) }
+            return nil // phần tử gốc khác
+        }
+        return nil
+    }
+
+    /// `>` kết thúc thẻ bắt đầu tại `from` (bỏ qua `>` trong giá trị thuộc tính).
+    private static func findTagEnd(in bytes: [UInt8], from: Int) -> Int? {
+        var i = from
+        var quote: UInt8 = 0
+        while i < bytes.count {
+            let c = bytes[i]
+            if quote != 0 { if c == quote { quote = 0 } } else if c == 0x22 || c == 0x27 { quote = c } else if c == 0x3E { return i }
+            i += 1
+        }
+        return nil
     }
 
     /// Giá trị thuộc tính `name="..."` trong thẻ (chuỗi đã lấy ra); `nil`

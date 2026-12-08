@@ -82,6 +82,31 @@ struct FormulaCriterion {
         }
     }
 
+    /// Khoá cho chỉ mục SUMIF: chỉ với tiêu chí "=văn bản" KHÔNG ký tự đại diện, không rỗng (không từ ô lỗi).
+    /// Khi đó `matches` đúng khi và chỉ khi ô là `.string(s)` có `cellKey(s) == plainEqualsKey`.
+    var plainEqualsKey: [UInt8]? {
+        // `~` là ký tự thoát ("x~*" khớp chữ "x*") nên chuỗi gốc KHÔNG phải khoá → để đường thường lo.
+        guard op == "=", case .text(let t) = operand, !t.isEmpty, !t.contains("~"),
+              let w = wildcard, !w.hasWildcards else { return nil }
+        return FormulaCriterion.cellKey(t)
+    }
+
+    /// So khớp byte-chính-xác như `WildcardPattern.matches` (so từng scalar sau khi `lowercased()`).
+    static func cellKey(_ s: String) -> [UInt8] { Array(s.lowercased().utf8) }
+
+    /// Khoá số cho chỉ mục SUMIF: tiêu chí "=số". Khi đó `matches` đúng khi và chỉ khi ô là `.number(d)`
+    /// với d == n, hoặc `.string(s)` mà `numberKey(s) == n` (xem nhánh `(.number, .string)` ở `matches`).
+    var plainEqualsNumber: Double? {
+        guard op == "=", case .number(let n) = operand else { return nil }
+        return n
+    }
+
+    /// Giá trị số của ô chữ theo ĐÚNG điều kiện ở `matches` (chuỗi số viết thẳng); nil = không khớp số nào.
+    static func numberKey(_ s: String) -> Double? {
+        guard isPlainNumber(s) else { return nil }
+        return Double(s.trimmingCharacters(in: .whitespaces))
+    }
+
     static func isPlainNumber(_ s: String) -> Bool {
         s.unicodeScalars.allSatisfy { "0123456789.+-eE".unicodeScalars.contains($0) }
     }
@@ -118,11 +143,8 @@ struct FormulaCriterion {
             return op == "<>"
         case (.text(let t), .string(let s)):
             if op == "=" || op == "<>" {
-                // M7 lát 175: tiêu chí là giá trị lỗi (vd. NA(), 1/0) thì
-                // FormulaCriterion không có mẫu đại diện — so sánh chuỗi
-                // thường thay vì crash (wildcard nil). Tiêu chí chuỗi
-                // thường luôn có wildcard nên hành vi cũ không đổi.
-                let eq = wildcard?.matches(s) ?? (s.compare(t, options: [.caseInsensitive]) == .orderedSame)
+                // Tiêu chí là giá trị lỗi (ví dụ ô #N/A) thì wildcard = nil: lỗi không bao giờ bằng ô văn bản.
+                let eq = wildcard?.matches(s) ?? false
                 return op == "=" ? eq : !eq
             }
             let o = s.compare(t, options: [.caseInsensitive])
@@ -203,6 +225,15 @@ enum FormulaTextFormat {
         if isDateFormat(cleaned) {
             guard x >= 0 else { return nil }
             return symbol + (formatDate(x, cleaned, locale: locale) ?? "")
+        }
+        if let sci = scientificSplit(cleaned) {
+            guard let body = formatScientific(value, mantissa: sci.mantissa, signAlways: sci.signAlways,
+                                              expDigits: sci.expDigits, locale: locale) else { return nil }
+            return autoMinus ? "-" + symbol + body : symbol + body
+        }
+        if let fr = fractionSplit(cleaned) {
+            let body = formatFraction(value, fr)
+            return autoMinus ? "-" + symbol + body : symbol + body
         }
         guard let body = formatNumber(value, cleaned, locale: locale) else { return nil }
         // Số âm làm tròn về 0: Excel giữ "-" khi không có chữ số thập phân
@@ -340,6 +371,121 @@ enum FormulaTextFormat {
             if "ymdhsYMDHS".contains(ch) { return true }
         }
         return false
+    }
+
+    // MARK: Ký hiệu khoa học
+
+    /// Tách `0.00E+00` thành (mẫu phần định trị, luôn in dấu, số chữ số mũ). nil nếu không phải dạng khoa học.
+    private static func scientificSplit(_ f: String) -> (mantissa: String, signAlways: Bool, expDigits: Int)? {
+        let c = Array(f)
+        var i = 0, inQ = false
+        while i < c.count {
+            if c[i] == "\\" { i += 2; continue }
+            if c[i] == "\"" { inQ.toggle(); i += 1; continue }
+            if !inQ, c[i] == "E" || c[i] == "e", i + 1 < c.count, c[i + 1] == "+" || c[i + 1] == "-" {
+                let digits = c[(i + 2)...].prefix { "0#?".contains($0) }.count
+                let mantissa = String(c[..<i])
+                // Phần định trị phải có chỗ chứa chữ số; mẫu như "1E+0" vẫn là #VALUE!.
+                if digits == 0 || !mantissa.contains(where: { "0#?".contains($0) }) { return nil }
+                return (mantissa, c[i + 1] == "+", digits)
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func formatScientific(_ v: Double, mantissa: String, signAlways: Bool, expDigits: Int,
+                                         locale: FmtLocale) -> String? {
+        // Excel chọn mũ là bội của số chỗ chứa chữ số nguyên trong mẫu
+        // (mẫu 1 chỗ → ký hiệu khoa học thường, định trị trong [1, 10);
+        // "##0" 3 chỗ → ký hiệu kỹ thuật, mũ bội 3, định trị trong
+        // [1, 1000)). TEXT(1234567.891, "##0.0E+0") là "1.2E+6" (mũ 6),
+        // không phải "123.5E+4" (golden-batch3); TEXT(45000, "##0.0E+0")
+        // là "45.0E+3", TEXT(0.000123, "##0.0E+0") là "123.0E-6".
+        let step = max(1, mantissa.prefix { $0 != "." }.filter { "0#?".contains($0) }.count)
+        var exp = 0
+        var m = v
+        if v > 0 {
+            let floorLog = Int(floor(log10(v)))
+            exp = Int(floor(Double(floorLog) / Double(step))) * step
+            m = v / pow(10, Double(exp))
+        }
+        let fracDigits = mantissa.contains(".") ? mantissa.split(separator: ".", omittingEmptySubsequences: false).last!.filter { "0#?".contains($0) }.count : 0
+        // Làm tròn theo số chữ số thập phân của mẫu có thể đẩy phần định
+        // trị lên 10^step (999.99… → 1000.0 với step 3): nâng mũ thêm
+        // một bước rồi chia lại.
+        while FormulaEvaluator.round(m, digits: fracDigits) >= pow(10, Double(step)) {
+            exp += step
+            m = v / pow(10, Double(exp))
+        }
+        guard let body = formatNumber(m, mantissa, locale: locale) else { return nil }
+        let mag = String(abs(exp))
+        let padded = String(repeating: "0", count: max(0, expDigits - mag.count)) + mag
+        let sign = exp < 0 ? "-" : (signAlways ? "+" : "")
+        return body + "E" + sign + padded
+    }
+
+    // MARK: Phân số
+
+    private struct FractionSpec { var hasWhole: Bool; var numWidth: Int; var fixedDen: Int?; var denWidth: Int; var prefix: String; var suffix: String }
+
+    /// Nhận `# ?/?`, `# ??/??`, `?/?`, `# ?/4`. nil nếu không có dấu `/` nằm giữa hai nhóm chỗ chứa chữ số.
+    private static func fractionSplit(_ f: String) -> FractionSpec? {
+        let c = Array(f)
+        guard let slash = c.firstIndex(of: "/"), !f.contains("\""), !f.contains("\\") else { return nil }
+        var a = slash - 1
+        var numWidth = 0
+        while a >= 0, "?#0".contains(c[a]) { numWidth += 1; a -= 1 }
+        guard numWidth > 0 else { return nil }
+        var b = slash + 1
+        var denText = ""
+        while b < c.count, "?#0123456789".contains(c[b]) { denText.append(c[b]); b += 1 }
+        guard !denText.isEmpty else { return nil }
+        let fixed = Int(denText)
+        let denWidth = fixed == nil ? denText.count : denText.count
+        // Phần trước nhóm tử số: có mẫu số nguyên "# " không?
+        let head = String(c[..<(a + 1)])
+        let hasWhole = head.contains("#") || head.contains("0")
+        let prefix = head.filter { !"#0 ".contains($0) }
+        return FractionSpec(hasWhole: hasWhole, numWidth: numWidth, fixedDen: fixed, denWidth: denWidth,
+                            prefix: prefix, suffix: String(c[b...]))
+    }
+
+    private static func formatFraction(_ v: Double, _ spec: FractionSpec) -> String {
+        var whole = spec.hasWhole ? floor(v) : 0
+        let rest = spec.hasWhole ? v - whole : v
+        var num = 0, den = 1
+        if let d = spec.fixedDen, d > 0 {
+            den = d
+            num = Int((rest * Double(d)).rounded())
+        } else {
+            let maxDen = Int(pow(10, Double(spec.denWidth))) - 1
+            var best = (n: 0, d: 1, err: Double.infinity)
+            for d in 1...max(1, maxDen) {
+                let n = Int((rest * Double(d)).rounded())
+                let err = abs(rest - Double(n) / Double(d))
+                if err < best.err - 1e-12 { best = (n, d, err) }
+            }
+            num = best.n; den = best.d
+            // Rút gọn.
+            var g = 1; for k in stride(from: min(num, den), through: 1, by: -1) where num % k == 0 && den % k == 0 { g = k; break }
+            if num != 0 { num /= g; den /= g }
+        }
+        if spec.hasWhole, num >= den { whole += 1; num -= den }
+        func pad(_ s: String, _ w: Int, left: Bool) -> String {
+            let sp = String(repeating: " ", count: max(0, w - s.count))
+            return left ? sp + s : s + sp
+        }
+        let wholeStr: String
+        if spec.hasWhole { wholeStr = whole == 0 && num != 0 ? "" : String(Int(whole)) } else { wholeStr = "" }
+        var out = spec.prefix + wholeStr
+        if spec.hasWhole { out += " " }
+        if num == 0 && spec.hasWhole {
+            out += String(repeating: " ", count: spec.numWidth + 1 + spec.denWidth)
+        } else {
+            out += pad(String(num), spec.numWidth, left: true) + "/" + pad(String(den), spec.denWidth, left: false)
+        }
+        return out + spec.suffix
     }
 
     // MARK: Số
@@ -516,13 +662,12 @@ enum FormulaTextFormat {
             case .general:
                 let g = FormulaEvaluator.text(.number(v))
                 if k < first { prefix += g } else if k > last { suffix += g }
-            case .comma: if k < first { prefix.append(groupSep) } else if k > last { /* dấu phẩy chia nghìn ở cuối: tỉ lệ, xem scalingCommas */ }
+            case .comma: if k < first { prefix.append(groupSep) } else if k > last { /* dấu phẩy chia nghìn ở cuối: tỉ lệ, xem trailingCommas ở dưới */ }
             case .point: if k < first { prefix.append(decSep) } else if k > last { suffix.append(decSep) }
             default: break
             }
         }
         // Dấu phẩy sau chữ số cuối cùng: mỗi dấu chia 1000 (Excel: "#,##0," "0.0,,").
-        let scalingCommas = parts[(last + 1)...].filter { if case .comma = $0 { return true }; return false }.count
         // Mẫu phần nguyên: chữ số + literal xen kẽ ("000-0000", "(###) ###-####") + dấu phẩy.
         enum IP { case digit(Character), lit(String), comma }
         var intPat: [IP] = [], fracPat: [Character] = []
@@ -540,8 +685,10 @@ enum FormulaTextFormat {
             }
         }
         var scaled = v
+        var trailingCommas = 0
+        for p in parts[(last + 1)...] { if case .comma = p { trailingCommas += 1 } }
+        for _ in 0..<trailingCommas { scaled /= 1000 }
         for _ in 0..<percents { scaled *= 100 }
-        scaled /= pow(1000.0, Double(scalingCommas))
         let r = FormulaEvaluator.round(scaled, digits: fracPat.count)
         var str = String(format: "%.\(fracPat.count)f", abs(r))
         var intStr = str, fracStr = ""
@@ -585,7 +732,7 @@ enum FormulaTextFormat {
 
     private enum DT {
         case y4, y2, mmmm, mmm, mm, m, dddd, ddd, dd, d, hh, h, nn, n, ss, s, ampm, amp, monthInitial,
-             elapsedH, elapsedM, elapsedS, ssFrac(Int), lit(String)
+             elapsedH(Int), elapsedM(Int), elapsedS(Int), ssFrac(Int), lit(String)
     }
 
     private static func tokenizeDate(_ f: String) -> [DT] {
@@ -610,17 +757,6 @@ enum FormulaTextFormat {
                     if k > j + 1 { out.append(.ssFrac(k - j - 1)); i = k; continue }
                 }
                 out.append(n == 1 ? .s : .ss); i += n
-            case "[":
-                // Thời gian dồn: "[h]" tổng giờ, "[m]" tổng phút, "[s]" tổng giây.
-                if i + 2 < c.count, c[i + 2] == "]" {
-                    switch c[i + 1].lowercased() {
-                    case "h": out.append(.elapsedH); i += 3; continue
-                    case "m": out.append(.elapsedM); i += 3; continue
-                    case "s": out.append(.elapsedS); i += 3; continue
-                    default: break
-                    }
-                }
-                out.append(.lit(String(ch))); i += 1
             case "\"":
                 i += 1; var lit = ""
                 while i < c.count, c[i] != "\"" { lit.append(c[i]); i += 1 }
@@ -628,6 +764,14 @@ enum FormulaTextFormat {
             case "\\":
                 if i + 1 < c.count { out.append(.lit(String(c[i + 1]))) }
                 i += 2
+            case "[":
+                var j = i + 1
+                while j < c.count, c[j] != "]" { j += 1 }
+                let inner = j < c.count ? String(c[(i + 1)..<j]).lowercased() : ""
+                if let k = inner.first, "hms".contains(k), inner.allSatisfy({ $0 == k }) {
+                    out.append(k == "h" ? .elapsedH(inner.count) : k == "m" ? .elapsedM(inner.count) : .elapsedS(inner.count))
+                    i = j + 1
+                } else { out.append(.lit("[")); i += 1 }
             case "a":
                 let rest = String(c[i...]).uppercased()
                 if rest.hasPrefix("AM/PM") { out.append(.ampm); i += 5 }
@@ -722,9 +866,9 @@ enum FormulaTextFormat {
             case .s: out += String(rem % 60)
             case .ssFrac(let d):
                 out += p2(rem % 60) + "." + String(fracInt).padLeft(to: d, with: "0")
-            case .elapsedH: let h = rem / 3600; rem %= 3600; out += String(h)
-            case .elapsedM: let m = rem / 60; rem %= 60; out += String(m)
-            case .elapsedS: out += String(rem); rem = 0
+            case .elapsedH(let w): let h = rem / 3600; rem %= 3600; out += String(h).padLeft(to: w, with: "0")
+            case .elapsedM(let w): let m = rem / 60; rem %= 60; out += String(m).padLeft(to: w, with: "0")
+            case .elapsedS(let w): out += String(rem).padLeft(to: w, with: "0"); rem = 0
             case .ampm: out += locale == .vi ? (rem / 3600 < 12 ? "SA" : "CH") : (rem / 3600 < 12 ? "AM" : "PM")
             case .amp: out += locale == .vi ? (rem / 3600 < 12 ? "S" : "C") : (rem / 3600 < 12 ? "A" : "P")
             case .lit(let s): out += s

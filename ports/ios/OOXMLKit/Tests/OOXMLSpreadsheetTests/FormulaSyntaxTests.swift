@@ -31,7 +31,10 @@ final class FormulaSyntaxTests: XCTestCase {
         // "1 @ 2" KHÔNG lỗi ở tầng tokenize (tokenizer chưa từng kiểm vị trí
         // của "@") — lỗi chỉ lộ ở tầng parse (token thừa); xem testParseSpillOperator
         // và testAtSingleCellScalarAndDouble. (Sửa kỳ vọng sai có sẵn từ lát 36.)
-        XCTAssertEqual(try tok("1 @ 2"), [.number(1), .at, .number(2)])
+        // M7 lát 312: khoảng trắng giữa `1` và `@` nay là token `.space`
+        // (toán tử giao) — `@` mở được toán hạng nên khoảng trắng thành giao;
+        // parse vẫn lỗi (token thừa) vì `@` không đứng sau toán hạng giao.
+        XCTAssertEqual(try tok("1 @ 2"), [.number(1), .space, .at, .number(2)])
         XCTAssertThrowsError(try FormulaParser.parse("1 @ 2"))
     }
 
@@ -103,9 +106,37 @@ final class FormulaSyntaxTests: XCTestCase {
     }
 
     func testParseSyntaxErrors() {
-        for bad in ["", "=", "1+", "(1", "1)", "SUM(1,", "SUM(1 2)", "A1:", "Data!5", "*2", "1 2"] {
+        // M7 lát 312: `"SUM(1 2)"` và `"1 2"` không còn là lỗi cú pháp —
+        // khoảng trắng là toán tử giao nhau như Excel, parse thành
+        // `.spaceIntersect` và tầng engine trả #VALUE! (xem
+        // testParseSpaceIntersectOperator + probe lát 312).
+        for bad in ["", "=", "1+", "(1", "1)", "SUM(1,", "A1:", "Data!5", "*2"] {
             XCTAssertThrowsError(try FormulaParser.parse(bad), bad)
         }
+    }
+
+    /// M7 lát 312: toán tử giao nhau bằng khoảng trắng — `1 2`,
+    /// `SUM(1 2)`, `A1:B2 B2:C3` parse thành `.spaceIntersect`; giao
+    /// chặt hơn `^` (`A1 B1^2` = `(A1 B1)^2`) và chặt hơn đơn ngôi
+    /// (`-A1 B1` = `-(A1 B1)`). Đánh giá → #VALUE! khi toán hạng không
+    /// phải tham chiếu (probe lát 312, FormulaThreeDRefTests).
+    func testParseSpaceIntersectOperator() throws {
+        XCTAssertEqual(try FormulaParser.parse("1 2"),
+                       .spaceIntersect(.number(1), .number(2)))
+        XCTAssertEqual(try FormulaParser.parse("SUM(1 2)"),
+                       .call("SUM", [.spaceIntersect(.number(1), .number(2))]))
+        XCTAssertEqual(try FormulaParser.parse("A1:B2 B2:C3"),
+                       .spaceIntersect(.range(sheet: nil, range: CellRange("A1:B2")!),
+                                       .range(sheet: nil, range: CellRange("B2:C3")!)))
+        XCTAssertEqual(try FormulaParser.parse("A1 B1^2"),
+                       .binary("^",
+                               .spaceIntersect(.cell(sheet: nil, ref: "A1"),
+                                               .cell(sheet: nil, ref: "B1")),
+                               .number(2)))
+        XCTAssertEqual(try FormulaParser.parse("-A1 B1"),
+                       .unary("-",
+                              .spaceIntersect(.cell(sheet: nil, ref: "A1"),
+                                              .cell(sheet: nil, ref: "B1"))))
     }
 
     /// M7 lát 119: `A1:2` là công thức hợp lệ trong Excel (vùng A1:XFD2 —

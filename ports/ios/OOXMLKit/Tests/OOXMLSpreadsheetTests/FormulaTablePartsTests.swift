@@ -62,7 +62,7 @@ final class FormulaTablePartsTests: XCTestCase {
         XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z3"), .number(5))
         XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z4"), .number(5))
         XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z5"), .number(0))
-        XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z6"), .number(0))
+        XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z6"), .error("#REF!")) // lat 396: BangKe khong co hang tong -> #Totals #REF!
         // Toàn bảng: Mã 1+2+3+4+5, Số lượng 953, Đơn giá 1.861.500, Thành tiền 59.840.000.
         XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z7"), .number(61_702_468))
     }

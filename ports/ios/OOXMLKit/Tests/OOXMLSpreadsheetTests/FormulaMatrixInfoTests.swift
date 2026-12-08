@@ -60,6 +60,13 @@ final class FormulaMatrixInfoTests: XCTestCase {
         }
     }
 
+    /// Tính công thức trên engine cho trước (dùng khi cần neo tràn chung).
+    func calcOn(_ e: FormulaEngine, _ formula: String, _ sheet: String = "Sheet1", at: String = "Z99") -> CellValue {
+        e.setFormula(formula, sheet: sheet, at: at)
+        e.recalculate()
+        return e.value(sheet: sheet, at: at)
+    }
+
     // MARK: MDETERM
 
     func testMdeterm2x2() {
@@ -203,5 +210,137 @@ final class FormulaMatrixInfoTests: XCTestCase {
         XCTAssertEqual(calc("=INFO(5)"), err("#VALUE!"))
         XCTAssertEqual(calc("=INFO()"), err("#VALUE!"))
         XCTAssertEqual(calc("=INFO(\"memavail\")"), err("#VALUE!"), "chưa hỗ trợ")
+    }
+
+    // MARK: M7 lát 184 — TYPE/SHEET/SHEETS/CELL/INFO với đối số mảng/vùng/tràn.
+
+    func testSlice184TypeArraySpill() {
+        // TYPE đã trả 64 cho mảng/vùng (khóa ở Slice2Tests); lát này khóa
+        // thêm tràn và SEQUENCE (Excel: giá trị là mảng → 64).
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
+        XCTAssertEqual(calc("=TYPE(Data!A1:B2)"), n(64), "vùng nhiều ô → 64")
+        XCTAssertEqual(calc("=TYPE({1,\"a\"})"), n(64), "hằng mảng → 64")
+        XCTAssertEqual(calc("=TYPE(SEQUENCE(3))"), n(64), "kết quả hàm trả mảng → 64")
+        XCTAssertEqual(calcOn(e, "=TYPE(Data!D1#)"), n(64), "tràn → 64")
+        XCTAssertEqual(calc("=TYPE(TRUE)"), n(4), "logic → 4 (LO trả 1, lệch đã biết của oracle)")
+        XCTAssertEqual(calc("=TYPE(Data!A9)"), n(1), "ô trống → 1")
+    }
+
+    func testSlice184SheetArraySpill() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
+        // Mảng hằng tên sheet nâng theo từng phần tử.
+        e.setFormula("=SHEET({\"Data\",\"Sheet1\"})", sheet: "Data", at: "G1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G1"), n(1))
+        XCTAssertEqual(e.value(sheet: "Data", at: "H1"), n(2))
+        XCTAssertEqual(calc("=INDEX(SHEET({\"Data\",\"Sheet1\"}),2)"), n(2))
+        // Tham chiếu tràn là một tham chiếu → số sheet của neo.
+        XCTAssertEqual(calcOn(e, "=SHEET(Data!D1#)"), n(1))
+        XCTAssertEqual(calcOn(e, "=LET(t,Data!D1#,SHEET(t))"), n(1), "biến LET giữ tràn")
+        // Lỗi theo từng phần tử.
+        XCTAssertEqual(calc("=INDEX(SHEET({\"Data\",\"Nope\"}),2)"), err("#REF!"), "tên không có → #REF! từng ô")
+        XCTAssertEqual(calc("=INDEX(SHEET({\"Data\",5}),2)"), err("#VALUE!"), "số → #VALUE! từng ô")
+        // Vùng tham chiếu giữ vô hướng: số sheet của vùng.
+        XCTAssertEqual(calc("=SHEET(Data!A1:B2)"), n(1))
+        // Mảng 1x1 ép về phần tử duy nhất.
+        XCTAssertEqual(calc("=SHEET({\"Data\"})"), n(1))
+        XCTAssertEqual(calc("=SHEET({\"Nope\"})"), err("#REF!"))
+        // Trong CSE ánh xạ theo vị trí từng ô như scalar().
+        XCTAssertEqual(cse("=SHEET({\"Data\",\"Sheet1\"})", "D1:E1"),
+                       [n(1), n(2)])
+    }
+
+    func testSlice184SheetsArraySpill() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
+        // Mảng hằng chữ KHÔNG phải tham chiếu → #VALUE! cả lần gọi
+        // (SHEETS không nâng như SHEET vì đối số phải là tham chiếu).
+        XCTAssertEqual(calc("=SHEETS({\"Data\",\"Sheet1\"})"), err("#VALUE!"))
+        XCTAssertEqual(calc("=INDEX(SHEETS({\"Data\",\"Sheet1\"}),2)"), err("#VALUE!"))
+        XCTAssertEqual(calc("=SHEETS(SEQUENCE(3))"), err("#VALUE!"))
+        // Tham chiếu tràn là một tham chiếu → 1.
+        XCTAssertEqual(calcOn(e, "=SHEETS(Data!D1#)"), n(1))
+        XCTAssertEqual(calcOn(e, "=LET(t,Data!D1#,SHEETS(t))"), n(1), "biến LET giữ tràn")
+        // Vùng tham chiếu giữ vô hướng.
+        XCTAssertEqual(calc("=SHEETS(Data!A1:B2)"), n(1))
+        // Chuỗi không phải tham chiếu → #VALUE! (kể cả mảng 1x1).
+        XCTAssertEqual(calc("=SHEETS({\"Data\"})"), err("#VALUE!"))
+    }
+
+    func testSlice184CellArrayInfoType() {
+        let e = engine()
+        e.setValue(.string("row"), sheet: "Data", at: "E1")
+        e.setValue(.string("col"), sheet: "Data", at: "E2")
+        // Loại_thông_tin là mảng hằng → tràn theo từng phần tử.
+        e.setFormula("=CELL({\"row\",\"col\"},Data!A1)", sheet: "Data", at: "G1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G1"), n(1))
+        XCTAssertEqual(e.value(sheet: "Data", at: "H1"), n(1))
+        XCTAssertEqual(calc("=INDEX(CELL({\"row\",\"col\"},Data!A1),2)"), n(1))
+        // Mảng dọc.
+        e.setFormula("=CELL({\"row\";\"col\"},Data!B2)", sheet: "Data", at: "G1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G1"), n(2))
+        XCTAssertEqual(e.value(sheet: "Data", at: "G2"), n(2))
+        XCTAssertEqual(calc("=INDEX(CELL({\"row\";\"col\"},Data!B2),2)"), n(2))
+        // Vùng làm đối số lấy giá trị từng ô.
+        e.setFormula("=CELL(Data!E1:E2,Data!A1)", sheet: "Data", at: "G1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G1"), n(1))
+        XCTAssertEqual(e.value(sheet: "Data", at: "G2"), n(1))
+        XCTAssertEqual(calcOn(e, "=INDEX(CELL(Data!E1:E2,Data!A1),2)"), n(1))
+        // Lỗi ở ô loại chỉ lan cho ô đó; tham chiếu giữ góc trên-trái.
+        XCTAssertEqual(calc("=INDEX(CELL({\"row\",\"nosuch\"},Data!A1),1)"), n(1))
+        XCTAssertEqual(calc("=INDEX(CELL({\"row\",\"nosuch\"},Data!A1),2)"), err("#VALUE!"))
+        XCTAssertEqual(calc("=INDEX(CELL({\"row\",\"col\"},Data!A1:B2),2)"), n(1),
+                       "tham chiếu lấy góc trên-trái cho mọi phần tử")
+        XCTAssertEqual(calc("=CELL(\"row\",{1,2})"), err("#VALUE!"), "tham chiếu không phải mảng hằng")
+        // Trong CSE ánh xạ theo vị trí từng ô như scalar().
+        XCTAssertEqual(cse("=CELL({\"row\",\"col\"},Data!A1)", "D1:E1"),
+                       [n(1), n(1)])
+    }
+
+    func testSlice184CellSpillRef() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
+        // Tham chiếu tràn lấy ô neo (D1) thay vì #VALUE!.
+        XCTAssertEqual(calcOn(e, "=CELL(\"row\",Data!D1#)"), n(1))
+        XCTAssertEqual(calcOn(e, "=CELL(\"address\",Data!D1#)"), s("Data!$D$1"))
+        XCTAssertEqual(calcOn(e, "=CELL(\"contents\",Data!D1#)"), n(1))
+        XCTAssertEqual(calcOn(e, "=CELL(\"type\",Data!D1#)"), s("v"))
+        XCTAssertEqual(calcOn(e, "=LET(t,Data!D1#,CELL(\"address\",t))"), s("Data!$D$1"),
+                       "biến LET giữ tràn")
+        // Loại_thông_tin là mảng + tham chiếu tràn: neo D1 → row 1, col 4.
+        XCTAssertEqual(calcOn(e, "=INDEX(CELL({\"row\",\"col\"},Data!D1#),2)"), n(4))
+        // Kết quả hàm trả mảng (không có neo) không phải tham chiếu.
+        XCTAssertEqual(calc("=CELL(\"row\",SEQUENCE(3))"), err("#VALUE!"))
+    }
+
+    func testSlice184InfoArrayInfoType() {
+        let e = engine()
+        e.setValue(.string("release"), sheet: "Data", at: "E3")
+        e.setValue(.string("numfile"), sheet: "Data", at: "E4")
+        // Loại_thông_tin là mảng hằng → tràn theo từng phần tử.
+        e.setFormula("=INFO({\"release\",\"system\"})", sheet: "Data", at: "G1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G1"), s("16.0"))
+        XCTAssertEqual(e.value(sheet: "Data", at: "H1"), s("mac"))
+        XCTAssertEqual(calc("=INDEX(INFO({\"release\",\"system\"}),2)"), s("mac"))
+        XCTAssertEqual(calc("=INDEX(INFO({\"numfile\",\"recalc\"}),1)"), n(2))
+        XCTAssertEqual(calc("=INDEX(INFO({\"numfile\",\"recalc\"}),2)"), s("Automatic"))
+        // Vùng làm đối số lấy giá trị từng ô.
+        e.setFormula("=INFO(Data!E3:E4)", sheet: "Data", at: "G1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G1"), s("16.0"))
+        XCTAssertEqual(e.value(sheet: "Data", at: "G2"), n(2))
+        XCTAssertEqual(calcOn(e, "=INDEX(INFO(Data!E3:E4),2)"), n(2))
+        // Lỗi ở ô loại chỉ lan cho ô đó.
+        XCTAssertEqual(calc("=INDEX(INFO({\"release\",\"nosuch\"}),1)"), s("16.0"))
+        XCTAssertEqual(calc("=INDEX(INFO({\"release\",\"nosuch\"}),2)"), err("#VALUE!"))
+        // Trong CSE ánh xạ theo vị trí từng ô như scalar().
+        XCTAssertEqual(cse("=INFO({\"release\",\"numfile\"})", "D1:E1"),
+                       [s("16.0"), n(2)])
     }
 }

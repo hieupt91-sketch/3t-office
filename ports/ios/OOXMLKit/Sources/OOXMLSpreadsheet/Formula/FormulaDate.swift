@@ -172,22 +172,39 @@ enum ExcelDate {
 
     // MARK: Cộng tháng
 
+    /// Số ngày của tháng theo lịch Excel (tháng 2/1900 có 29 ngày giả).
+    static func excelDaysInMonth(_ y: Int, _ m: Int) -> Int {
+        (y == 1900 && m == 2) ? 29 : daysInMonth(y, m)
+    }
+
     static func addMonths(serial s: Int, months: Int) -> Int? {
+        // Serial 0 = 1899-12-31: EDATE(0,0) = 0, EDATE(0,1) = 31 (Excel).
+        if s == 0 {
+            if months < 0 { return nil }
+            if months == 0 { return 0 }
+            return addMonths(serial: 31, months: months - 1)
+        }
         guard let c = civil(fromSerial: s), c.day >= 1 else { return nil }
         let total = c.year * 12 + (c.month - 1) + months
         let y = total >= 0 ? total / 12 : -((11 - total) / 12)
         let m = total - y * 12 + 1
         guard y >= 1900 else { return nil }
-        return serial(year: y, month: m, day: min(c.day, daysInMonth(y, m)))
+        return serial(year: y, month: m, day: min(c.day, excelDaysInMonth(y, m)))
     }
 
     static func endOfMonth(serial s: Int, months: Int) -> Int? {
+        // Serial 0 = 1899-12-31: EOMONTH(0,0) = 0, EOMONTH(0,1) = 31 (Excel).
+        if s == 0 {
+            if months < 0 { return nil }
+            if months == 0 { return 0 }
+            return endOfMonth(serial: 31, months: months - 1)
+        }
         guard let c = civil(fromSerial: s), c.day >= 1 else { return nil }
         let total = c.year * 12 + (c.month - 1) + months
         let y = total >= 0 ? total / 12 : -((11 - total) / 12)
         let m = total - y * 12 + 1
         guard y >= 1900 else { return nil }
-        return serial(year: y, month: m, day: daysInMonth(y, m))
+        return serial(year: y, month: m, day: excelDaysInMonth(y, m))
     }
 
     // MARK: DATEDIF

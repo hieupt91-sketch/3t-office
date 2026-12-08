@@ -302,7 +302,13 @@ final class FormulaEvaluatorTests: XCTestCase {
         XCTAssertEqual(calc("SUM(,1,2)"), .number(3), "tham số trống ở đầu")
         XCTAssertEqual(calc("IF(FALSE,,7)"), .number(7), "nhánh không chọn không bị ảnh hưởng")
         let d: [String: CellValue] = ["A1": .number(1), "B1": .number(10)]
-        XCTAssertEqual(calc("XLOOKUP(9,A1:A1,B1:B1,,0)", d), .number(0), "if_not_found trống -> 0 khi không khớp")
+        // M7 lát 348: if_not_found BỎ TRỐNG (`,,`) = không cung cấp → #N/A
+        // như khi không có đối số này (Microsoft: "if [if_not_found] is
+        // missing, #N/A is returned"; LO 24.8+ cũng vậy). Test này trước
+        // đây khóa nhầm thành 0 (snapshot L8). Ô trống thật làm
+        // if_not_found (tham chiếu tới ô trống C1) vẫn → 0 như Excel.
+        XCTAssertEqual(calc("XLOOKUP(9,A1:A1,B1:B1,,0)", d), err("#N/A"), "if_not_found bo trong -> #N/A khi khong khop (lat 348)")
+        XCTAssertEqual(calc("XLOOKUP(9,A1:A1,B1:B1,C1,0)", d), .number(0), "if_not_found la o trong -> 0 khi khong khop (lat 348)")
     }
 
     func testLet() {

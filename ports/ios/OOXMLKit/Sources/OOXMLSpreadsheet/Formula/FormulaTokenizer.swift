@@ -20,6 +20,9 @@ public enum FormulaToken: Equatable {
     case percent
     case at // toán tử giao ngầm "@" (M7 lát 36)
     case spill // toán tử tràn "#" (M7 lát 37): A1# = toàn bộ vùng tràn neo tại A1
+    /// Toán tử giao nhau bằng khoảng trắng (M7 lát 312): `A1:B2 B2:C3` —
+    /// chỉ phát khi khoảng trắng nằm giữa hai toán hạng (xem `tokenize`).
+    case space
     case lparen, rparen, comma, colon, lbrace, rbrace, semicolon
     /// Ngoặc vuông của tham chiếu có cấu trúc (M7 lát 103): `Bang1[Gia]`,
     /// `Bang1[[#Data],[Gia]]`, `Bang1[@Gia]`.
@@ -69,7 +72,32 @@ public enum FormulaTokenizer {
 
         while i < s.count {
             let c = s[i]
-            if c == " " || c == "\t" || c == "\n" || c == "\r" { i += 1; continue }
+            // M7 lát 312: khoảng trắng là toán tử giao nhau CHỈ khi nằm
+            // giữa hai toán hạng — token trước kết thúc được toán hạng và
+            // ký tự sau mở được toán hạng, ngoài ngoặc vuông tham chiếu có
+            // cấu trúc (trong `[...]` khoảng trắng nối tên cột/mục, lát
+            // 103). Mọi khoảng trắng khác (quanh toán tử, sau dấu phẩy/mở
+            // ngoặc, đầu/cuối công thức) vẫn bỏ qua như trước.
+            // Ngoại lệ: tên + khoảng trắng + `(` vẫn là lời gọi hàm
+            // (`.apply` như cũ — `SUM (A1)`), vì parser không phân biệt
+            // được tên hàm với tên định nghĩa; và `#` chỉ mở toán hạng khi
+            // là hằng lỗi (`#NULL!`...), còn `#` tràn là hậu tố nên khoảng
+            // trắng trước nó không thành giao (`A1 #` vẫn là `A1#`).
+            if c == " " || c == "\t" || c == "\n" || c == "\r" {
+                var j = i
+                while j < s.count, s[j] == " " || s[j] == "\t" || s[j] == "\n" || s[j] == "\r" { j += 1 }
+                if bracketDepth == 0, j < s.count, let prev = out.last,
+                   Self.endsSpaceOperand(prev),
+                   Self.startsSpaceOperand(s[j], restUpper: textOf(s[j...]).uppercased()) {
+                    if case .name = prev, s[j] == "(" {
+                        // tên + `(`: lời gọi hàm, không phải giao.
+                    } else {
+                        out.append(.space)
+                    }
+                }
+                i = j
+                continue
+            }
 
             if isDigit(c) || (c == "." && i + 1 < s.count && isDigit(s[i + 1])) {
                 let start = i
@@ -201,6 +229,36 @@ public enum FormulaTokenizer {
             i += 1
         }
         return out
+    }
+
+    /// Token có thể kết thúc toán hạng trái của toán tử giao nhau bằng
+    /// khoảng trắng (M7 lát 312): mọi giá trị/tham chiếu đã đóng — số,
+    /// chuỗi, logic, hằng lỗi, ô, tên, `)`, `]` (tham chiếu có cấu trúc),
+    /// `}` (hằng mảng), `#` tràn, `%`.
+    static func endsSpaceOperand(_ t: FormulaToken) -> Bool {
+        switch t {
+        case .number, .string, .bool, .error, .cell, .name, .rparen, .rbracket, .rbrace, .spill, .percent:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Ký tự có thể mở toán hạng phải của toán tử giao nhau bằng khoảng
+    /// trắng (M7 lát 312): tên/sheet nháy/số/chuỗi/`(`/`{`/`@`/hằng lỗi
+    /// `#...!`. Toán tử (`+ - * / ^ & = < >`), dấu phẩy, `:`, `)`, `]`,
+    /// `;`, `%` không mở toán hạng nên khoảng trắng trước chúng không
+    /// thành giao.
+    static func startsSpaceOperand(_ c: Unicode.Scalar, restUpper: String) -> Bool {
+        switch c {
+        case "'", "\"", "(", "{", "@", ".":
+            return true
+        case "#":
+            return errorLiterals.contains { restUpper.hasPrefix($0) }
+        default:
+            return c == "$" || c == "_" || c.properties.isAlphabetic
+                || (c.isASCII && c.value >= 48 && c.value <= 57)
+        }
     }
 
     /// Cắt literal số về tối đa 15 chữ số có nghĩa, KHÔNG làm tròn lên (M7 lát 30,

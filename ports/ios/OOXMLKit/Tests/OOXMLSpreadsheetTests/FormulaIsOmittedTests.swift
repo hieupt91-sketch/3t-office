@@ -49,25 +49,25 @@ final class FormulaIsOmittedTests: XCTestCase {
     // MARK: ISOMITTED — cơ bản
 
     func testIsOmittedBasic() {
-        XCTAssertTrue(bl("LAMBDA(x, y, ISOMITTED(y))(1)"), "y bị bỏ qua")
-        XCTAssertFalse(bl("LAMBDA(x, y, ISOMITTED(x))(1)"), "x đã truyền")
+        XCTAssertTrue(bl("LAMBDA(x, [y], ISOMITTED(y))(1)"), "y bị bỏ qua")
+        XCTAssertFalse(bl("LAMBDA(x, [y], ISOMITTED(x))(1)"), "x đã truyền")
         XCTAssertFalse(bl("LAMBDA(x, y, ISOMITTED(y))(1,2)"), "cả hai đã truyền")
     }
 
     func testIsOmittedBoth() {
-        XCTAssertEqual(num("LAMBDA(x, y, IF(ISOMITTED(x),1,0)+IF(ISOMITTED(y),10,0))()"), 11, accuracy: 1e-9, "cả hai bỏ qua")
-        XCTAssertEqual(num("LAMBDA(x, y, IF(ISOMITTED(x),1,0)+IF(ISOMITTED(y),10,0))(5)"), 10, accuracy: 1e-9, "chỉ y bỏ qua")
+        XCTAssertEqual(num("LAMBDA([x], [y], IF(ISOMITTED(x),1,0)+IF(ISOMITTED(y),10,0))()"), 11, accuracy: 1e-9, "cả hai bỏ qua")
+        XCTAssertEqual(num("LAMBDA(x, [y], IF(ISOMITTED(x),1,0)+IF(ISOMITTED(y),10,0))(5)"), 10, accuracy: 1e-9, "chỉ y bỏ qua")
         XCTAssertEqual(num("LAMBDA(x, y, IF(ISOMITTED(x),1,0)+IF(ISOMITTED(y),10,0))(5,6)"), 0, accuracy: 1e-9, "không ai bỏ qua")
     }
 
     func testIsOmittedDefaultIdiom() {
-        XCTAssertEqual(num("LAMBDA(x, y, IF(ISOMITTED(y), x*2, x+y))(5)"), 10, accuracy: 1e-9, "y mặc định = x*2")
+        XCTAssertEqual(num("LAMBDA(x, [y], IF(ISOMITTED(y), x*2, x+y))(5)"), 10, accuracy: 1e-9, "y mặc định = x*2")
         XCTAssertEqual(num("LAMBDA(x, y, IF(ISOMITTED(y), x*2, x+y))(5,3)"), 8, accuracy: 1e-9, "y đã truyền")
     }
 
     func testIsOmittedCaseInsensitive() {
         XCTAssertFalse(bl("LAMBDA(X, ISOMITTED(x))(1)"), "tên tham số không phân biệt hoa/thường")
-        XCTAssertEqual(calc("LAMBDA(x, ISOMITTED(Y))(1)"), err("#VALUE!"), "Y không phải tham số")
+        XCTAssertEqual(calc("LAMBDA(x, ISOMITTED(Y))(1)"), err("#CALC!"), "Y không phải tham số (lat 395 sua theo Excel)")
     }
 
     // MARK: ISOMITTED — lỗi
@@ -85,28 +85,28 @@ final class FormulaIsOmittedTests: XCTestCase {
         XCTAssertEqual(calc("LAMBDA(x, ISOMITTED(1/0))(1)"), err("#VALUE!"), "đối số là biểu thức lỗi")
         XCTAssertEqual(calc("LAMBDA(x, ISOMITTED(x,y))(1)"), err("#VALUE!"), "2 đối số")
         XCTAssertEqual(calc("LAMBDA(x, ISOMITTED())(1)"), err("#VALUE!"), "0 đối số")
-        XCTAssertEqual(calc("ISOMITTED(x)"), err("#VALUE!"), "ngoài lambda, x không trong phạm vi")
+        XCTAssertEqual(calc("ISOMITTED(x)"), err("#CALC!"), "ngoài lambda -> #CALC! (lat 395 sua theo Excel)")
         XCTAssertEqual(calc("ISOMITTED(A1)"), err("#VALUE!"), "ngoài lambda, đối số là ô")
     }
 
     func testIsOmittedLetVariable() {
-        XCTAssertEqual(calc("LET(v, 5, LAMBDA(x, ISOMITTED(v))(1))"), err("#VALUE!"), "v là biến LET, không phải tham số")
-        XCTAssertEqual(num("LAMBDA(x, LET(t, ISOMITTED(x), IF(t, 7, 8)))()"), 7, accuracy: 1e-9, "ISOMITTED trong LET của thân lambda, x bỏ qua")
+        XCTAssertEqual(calc("LET(v, 5, LAMBDA(x, ISOMITTED(v))(1))"), err("#CALC!"), "v là biến LET, không phải tham số (lat 395 sua theo Excel)")
+        XCTAssertEqual(num("LAMBDA([x], LET(t, ISOMITTED(x), IF(t, 7, 8)))()"), 7, accuracy: 1e-9, "ISOMITTED trong LET của thân lambda, x bỏ qua")
         XCTAssertEqual(num("LAMBDA(x, LET(t, ISOMITTED(x), IF(t, 7, 8)))(3)"), 8, accuracy: 1e-9, "ISOMITTED trong LET của thân lambda, x đã truyền")
     }
 
     // MARK: ISOMITTED — lambda lồng nhau, tên định nghĩa, hàm trợ giúp
 
     func testIsOmittedNestedLambda() {
-        XCTAssertTrue(bl("LAMBDA(x, LAMBDA(y, ISOMITTED(x))(1))()"), "tham số lambda ngoài bị bỏ qua, thấy từ lambda trong")
+        XCTAssertTrue(bl("LAMBDA([x], LAMBDA(y, ISOMITTED(x))(1))()"), "tham số lambda ngoài bị bỏ qua, thấy từ lambda trong")
         XCTAssertFalse(bl("LAMBDA(x, LAMBDA(y, ISOMITTED(x))(1))(9)"), "tham số lambda ngoài đã truyền")
-        XCTAssertFalse(bl("LAMBDA(x, LAMBDA(y, ISOMITTED(y))(1))()"), "y của lambda trong đã truyền")
+        XCTAssertFalse(bl("LAMBDA([x], LAMBDA(y, ISOMITTED(y))(1))()"), "y của lambda trong đã truyền")
     }
 
     func testIsOmittedNamedLambda() throws {
         let e = FormulaEngine()
         e.addSheet("Sheet1")
-        e.defineNameExpression("F", expr: try FormulaParser.parse("LAMBDA(x, y, ISOMITTED(y))"))
+        e.defineNameExpression("F", expr: try FormulaParser.parse("LAMBDA(x, [y], ISOMITTED(y))"))
         e.setFormula("F(1)", sheet: "Sheet1", at: "Z99")
         e.recalculate()
         XCTAssertEqual(e.value(sheet: "Sheet1", at: "Z99"), .bool(true), "tên định nghĩa chứa lambda, y bỏ qua")

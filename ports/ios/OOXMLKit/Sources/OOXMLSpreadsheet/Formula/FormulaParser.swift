@@ -39,10 +39,22 @@ public indirect enum FormulaExpr: Equatable {
     /// vd. `INDEX(A1:A3,2):INDEX(A1:A3,3)`; tầng engine yêu cầu cả hai
     /// đầu là tham chiếu cùng sheet, kết quả là hộp bao cả hai đầu mút.
     case rangeOp(FormulaExpr, FormulaExpr)
+    /// Toán tử giao nhau bằng khoảng trắng (M7 lát 312), vd.
+    /// `A1:B2 B2:C3`: giao của hai tham chiếu cùng sheet; không giao nhau
+    /// hoặc khác sheet → #NULL!, toán hạng không phải tham chiếu →
+    /// #VALUE! ở tầng engine. Độ ưu tiên: `:` > khoảng trắng > `,` >
+    /// đơn ngôi (xem `parseIntersection`).
+    case spaceIntersect(FormulaExpr, FormulaExpr)
     /// Gọi một giá trị hàm: `LAMBDA(...)(...)`, `f(...)` khi f là biến chứa lambda
     /// (M7 lát 28). Khác `.call` ở chỗ callee là biểu thức, không phải tên hàm.
     case apply(FormulaExpr, [FormulaExpr])
     case empty // tham số bị bỏ trống trong lời gọi hàm, ví dụ SUM(1,,2)
+    /// Giá trị trống ĐÃ tính (M7 lát 380): phần tử đệm/rỗng khi nâng mảng
+    /// theo từng phần tử (liftScalar) — đánh giá thành giá trị trống như
+    /// `.empty` nhưng KHÔNG phải đối số bỏ trống cú pháp, nên các mặc định
+    /// "đối số bỏ trống" (par ACCRINTM, factor DDB/VDB, month DB) không áp
+    /// dụng; ép số cho 0 như ô trống thật. Parser không sinh case này.
+    case emptyValue
     case array([[CellValue]]) // hằng mảng {1,2;3,4}
 
     /// Mọi tham chiếu ô/vùng xuất hiện trong biểu thức (sheet nil = sheet chứa công thức).
@@ -54,7 +66,7 @@ public indirect enum FormulaExpr: Equatable {
         // (không biết thứ tự sheet); tầng engine mở rộng đủ khoảng.
         case .range3D(let f, let l, let r): return [(f, r), (l, r)]
         case .union(let parts): return parts.flatMap { $0.references }
-        case .rangeOp(let a, let b): return a.references + b.references
+        case .rangeOp(let a, let b), .spaceIntersect(let a, let b): return a.references + b.references
         case .unary(_, let e), .percent(let e), .intersect(let e), .spill(let e): return e.references
         case .binary(_, let a, let b): return a.references + b.references
         case .empty, .array: return []
@@ -69,6 +81,28 @@ public indirect enum FormulaExpr: Equatable {
     var isReference: Bool {
         switch self {
         case .cell, .range, .name, .qualifiedName, .union, .structuredRef, .range3D, .rangeOp: return true
+        // M7 lát 312: giao của hai tham chiếu là một tham chiếu (nên làm
+        // được phần tử hợp nhất — `(A1:B2 B2:C3,D4)` như Excel); giao của
+        // hai lời gọi trả tham chiếu/cửa sổ cũng vậy (theo `isUnionableCall`).
+        case .spaceIntersect(let a, let b):
+            return (a.isReference || a.isUnionableCall) && (b.isReference || b.isUnionableCall)
+        // M7 lát 274: toán tử tràn `#` trên một tham chiếu vẫn là tham chiếu
+        // (`(S1!A1#,S1!E1#)` hợp lệ như Excel — AREAS = 2, SUM cộng cả hai
+        // lưới); `#` sau lời gọi không phải tham chiếu vẫn bị chặn vì
+        // inner.isReference == false.
+        case .spill(let inner): return inner.isReference
+        default: return false
+        }
+    }
+
+    /// true nếu biểu thức là lời gọi có thể trả tham chiếu (M7 lát 275):
+    /// hợp nhất `(A,B)` trong Excel nhận cả lời gọi trả tham chiếu/cửa sổ
+    /// (OFFSET/INDEX/INDIRECT hay tên LAMBDA trả cửa sổ) — parser không
+    /// biết giá trị trả về nên nhận `.call`/`.apply`, để tầng engine từ
+    /// chối khi giá trị không phải tham chiếu (xem `unionValue`).
+    var isUnionableCall: Bool {
+        switch self {
+        case .call, .apply: return true
         default: return false
         }
     }
@@ -180,7 +214,20 @@ public enum FormulaParser {
         mutating func parseUnary() throws -> FormulaExpr {
             if let o = matchOp(["-", "+"]) { return .unary(o, try parseUnary()) }
             if case .at? = peek { pos += 1; return .intersect(try parseUnary()) }
-            return try parsePostfix()
+            return try parseIntersection()
+        }
+        /// Toán tử giao nhau bằng khoảng trắng (M7 lát 312): `:` (trong
+        /// `parsePostfix`) chặt hơn giao, giao chặt hơn đơn ngôi (chuỗi
+        /// gọi: parsePower → parseUnary → parseIntersection →
+        /// parsePostfix) — `-A1 B1` = `-(A1 B1)`, `A1 B1^2` = `(A1 B1)^2`
+        /// như Excel. Kết hợp trái: `A B C` = `(A B) C`.
+        mutating func parseIntersection() throws -> FormulaExpr {
+            var e = try parsePostfix()
+            while case .space? = peek {
+                pos += 1
+                e = .spaceIntersect(e, try parsePostfix())
+            }
+            return e
         }
         mutating func parsePostfix() throws -> FormulaExpr {
             var e = try parsePrimary()
@@ -235,11 +282,30 @@ public enum FormulaParser {
             pos += 1 // "[" ngoài
             var groups: [String] = []
             while true {
+                let group: String
                 if case .lbracket? = peek {
                     pos += 1
-                    groups.append(try collectBracketText())
+                    group = try collectBracketText()
                 } else {
-                    groups.append(try collectBareGroupText())
+                    group = try collectBareGroupText()
+                }
+                // M7 lát 396: khoảng cột `[[Gia]:[SL]]` (Excel) — hai
+                // nhóm cột nối bằng `:` thành một khoảng cột liên tục;
+                // lưu dạng "Gia:SL" để `ranges` mở thành dải cột.
+                if case .colon? = peek {
+                    pos += 1
+                    guard case .lbracket? = peek else {
+                        throw FormulaSyntaxError(message: "khoảng cột trong tham chiếu có cấu trúc phải dạng [Cột1]:[Cột2]", position: pos)
+                    }
+                    pos += 1
+                    let endGroup = try collectBracketText()
+                    guard !group.hasPrefix("#"), !group.hasPrefix("@"),
+                          !endGroup.hasPrefix("#"), !endGroup.hasPrefix("@") else {
+                        throw FormulaSyntaxError(message: "khoảng cột trong tham chiếu có cấu trúc chỉ nối hai cột", position: pos)
+                    }
+                    groups.append("\(group):\(endGroup)")
+                } else {
+                    groups.append(group)
                 }
                 if case .comma? = peek { pos += 1; continue }
                 if case .rbracket? = peek { pos += 1; break }
@@ -384,6 +450,22 @@ public enum FormulaParser {
                 if let (r1, r2) = wholeRowPair() { pos += 3; return .range(sheet: nil, range: Parser.rowRange(r1, r2)) }
                 if case .number(let d)? = peek { pos += 1; return .number(d) }
                 throw FormulaSyntaxError(message: "token số không hợp lệ", position: pos)
+            case .lbracket:
+                // M7 lát 403: tham số tùy chọn của LAMBDA viết `[y]`
+                // (Excel) — nhận dạng tên trong ngoặc vuông đứng riêng
+                // thành `.name("[y]")` để lambdaCall đánh dấu tùy
+                // chọn; ngoài vị trí tham số, tên này không tra được
+                // nên vẫn ra #NAME? như trước.
+                pos += 1
+                guard case .name(let n)? = peek else {
+                    throw FormulaSyntaxError(message: "thiếu tên trong ngoặc vuông", position: pos)
+                }
+                pos += 1
+                guard case .rbracket? = peek else {
+                    throw FormulaSyntaxError(message: "thiếu ']' sau tên trong ngoặc vuông", position: pos)
+                }
+                pos += 1
+                return .name("[\(n)]")
             case .string(let s): pos += 1; return .string(s)
             case .bool(let b): pos += 1; return .bool(b)
             case .error(let e): pos += 1; return .error(e)
@@ -423,6 +505,11 @@ public enum FormulaParser {
                 // ngoặc đơn ngăn các tham chiếu, khác dấu phẩy ngăn đối số của hàm.
                 // Chỉ các phần đều là tham chiếu mới hợp lệ; "(1,2)" hay "(A1>1,B2)"
                 // là lỗi cú pháp như Excel. Một phần tử duy nhất vẫn là nhóm thường.
+                // M7 lát 275: lời gọi trả tham chiếu/cửa sổ cũng hợp lệ (OFFSET/
+                // INDEX/INDIRECT hay tên LAMBDA trả cửa sổ) — parser nhận
+                // `.call`/`.apply`, tầng engine kiểm giá trị trả về (xem
+                // `unionValue`): lời gọi trả giá trị → #NAME? (khóa lát 84),
+                // trả mảng giá trị → #VALUE! như Excel.
                 if case .comma? = peek {
                     var parts = [first]
                     while case .comma? = peek {
@@ -433,7 +520,7 @@ public enum FormulaParser {
                         throw FormulaSyntaxError(message: "thiếu ')' sau hợp nhất", position: pos)
                     }
                     pos += 1
-                    guard parts.allSatisfy({ $0.isReference }) else {
+                    guard parts.allSatisfy({ $0.isReference || $0.isUnionableCall }) else {
                         throw FormulaSyntaxError(message: "hợp nhất chỉ nhận tham chiếu", position: pos)
                     }
                     return .union(parts)
@@ -580,11 +667,18 @@ public enum FormulaParser {
             guard case .colon? = peek else {
                 return .range3D(firstSheet: firstSheet, lastSheet: lastSheet, range: CellRange(a, a))
             }
-            pos += 1
-            guard case .cell(let text2)? = peek, let b = CellReference(text2) else {
-                throw FormulaSyntaxError(message: "thiếu ô cuối của vùng 3D", position: pos)
+            // M7 lát 229: `S1:S3!B5:INDEX(...)` — `:` sau vùng 3D là
+            // toán tử vùng, không phải phần của vùng 3D (ô cuối phải là
+            // ô thì mới là vùng 3D `A1:B2`). Trả vùng 3D mà KHÔNG tiêu
+            // thụ `:` để vòng `:` ở `parsePostfix` dựng
+            // `.rangeOp(range3D, <biểu thức>)`; đầu phải không phải ô
+            // mà là `)`/`,`/hết công thức thì vòng `:` báo lỗi cú pháp
+            // như trước (vẫn #NAME! ở tầng engine).
+            guard pos + 1 < tokens.count,
+                  case .cell(let text2) = tokens[pos + 1], let b = CellReference(text2) else {
+                return .range3D(firstSheet: firstSheet, lastSheet: lastSheet, range: CellRange(a, a))
             }
-            pos += 1
+            pos += 2
             return .range3D(firstSheet: firstSheet, lastSheet: lastSheet, range: CellRange(a, b))
         }
     }

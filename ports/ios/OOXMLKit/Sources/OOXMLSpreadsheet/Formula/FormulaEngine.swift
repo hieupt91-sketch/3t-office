@@ -52,12 +52,31 @@ public struct SpreadsheetTable: Equatable, Sendable {
             colSpans = [(ref.start.column, ref.end.column)]
         } else {
             for name in columnNames {
+                // M7 lát 396: khoảng cột "Gia:SL" (parser lát 396) —
+                // dải cột liên tục từ cột đầu tới cột cuối (thứ tự
+                // ngược vẫn mở thành cùng dải, như vùng thường).
+                if name.contains(":") {
+                    let ends = name.split(separator: ":", omittingEmptySubsequences: false)
+                    guard ends.count == 2,
+                          let i1 = columns.firstIndex(where: { $0.caseInsensitiveCompare(String(ends[0])) == .orderedSame }),
+                          let i2 = columns.firstIndex(where: { $0.caseInsensitiveCompare(String(ends[1])) == .orderedSame }) else {
+                        return nil
+                    }
+                    colSpans.append((ref.start.column + min(i1, i2), ref.start.column + max(i1, i2)))
+                    continue
+                }
                 guard let idx = columns.firstIndex(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else {
                     return nil
                 }
                 colSpans.append((ref.start.column + idx, ref.start.column + idx))
             }
         }
+        // M7 lát 396: mục vắng mặt (#Headers khi bảng không có hàng
+        // tiêu đề, #Totals khi không có hàng tổng) → nil (#REF! như
+        // Excel/LO probe-lat396), kể cả khi đi cùng mục khác; trước
+        // đây bỏ qua mục vắng nên SUM trả 0.
+        if sections.contains(.headers), headerRowCount == 0 { return nil }
+        if sections.contains(.totals), totalsRowCount == 0 { return nil }
         var out: [CellRange] = []
         func add(rowStart: Int, rowEnd: Int, colStart: Int, colEnd: Int) {
             guard rowStart <= rowEnd, colStart <= colEnd else { return }
@@ -72,11 +91,9 @@ public struct SpreadsheetTable: Equatable, Sendable {
                 case .data:
                     add(rowStart: firstDataRow, rowEnd: lastDataRow, colStart: cs, colEnd: ce)
                 case .headers:
-                    guard headerRowCount > 0 else { continue }
                     add(rowStart: ref.start.row, rowEnd: ref.start.row + headerRowCount - 1,
                         colStart: cs, colEnd: ce)
                 case .totals:
-                    guard totalsRowCount > 0 else { continue }
                     add(rowStart: ref.end.row - totalsRowCount + 1, rowEnd: ref.end.row,
                         colStart: cs, colEnd: ce)
                 case .thisRow:
@@ -99,7 +116,35 @@ public struct SpreadsheetTable: Equatable, Sendable {
 public final class FormulaEngine {
     private var sheetNames: [String] = []
     private var canonical: [String: String] = [:]         // lowercase → tên chuẩn
-    private var inputs: [String: [CellReference: FormulaCellInput]] = [:]
+    private var inputs: [String: [CellReference: FormulaCellInput]] = [:] {
+        didSet { columnIndexCache = [:]; usedExtentCache = [:] }
+    }
+    /// Hàng/cột lớn nhất có ô của từng sheet — hủy cùng lúc với `columnIndexCache`. Sheet có 2,7 triệu ô
+    /// trống mang định dạng trên 16 000 cột (lan01) từng bị duyệt lại ở MỖI SUMIF (issue #11).
+    private var usedExtentCache: [String: (maxRow: Int, maxColumn: Int)] = [:]
+
+    fileprivate func usedExtent(for sheet: String) -> (maxRow: Int, maxColumn: Int) {
+        if let cached = usedExtentCache[sheet] { return cached }
+        var maxRow = 0, maxColumn = 0
+        for (column, rows) in columnIndex(for: sheet) {
+            guard let last = rows.last else { continue }
+            maxColumn = max(maxColumn, column); maxRow = max(maxRow, last)
+        }
+        usedExtentCache[sheet] = (maxRow, maxColumn)
+        return (maxRow, maxColumn)
+    }
+    /// Chỉ mục (sheet → cột → hàng đã sắp xếp) của MỌI ô đầu vào, dựng lười và hủy khi đầu vào đổi. Đọc một vùng
+    /// bằng tìm nhị phân thay vì quét mọi ô của sheet (trước đây mỗi lần đọc vùng tốn O(số ô) ⇒ O(F²) khi tính lại).
+    private var columnIndexCache: [String: [Int: [Int]]] = [:]
+
+    fileprivate func columnIndex(for sheet: String) -> [Int: [Int]] {
+        if let cached = columnIndexCache[sheet] { return cached }
+        var cols: [Int: [Int]] = [:]
+        for ref in (inputs[sheet] ?? [:]).keys { cols[ref.column, default: []].append(ref.row) }
+        for c in cols.keys { cols[c]!.sort() }
+        columnIndexCache[sheet] = cols
+        return cols
+    }
     /// Hàng đang ẩn tay theo sheet (tên chuẩn) — M7 lát 72 (SUBTOTAL 101–111 /
     /// AGGREGATE bỏ hàng ẩn). Hàng ẩn do lọc chưa được theo dõi (xem Context).
     private var hiddenRows: [String: Set<Int>] = [:]
@@ -118,6 +163,9 @@ public final class FormulaEngine {
     /// `evaluate()` khi vùng tràn bị chặn; dùng để lớp cầu nối phủ lỗi lên
     /// chính neo khi đọc với `spill: true`.
     private var spillBlocked: Set<CellAddress> = []
+    /// Lưới tràn của từng neo (M7 lát 127): để xây chỉ mục tràn sau vòng tính; pha lười cũng ghi
+    /// vào đây (ô kẹt sau topo mà tràn được vẫn có lưới). Xóa ở đầu mỗi `recalculateOnCurrentThread()`.
+    private var spillGrids: [CellAddress: [[CellValue]]] = [:]
     /// Nút công thức của lần `recalculate()` đang chạy (M7 lát 172): chỉ
     /// có trong lúc tính, để `currentValue` đánh giá theo yêu cầu một ô công
     /// thức chưa tính khi đo extent tràn (dựng cạnh phụ thuộc) hoặc khi đọc
@@ -366,12 +414,15 @@ public final class FormulaEngine {
         guard let cell = inputs[a.sheet]?[a.ref] else { return spillIndex[a] ?? .empty }
         if cell.formula != nil {
             if let v = computed[a] { return v }
+            // p9 (pha lười): ô còn kẹt sau topo được tính theo nhu cầu kèm phát hiện vòng thật;
+            // kiểm tra trước demand để pha lười không bị demand đánh giá vòng qua mặt.
+            if lazyNodes[a] != nil { return lazyValue(a) }
             // M7 lát 172: ô công thức chưa tính trong lần recalculate() đang
             // chạy — đánh giá theo yêu cầu rồi ghi nhớ vào computed (lần đọc
-            // sau khỏi tính lại). Vòng lặp topo tính lại ô đó ở lượt của nó
-            // và ghi đè giá trị này, nên chỉ những ô không bao giờ tới lượt
-            // (nằm trong vòng) mới giữ giá trị demand — và chúng bị ghi
-            // #REF! ở cuối recalculate() như thường.
+            // sau khỏi tính lại). Chỉ dùng khi đo extent tràn / tham chiếu
+            // động trong lượt topo; ô nằm trong vòng sẽ được pha lười tính
+            // lại (giá trị demand bị xóa trước pha đó) nên không giữ giá trị
+            // tạm này làm kết quả cuối.
             if let node = activeNodes?[a], !demandEvaluating.contains(a) {
                 demandEvaluating.insert(a)
                 let (v, _) = evaluate(a, node: node)
@@ -385,6 +436,48 @@ public final class FormulaEngine {
         return cell.value
     }
 
+    // MARK: Tính lười cho ô kẹt sau sắp xếp topo (issue #11, lan06)
+    //
+    // Phụ thuộc được dựng theo VÙNG (VLOOKUP(x,'Kho'!A:G) phụ thuộc mọi ô công thức trong A:G), nên hai
+    // sheet tra chéo nhau tạo "vòng" tĩnh dù khi tính thật không ô nào cần lại chính nó. Excel/LibreOffice
+    // tính lười theo nhu cầu và chỉ báo vòng khi thật sự quay lại ô đang tính — làm giống vậy ở đây.
+
+    /// Chỉ có giá trị trong pha topo của `recalculateOnCurrentThread` (xem FormulaAggregateCache).
+    fileprivate var aggregateCache: FormulaAggregateCache?
+    /// Số lần phát hiện vòng trong pha lười (để biết chỉ mục dựng giữa chừng có đáng tin không).
+    fileprivate var cycleEvents = 0
+    private var lazyNodes: [CellAddress: Node] = [:]
+    private var lazyInProgress: [CellAddress] = []
+    private var lazyInProgressSet: Set<CellAddress> = []
+    private var lazyCycle: Set<CellAddress> = []
+    /// Trần độ sâu đệ quy (luồng tính có ngăn xếp 32 MB); vượt trần thì coi như vòng như hành vi cũ.
+    private static let lazyMaxDepth = 1_000
+
+    private func lazyValue(_ a: CellAddress) -> CellValue {
+        if let v = computed[a] { return v }
+        guard let node = lazyNodes[a] else { return .empty }
+        if lazyInProgressSet.contains(a) || lazyInProgress.count >= FormulaEngine.lazyMaxDepth {
+            cycleEvents += 1
+            // Vòng thật: đoạn đường tính từ lần gặp trước của `a` tới đỉnh là vòng; các ô trước đoạn đó chỉ
+            // PHỤ THUỘC vòng và tự nhận #REF! qua giá trị đọc được. Quá sâu: coi cả đường là vòng (hành vi cũ).
+            if let i = lazyInProgress.firstIndex(of: a) {
+                lazyCycle.formUnion(lazyInProgress[i...])
+            } else {
+                lazyCycle.formUnion(lazyInProgress)
+                lazyCycle.insert(a)
+            }
+            return .error(FormulaErrors.ref)
+        }
+        lazyInProgress.append(a); lazyInProgressSet.insert(a)
+        let (v, grid) = evaluate(a, node: node)
+        if let grid { spillGrids[a] = grid }
+        lazyInProgress.removeLast(); lazyInProgressSet.remove(a)
+        let out: CellValue = lazyCycle.contains(a) ? .error(FormulaErrors.ref) : v
+        computed[a] = out
+        evaluationOrder.append(a)
+        return out
+    }
+
     // MARK: Tính lại
 
     private struct Node {
@@ -393,13 +486,42 @@ public final class FormulaEngine {
         var deps: Set<CellAddress> = []   // các ô công thức mà nó phụ thuộc
     }
 
+    /// Ngân sách ngăn xếp cho đệ quy lambda của lần tính hiện tại (xem `FormulaEvaluator.defaultLambdaStackBudget`).
+    private var lambdaStackBudget = FormulaEvaluator.defaultLambdaStackBudget
+
+    /// Kích thước ngăn xếp của luồng tính (đủ cho độ sâu lambda 512 kể cả bản debug: ~4 MB) và phần dành cho đệ quy lambda.
+    private static let calcStackSize = 32 << 20
+    private static let calcLambdaBudget = 24 << 20
+
+    private final class ResultBox: @unchecked Sendable { var value: [CellAddress: CellValue] = [:] }
+
     /// Tính lại toàn bộ theo thứ tự topo (thuật toán Kahn).
+    ///
+    /// Chạy trên một `Thread` riêng có ngăn xếp lớn: kích thước ngăn xếp luồng gọi khác nhau theo nền tảng (luồng chính Windows
+    /// 1 MB, luồng phụ iOS 512 KB) nên công thức đệ quy sâu (lambda đệ quy qua tên, tên lồng nhau) có thể làm SẬP tiến trình.
+    /// Độc lập với luồng gọi; chi phí tạo luồng ~vài chục µs mỗi lần tính lại.
     @discardableResult
     public func recalculate() -> [CellAddress: CellValue] {
+        let box = ResultBox()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread { [self] in
+            lambdaStackBudget = FormulaEngine.calcLambdaBudget
+            box.value = recalculateOnCurrentThread()
+            lambdaStackBudget = FormulaEvaluator.defaultLambdaStackBudget
+            done.signal()
+        }
+        thread.stackSize = FormulaEngine.calcStackSize
+        thread.start()
+        done.wait()
+        return box.value
+    }
+
+    private func recalculateOnCurrentThread() -> [CellAddress: CellValue] {
         computed.removeAll()
         spillIndex.removeAll() // M7 lát 127: xây lại ở cuối lượt tính.
         spillAnchorByCell.removeAll() // M7 lát 173: xây lại cùng chỉ mục tràn.
         spillBlocked.removeAll() // M7 lát 132: ghi lại ở evaluate() khi neo bị chặn.
+        spillGrids = [:] // Xóa lưới tràn cũ (lát 127): xây lại ở cuối lượt tính.
         circularCells = []
         evaluationOrder = []
 
@@ -428,13 +550,35 @@ public final class FormulaEngine {
         // là cạnh phụ thuộc (đo hình tràn bằng evaluator tạm, ghi nhớ theo
         // từng lần recalculate để không tính lại cùng neo nhiều lần).
         var spillExtents: [CellAddress: (rows: Int, cols: Int)?] = [:]
+        // Chỉ mục ô công thức theo (sheet, cột) → danh sách hàng đã sắp xếp: tìm ô công thức trong một vùng bằng
+        // tìm nhị phân thay vì quét mọi ô công thức của sheet cho từng công thức (trước đây O(F²) trên sheet lớn).
+        var columnIndex: [String: [Int: [Int]]] = [:]
+        for (sheet, refs) in formulaCells {
+            var cols: [Int: [Int]] = [:]
+            for r in refs { cols[r.column, default: []].append(r.row) }
+            for c in cols.keys { cols[c]!.sort() }
+            columnIndex[sheet] = cols
+        }
         for (addr, node) in nodes {
             guard let e = node.expr else { continue }
             var deps: Set<CellAddress> = []
             for (shName, range) in expandedReferences(e, currentSheet: addr.sheet, bound: [], anchorRow: addr.ref.row) {
                 guard let sh = shName == nil ? addr.sheet : canonicalName(shName!) else { continue }
+                // p9: ô công thức trong vùng — tìm bằng chỉ mục theo cột (tìm nhị phân theo hàng).
+                if let cols = columnIndex[sh] {
+                for (column, rows) in cols where column >= range.start.column && column <= range.end.column {
+                    // Hàng đầu tiên >= range.start.row.
+                    var lo = 0, hi = rows.count
+                    while lo < hi { let mid = (lo + hi) / 2; if rows[mid] < range.start.row { lo = mid + 1 } else { hi = mid } }
+                    var k = lo
+                    while k < rows.count, rows[k] <= range.end.row {
+                        deps.insert(CellAddress(sheet: sh, ref: CellReference(column: column, row: rows[k])))
+                        k += 1
+                    }
+                }
+                }
+                // M7 lát 126: neo tràn nằm TRÊN-TRÁI vùng (không trong vùng) mà tràn tràn vào vùng
                 let candidates = formulaCells[sh] ?? []
-                for c in candidates where range.contains(c) { deps.insert(CellAddress(sheet: sh, ref: c)) }
                 let window = CellRange(CellReference(column: 1, row: 1), range.end)
                 for c in candidates where !range.contains(c) && window.contains(c) {
                     let anchorAddr = CellAddress(sheet: sh, ref: c)
@@ -467,8 +611,8 @@ public final class FormulaEngine {
         }
         var queue = nodes.keys.filter { indegree[$0] == 0 }.sorted(by: less)
         var head = 0
-        // M7 lát 127: lưới tràn của từng neo (để xây chỉ mục tràn sau vòng tính).
-        var spillGrids: [CellAddress: [[CellValue]]] = [:]
+        aggregateCache = FormulaAggregateCache()
+        defer { aggregateCache = nil }
         while head < queue.count {
             let a = queue[head]; head += 1
             evaluationOrder.append(a)
@@ -486,14 +630,37 @@ public final class FormulaEngine {
         // Còn lại = nằm trong vòng hoặc phụ thuộc vào vòng.
         // M7 lát 172: tiêu chí là "vòng lặp topo chưa từng tính", không phải
         // "computed còn rỗng" — một ô có thể đã có giá trị demand (đánh giá
-        // theo yêu cầu khi đo extent tràn) mà vẫn nằm trong vòng thì vẫn phải
-        // bị ghi #REF! ở đây.
+        // theo yêu cầu khi đo extent tràn) mà vẫn nằm trong vòng.
         let evaluated = Set(evaluationOrder)
         let remaining = nodes.keys.filter { !evaluated.contains($0) }.sorted(by: less)
-        let remainingSet = Set(remaining)
-        for a in remaining {
-            computed[a] = .error(FormulaErrors.ref)
-            if reaches(a, from: a, nodes: nodes, within: remainingSet) { circularCells.append(a) }
+        // p9: tính lười theo nhu cầu; chỉ ô thật sự quay lại chính nó mới là vòng (lan06: VLOOKUP
+        // qua vùng tạo "vòng" tĩnh giả vì phụ thuộc theo vùng — tính lười chỉ đọc ô thật sự cần
+        // nên không vòng). Ô phụ thuộc vòng nhưng không thuộc vòng vẫn được tính (IFERROR bắt #REF!).
+        if !remaining.isEmpty {
+            // Pha lười vẫn dùng chỉ mục: dựng chỉ mục là đọc cả vùng → mọi ô trong vùng được tính xong (và
+            // không đổi nữa). Ngoại lệ duy nhất là gặp ô đang tính dở = phát hiện vòng → `cycleEvents` tăng
+            // và chỉ mục dựng trong lúc đó bị bỏ (FormulaFunctionsSlice2.sumifSingle).
+            aggregateCache = FormulaAggregateCache()
+            lazyNodes = [:]
+            // Xóa giá trị demand tạm (đo extent tràn có thể đã đánh giá ô vòng với ô đang tính đọc ra
+            // .empty) để pha lười tính lại tươi kèm phát hiện vòng.
+            for a in remaining { lazyNodes[a] = nodes[a]; computed[a] = nil }
+            lazyCycle = []
+            for a in remaining { _ = lazyValue(a) }
+            // M7: vòng qua tràn (`#`) mà pha lười không thấy được — đọc tràn (`A1#`) không qua
+            // `currentValue` nên không quay lại ô đang tính, pha lười trả #VALUE! thay vì #REF!.
+            // Chỉ kiểm tra tĩnh các ô có `#` trong công thức: vòng giả theo vùng (lan06, VLOOKUP
+            // qua A:G) không có `#` nên không bị bắt lại thành vòng.
+            let remainingSet = Set(remaining)
+            for a in remaining where !lazyCycle.contains(a) {
+                if let expr = nodes[a]?.expr, expr.containsSpill,
+                   reaches(a, from: a, nodes: nodes, within: remainingSet) {
+                    computed[a] = .error(FormulaErrors.ref)
+                    lazyCycle.insert(a)
+                }
+            }
+            circularCells = remaining.filter { lazyCycle.contains($0) }
+            lazyNodes = [:]; lazyCycle = []; lazyInProgress = []; lazyInProgressSet = []
         }
         // M7 lát 127: chỉ mục tràn — xây sau khi mọi ô đã tính (lưới neo là
         // cuối cùng; ô vòng đã thành lỗi, không có lưới).
@@ -668,7 +835,7 @@ public final class FormulaEngine {
             return parts.flatMap { expandedReferences($0, currentSheet: currentSheet, bound: bound, expanding: expanding, anchorRow: anchorRow) }
         case .unary(_, let x), .percent(let x), .intersect(let x), .spill(let x):
             return expandedReferences(x, currentSheet: currentSheet, bound: bound, expanding: expanding, anchorRow: anchorRow)
-        case .binary(_, let a, let b):
+        case .binary(_, let a, let b), .spaceIntersect(let a, let b):
             return expandedReferences(a, currentSheet: currentSheet, bound: bound, expanding: expanding, anchorRow: anchorRow)
                 + expandedReferences(b, currentSheet: currentSheet, bound: bound, expanding: expanding, anchorRow: anchorRow)
         case .name(let n):
@@ -733,7 +900,10 @@ public final class FormulaEngine {
         }
     }
 
+
     /// `target` có đến được chính nó qua cạnh phụ thuộc (trong tập còn lại) không?
+    /// Chỉ dùng cho vòng qua tràn (`#`) mà pha lười không thấy (xem C6) — vòng giả theo vùng
+    /// (lan06) KHÔNG dùng hàm này.
     private func reaches(_ target: CellAddress, from start: CellAddress, nodes: [CellAddress: Node], within set: Set<CellAddress>) -> Bool {
         var stack = Array(nodes[start]!.deps.filter { set.contains($0) })
         var seen = Set<CellAddress>()
@@ -749,6 +919,7 @@ public final class FormulaEngine {
         guard let expr = node.expr else { return (.error(FormulaErrors.name), nil) }
         var ev = FormulaEvaluator(context: Context(engine: self, current: addr.sheet))
         ev.intersectAnchor = addr.ref // M7 lát 36: toán tử "@" dùng vị trí ô công thức
+        ev.stackBudget = lambdaStackBudget // p9: ngân sách ngăn xếp cho đệ quy lambda
         if let arr = arrayMembership[addr] { ev.position = addr.ref; ev.arrayOrigin = arr.start }
         let (value, spillRows, spillCols, spillGrid) = ev.evaluateWithSpillShape(expr)
         // M7 lát 111: mảng tràn nhiều ô mà vùng tràn bị chặn (ô có nội dung)
@@ -875,8 +1046,29 @@ public final class FormulaEngine {
             // đều lưu cùng chuỗi công thức gốc, kèm dấu "=" như Excel hiển thị.
             engine.inputs[sheet]?[ref]?.formula.map { "=" + $0 }
         }
+        var aggregateCache: FormulaAggregateCache? { engine.aggregateCache }
+        var cycleEvents: Int { engine.cycleEvents }
+        func usedExtent(sheet: String) -> (maxRow: Int, maxColumn: Int)? { engine.usedExtent(for: sheet) }
         func nonEmptyValues(sheet: String, range: CellRange) -> [CellValue] {
-            nonEmptyCells(sheet: sheet, range: range).map { $0.1 }
+            // p9: cùng tập ô với nonEmptyCells (columnIndex bao mọi ô đầu vào), nhưng tìm bằng chỉ mục
+            // theo cột thay vì quét mọi ô của sheet — đường thưa cho cột/hàng nguyên.
+            var refs: [CellReference] = []
+            for (column, rows) in engine.columnIndex(for: sheet) where column >= range.start.column && column <= range.end.column {
+                var lo = 0, hi = rows.count
+                while lo < hi { let mid = (lo + hi) / 2; if rows[mid] < range.start.row { lo = mid + 1 } else { hi = mid } }
+                var k = lo
+                while k < rows.count, rows[k] <= range.end.row {
+                    refs.append(CellReference(column: column, row: rows[k]))
+                    k += 1
+                }
+            }
+            var out: [CellValue] = []
+            for ref in refs.sorted() {
+                let v = engine.currentValue(CellAddress(sheet: sheet, ref: ref))
+                if case .empty = v { continue }
+                out.append(v)
+            }
+            return out
         }
         /// M7 lát 125: ô không rỗng kèm vị trí, để `flatten` gộp giá trị tràn
         /// đúng thứ tự hàng/cột.
@@ -902,6 +1094,22 @@ public final class FormulaEngine {
         /// M7 lát 111: vùng tràn bị chặn (ô có nội dung / tràn khỏi biên sheet).
         func isSpillBlocked(sheet: String, anchor: CellReference, rows: Int, cols: Int) -> Bool {
             engine.isSpillBlocked(anchor: CellAddress(sheet: sheet, ref: anchor), rows: rows, cols: cols)
+        }
+    }
+}
+
+extension FormulaExpr {
+    /// Có chứa toán tử tràn `#` (M7 lát 37) ở bất kỳ đâu trong biểu thức không.
+    /// Dùng để phát hiện vòng qua tràn mà pha tính lười không thấy (xem C6).
+    var containsSpill: Bool {
+        switch self {
+        case .spill: return true
+        case .unary(_, let e), .percent(let e), .intersect(let e): return e.containsSpill
+        case .binary(_, let a, let b), .rangeOp(let a, let b), .spaceIntersect(let a, let b): return a.containsSpill || b.containsSpill
+        case .call(_, let args): return args.contains { $0.containsSpill }
+        case .apply(let callee, let args): return callee.containsSpill || args.contains { $0.containsSpill }
+        case .union(let parts): return parts.contains { $0.containsSpill }
+        default: return false
         }
     }
 }

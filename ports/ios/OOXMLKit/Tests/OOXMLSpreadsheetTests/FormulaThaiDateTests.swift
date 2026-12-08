@@ -40,7 +40,7 @@ final class FormulaThaiDateTests: XCTestCase {
         XCTAssertEqual(num("THAIYEAR(44927)"), 2566, "2023-01-01 dạng serial")
         XCTAssertEqual(num("THAIYEAR(1)"), 2443, "1900-01-01")
         XCTAssertEqual(num("THAIYEAR(60)"), 2443, "29/02/1900 (bug Excel)")
-        XCTAssertEqual(num("THAIYEAR(0)"), 2443, "1900-01-00")
+        XCTAssertEqual(num("THAIYEAR(0)"), 2442, "Excel THAIYEAR(0) = 2442 (lat 398)")
         XCTAssertEqual(num("THAIYEAR(DATE(2000,2,29))"), 2543, "năm nhuận")
         XCTAssertEqual(num("THAIYEAR(DATE(9999,12,31))"), 10542, "serial lớn nhất")
         XCTAssertEqual(num("THAIYEAR(2958465)"), 10542)
@@ -106,6 +106,6 @@ final class FormulaThaiDateTests: XCTestCase {
         XCTAssertEqual(num("THAIYEAR(A1)", cells), 2566)
         XCTAssertEqual(num("THAIMONTHOFYEAR(A1)", cells), 1)
         XCTAssertEqual(num("THAIDAYOFWEEK(A1)", cells), 1)
-        XCTAssertEqual(num("THAIYEAR(A2)", cells), 2443)
+        XCTAssertEqual(num("THAIYEAR(A2)", cells), 2442, "Excel THAIYEAR o trong = 2442 (lat 398)")
     }
 }

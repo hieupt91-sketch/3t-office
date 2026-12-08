@@ -64,12 +64,23 @@ public struct CellReference: Hashable, Comparable, CustomStringConvertible, Expr
         return s
     }
 
-    /// Số cột từ tên cột ("AB" → 28).
+    /// Số cột từ tên cột ("AB" → 28). nil nếu không phải tên cột hợp lệ.
+    /// M7 lát 218: tên dài toàn chữ (vd tên định nghĩa "NeoNhanhLetTrim",
+    /// 15 chữ) từng làm `col * 26` tràn Int64 → Swift runtime trap khi
+    /// parser thử `wholeColumnPair` trên mọi `.name` trần; cột Excel tối
+    /// đa XFD (3 chữ) nên nhãn >3 chữ không bao giờ là cột → nil ngay.
     public static func columnNumber(_ name: String) -> Int? {
         var col = 0
+        var count = 0
         for ch in name.unicodeScalars where ch != "$" {
             guard let v = letterValue(ch) else { return nil }
-            col = col * 26 + v
+            count += 1
+            guard count <= 3 else { return nil }
+            let (m, o1) = col.multipliedReportingOverflow(by: 26)
+            guard !o1 else { return nil }
+            let (s, o2) = m.addingReportingOverflow(v)
+            guard !o2 else { return nil }
+            col = s
         }
         return (1...maxColumn).contains(col) ? col : nil
     }
@@ -109,6 +120,15 @@ public struct CellRange: Hashable, CustomStringConvertible, Sendable {
 
     public func intersects(_ o: CellRange) -> Bool {
         !(o.start.column > end.column || o.end.column < start.column || o.start.row > end.row || o.end.row < start.row)
+    }
+
+    /// Giao của hai vùng; nil khi không giao nhau (M7 lát 312 — toán tử
+    /// giao nhau bằng khoảng trắng).
+    public func intersection(_ o: CellRange) -> CellRange? {
+        let s = CellReference(column: max(start.column, o.start.column), row: max(start.row, o.start.row))
+        let e = CellReference(column: min(end.column, o.end.column), row: min(end.row, o.end.row))
+        guard s.column <= e.column, s.row <= e.row else { return nil }
+        return CellRange(s, e)
     }
 
     public func union(_ o: CellRange) -> CellRange {

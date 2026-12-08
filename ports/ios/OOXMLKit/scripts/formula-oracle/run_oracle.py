@@ -129,7 +129,11 @@ KNOWN_ORACLE_DIFFERENCES = {
     "TYPE(TRUE)": "Excel: TYPE(TRUE)=4 (logic); LibreOffice coi logic là số (=1)",
     'TEXT(-0.4,"0")': "Excel trả \"-0\" (hành vi đã biết); LibreOffice trả \"0\"",
     # M7 lát 89: A/P — Excel in hoa, LibreOffice in thường.
-    'TEXT(45356.75,"hh:mm A/P")': 'A/P: Excel in "06:00 P"; LibreOffice in thường "06:00 p" — engine theo Excel',    "DATE(1900,1,1)": "Excel: 1 (gốc 1900-01-00); LibreOffice lệch 1 cho ngày trước 1900-03-01",
+    'TEXT(45356.75,"hh:mm A/P")': 'A/P: Excel in "06:00 P"; LibreOffice in thường "06:00 p" — engine theo Excel',
+    'TEXT(-0.0001,"0.00")': "Excel giữ dấu âm khi làm tròn về 0 (\"-0.00\"); LibreOffice trả \"0.00\"",
+    'TEXT(0,"#.##")': "Excel in dấu chấm lẻ loi (\".\") khi mẫu chỉ có # và giá trị 0; LibreOffice trả chuỗi rỗng",
+    'TEXT(TRUE,"0")': "Excel: TEXT không ép logic thành số, trả \"TRUE\"; LibreOffice trả \"1\"",
+    "DATE(1900,1,1)": "Excel: 1 (gốc 1900-01-00); LibreOffice lệch 1 cho ngày trước 1900-03-01",
     "DATE(1900,2,29)": "Excel giữ ngày 29/2/1900 không có thật (=60); LibreOffice =61",
     "YEAR(1)": "Excel: 1900; LibreOffice: 1899 (khác gốc ngày trước 1900-03-01)",
     "SUM(FILTER(D!A1:A10,D!A1:A10>10))": "LibreOffice 24.2 chưa có FILTER (trả #VALUE! thay vì #NAME?)",
@@ -152,6 +156,11 @@ KNOWN_ORACLE_DIFFERENCES = {
     'ENCODEURL("https://example.com/a b?x=1&y=2")': "'.': engine giữ nguyên theo RFC 3986; LibreOffice mã thành %2E",
     'JIS("Hello, World!")': "Khoảng trắng: engine → U+3000 (theo Excel, đối xứng ASC); LibreOffice giữ U+0020",
     'JIS("ABC xyz 09")': "Khoảng trắng: engine → U+3000 (theo Excel, đối xứng ASC); LibreOffice giữ U+0020",
+    # M7 lát 297: BAHTTEXT — số 1 cuối của số nhiều chữ số đọc "เอ็ด"
+    # theo quy tắc tiếng Thái (lát 296 đã sửa engine); LibreOffice trả
+    # "หนึ่ง" (lỗi LO, chờ xác nhận bằng Excel thật qua #11).
+    "BAHTTEXT(101)": "Số 1 cuối số nhiều chữ số: engine \"เอ็ด\" theo quy tắc Thái; LibreOffice trả \"หนึ่ง\"",
+    "BAHTTEXT(1000001)": "Số 1 cuối số nhiều chữ số: engine \"เอ็ด\" theo quy tắc Thái; LibreOffice trả \"หนึ่ง\"",
     # M7 lát 81: ASC — đối xứng JIS.
     'ASC("Ｈｅｌｌｏ，　Ｗｏｒｌｄ！")': "Khoảng trắng toàn chiều rộng U+3000: engine → U+0020 (theo Excel); LibreOffice giữ U+3000",
     'ASC("ＡＢＣ　ｘｙｚ　０９")': "Khoảng trắng toàn chiều rộng U+3000: engine → U+0020 (theo Excel); LibreOffice giữ U+3000",
@@ -203,7 +212,15 @@ KNOWN_ORACLE_DIFFERENCES = {
 
 # Ca em chưa chắc Excel thật trả gì: KHÔNG gán đúng/sai cho engine, chờ đối chiếu Excel (issue #11).
 UNVERIFIED_VS_EXCEL = {
-    "LOG(10,1)": "Cơ số 1: engine trả #NUM!; nhiều khả năng Excel trả #DIV/0! (ln 1 = 0) nhưng chưa kiểm được",
+    "LOG(10,1)": "Cơ số 1: Excel trả #DIV/0! theo 4 nguồn công khai độc lập (excelmojo, exceldemy x2, tutorialspoint, educba) + log(x)/log(1); engine đã sửa #NUM! -> #DIV/0! ở M7 lát 260; LO trả #VALUE! (artefact xuất Err nội bộ). Chưa đo bằng Excel thật — Windows xác nhận giúp qua #11 khi có dịp",
+    "MAKEARRAY(2,2,LAMBDA(r,c,SEQUENCE(1,2)))": "LAMBDA tra ve mang nhieu o: Exceljet noi Excel tra #CALC! (quy tac chung: khong ho tro mang trong mang); engine tra #VALUE! (singleCellValue nil, cung quy uoc voi MAP/BYROW/SCAN/REDUCE khoa tu lat 28). Chi 1 nguon truc tiep + tai lieu Microsoft im lang — KHONG doi source o lat 261, khoa hanh vi hien tai bang test; Windows xac nhan bang Excel that qua #11 khi co dip",
+    "MAP(MAP(LamRow(G4#),LAMBDA(x,1/x)),LAMBDA(y,y+1))": "O loi trong dau vao MAP: engine sap ca ket qua ve loi dau tien (lat 28, testMapErrorElementPropagates + chu thich trong mapArray); loi do than lambda tra ve van o lai dung o. Excel theo mo hinh moi o mot ket qua (Exceljet: MAP tra mot ket qua cho moi gia tri, cung hinh dang) co the giu loi theo tung o — KHONG doi source o lat 262, khoa hanh vi hien tai bang test; Windows xac nhan bang Excel that qua #11 khi co dip",
+    "SUMIFS(C1:C3,D1:D3,\">1\")": "O loi trong vung TIEU CHI cua ho IFS: engine cho hang do truot khop, hang con lai van cong (lat 270: SUMIFS tren cua so D1#=[5,#DIV/0!,#DIV/0!] voi tieu chi '>1' = 10 — theo Bitsfolio: loi trong criteria range lam hang do khong khop, khong tra loi ca ham). Nhung co nguon (ExcelTool, COUNTIF) noi loi trong vung dem LAN ca ham; hai hanh vi xung dot giua COUNTIF don va SUMIFS — KHONG doi source o lat 270, khoa hanh vi hien tai bang test; Windows xac nhan bang Excel that qua #11 khi co dip",
+    "COUNTIFS(A1:A3,#SPILL!)": "Tieu chi la gia tri loi #SPILL! (cua so bi chan lam tieu chi): engine dem o loi bang no -> 0 (lat 270, theo COUNTIF(A:A,NA()) dem o #N/A tren ExcelForum + hanh vi tieu chi loi da khoa lat 175). Rieng #SPILL! lam tieu chi chua co nguon truc tiep — Windows xac nhan bang Excel that qua #11 khi co dip",
+    "AGGREGATE(9,6,A1#)": "Cua so bi chan (#SPILL!) lam doi so AGGREGATE voi option 6 (bo loi): engine bo ca loi #SPILL! cua cua so -> 0 gia tri -> SUM 0 (lat 276; option 0 van lan #SPILL!). Excel co the tra #SPILL! thay vi bo qua vi loi nam o chinh tham chieu tran chu khong phai trong vung — chua co nguon truc tiep — Windows xac nhan bang Excel that qua #11 khi co dip",
+    "TAKE(A1:C4,A1#)": "So luong/chi so la cua so tran (lat 279): engine nang theo tung phan tu roi XEP CHONG DOC cac khoi (khep hon dem #N/A ben phai nhu VSTACK); phan tu loi/0/vuot gioi han -> loi do cho CA LAN GOI. Tai lieu cong khai (MS Support/ablebits/Keikai) chi chot quy tac nang tung phan tu cua o vo huong, khong chot cach Excel gop cac khoi ket qua cua TAKE/DROP/CHOOSEROWS/CHOOSECOLS (co the xep chong doc nhu engine, hoac #VALUE! cho doi so mang) — Windows xac nhan bang Excel that qua #11 khi co dip",
+    "SEQUENCE(A1#,2)": "So luong (hang/cot/so goi) la cua so tran (lat 280): engine nang theo tung phan tu roi XEP CHONG DOC cac khoi nhu TAKE/DROP lat 279 (khep hon dem #N/A ben phai); phan tu loi/0/vuot gioi han -> loi do cho CA LAN GOI. Cung ly do nhu TAKE lat 279: tai lieu cong khai chi chot quy tac nang tung phan tu, khong chot cach Excel gop cac khoi ket qua cua SEQUENCE/WRAPROWS/WRAPCOLS/EXPAND — Windows xac nhan bang Excel that qua #11 khi co dip",
+    "OFFSET(C1,0,0,A1#,1)": "Chieu cao/rong la cua so tran (lat 281): engine nang theo tung phan tu roi XEP CHONG DOC cac khoi nhu TAKE/DROP lat 279 va SEQUENCE lat 280 (khep hon dem #N/A ben phai); phan tu loi/0/am -> loi do cho CA LAN GOI; hang/cot dich cung la cua so thi ghep theo tung phan tu. Cung ly do nhu TAKE lat 279: tai lieu cong khai chi chot quy tac nang tung phan tu cua o vo huong, khong chot cach Excel gop cac khoi ket qua cua OFFSET — Windows xac nhan bang Excel that qua #11 khi co dip",
 }
 
 

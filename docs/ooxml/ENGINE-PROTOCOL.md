@@ -215,6 +215,7 @@ sequenceDiagram
   - `handle` (bắt buộc).
   - `sheet` hoặc `sheetIndex` (tùy chọn).
   - `range` (chuỗi, tùy chọn, ví dụ `"A1:E2"`): Nếu có, chỉ trả về các ô nằm trong phạm vi ô này; nếu không, trả về toàn bộ các ô đã có dữ liệu trong worksheet ([OOXMLBridge.swift:719-724](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift#L719-L724)).
+  - Từ M7 lát 301, `sheet.read` đọc qua `SheetRowReader` (không dựng DOM cả sheet — trước đó dựng cây XML cho cả sheet, tệp 10 MB khoảng 2 giây và 530 MB ở lần chạm đầu; tệp nhiều ô chỉ-có-định-dạng mất 90–130 s). Không `range`: chỉ trả ô nội dung tới cột nội dung cuối và định dạng vùng rỗng ngoài đó theo dải (`clippedAtColumn`/`styleRuns`/`styleRunsThroughColumn`, cùng ngữ nghĩa cắt cột như `sheet.readRows` ở §4.1b; `fullWidth: true` quay về đọc đủ bề rộng, `styleToColumn` đổi biên dải). `used` vẫn là hộp bao mức sheet của MỌI ô đã lưu (kể cả ô chỉ-có-định-dạng).
   - `spill` (mặc định `false`, M7 lát 131): `true` thì phủ thêm giá trị tràn của các công thức
     mảng động (cùng lớp phủ như `sheet.readRows` ở §4.1b; không `range` thì phủ toàn sheet).
     Khi bật, bridge dựng `FormulaEngine` từ workbook và tính lại toàn bộ; engine được giữ
@@ -231,7 +232,7 @@ sequenceDiagram
   - `formula` (nếu có): Chuỗi biểu thức công thức (không có tiền tố `=`).
   - `numberFormat` (nếu có): Định dạng số (ví dụ `"General"`, `"#,##0 ₫"`).
   - `isDate` (nếu có): `true` nếu ô có định dạng ngày tháng.
-- **Trả về:** `{"used": "<vùng_đã_dùng>", "cells": [...]}`.
+- **Trả về:** `{"used": "<vùng_đã_dùng>", "cells": [...]}`; khi KHÔNG có `range` và không đặt `fullWidth` thì có thêm `clippedAtColumn`/`styleRuns`/`styleRunsThroughColumn` như §4.1b (M7 lát 301).
 
 #### Ví dụ Chạy Thật:
 ```json
@@ -246,7 +247,7 @@ sequenceDiagram
 
 ### 4.1b. `sheet.readRows` (đọc theo cửa sổ hàng, không dựng DOM cả sheet)
 - **Mã nguồn:** `sheetReadRows` trong `OOXMLBridge.swift`; lõi là `SheetRowReader` (`Sources/OOXMLSpreadsheet/SheetRowReader.swift`).
-- **Dùng khi:** hiện màn hình đầu hoặc cuộn trên sheet lớn. `sheet.read` dựng cây XML cho cả sheet (tệp 10 MB: khoảng 2 giây và 530 MB ở lần chạm đầu); `sheet.readRows` chỉ lập chỉ mục vị trí hàng rồi parse đúng các hàng được hỏi.
+- **Dùng khi:** hiện màn hình đầu hoặc cuộn trên sheet lớn. `sheet.readRows` chỉ lập chỉ mục vị trí hàng rồi parse đúng các hàng được hỏi (cùng lõi `SheetRowReader` với `sheet.read` từ M7 lát 301).
 - **Tham số:**
   - `handle` (bắt buộc); `sheet` hoặc `sheetIndex` (tùy chọn).
   - `range` (ví dụ `"A1:H50"`): chỉ trả ô trong vùng; hoặc
@@ -258,9 +259,16 @@ sequenceDiagram
     được thêm (ô đã có giá trị lưu khác rỗng không đụng tới; ô tràn tổng hợp có `style: 0`).
     Neo bị chặn hiển thị `#SPILL!` (M7 lát 132).
     Mặc định tắt để giữ mục tiêu màn hình đầu nhanh của đường lười (M-2); phần nối vào UI
-    thuộc P1/P3 của #18. `sheet.read` (đường DOM) cũng phủ tràn từ M7 lát 131 (cùng lớp phủ).
-- **Trả về:** `{"cells": [...], "rowCount": <số hàng có trong tệp>, "lastRow": <số hàng lớn nhất>}`. Mỗi ô có cùng định dạng với `sheet.read`.
+    thuộc P1/P3 của #18. `sheet.read` cũng phủ tràn từ M7 lát 131 (cùng lớp phủ).
+  - `styleToColumn` (chỉ khi KHÔNG có `range`): biên cột của phần định dạng vùng rỗng; mặc định `clippedAtColumn` + 64, `0` = không cần.
+  - `fullWidth: true` (chỉ khi KHÔNG có `range`): trả MỌI ô của các hàng như trước khi có phép cắt cột. Chỉ để đối chiếu — chậm hàng chục tới hàng trăm lần trên tệp hàng rộng.
+- **Trả về:** `{"cells": [...], "rowCount": <số hàng có trong tệp>, "lastRow": <số hàng lớn nhất>}`. Mỗi ô có cùng định dạng với `sheet.read`. Khi KHÔNG có `range` và không đặt `fullWidth`, có thêm:
+  - `clippedAtColumn`: tới cột này thì trả theo TỪNG Ô. Đây là cột cuối có nội dung trong ĐÚNG cửa sổ hàng của lần gọi này (cửa sổ khác có thể cho số khác); cần con số bền cho cả sheet thì dùng `sheet.layout` với `contentBounds: true`.
+  - `styleRunsThroughColumn`: từ `clippedAtColumn` + 1 tới cột này, định dạng ô rỗng được trả theo DẢI. Xa hơn nữa KHÔNG có thông tin trong lần gọi này — hỏi lại với `styleToColumn` lớn hơn.
+  - `styleRuns`: mảng `{"r": hàng, "c1": cột đầu, "c2": cột cuối, "style": chỉ số định dạng, "numberFormat": mã, "isDate": true?}` — các ô RỖNG liền nhau cùng một định dạng, gộp thành một dải. Vắng mặt khi không có dải nào.
 - **Ngữ nghĩa:** kết quả giống hệt `sheet.read` cho cùng vùng (có test so khớp trên mọi fixture). Sau khi sheet bị sửa trong phiên, lệnh đọc từ bản đã sửa (lập lại ảnh chụp mỗi lần gọi, chậm hơn); khi chưa sửa, chỉ mục được dùng lại giữa các lần gọi.
+- **Hàng rộng (ô trống có định dạng trải tới cột XFD) — ĐÃ CẮT SẴN, không cần tự truyền `range`:** ô bị cắt luôn là ô RỖNG và định dạng của chúng đi theo `styleRuns`, nên không mất dữ liệu — test `testStyleOnlyRunsCoverDroppedCellsExactlyOnEveryFixture` chứng minh dải bung ra trùng khít từng ô, từng chỉ số định dạng. Đo trên tệp khách thật (28 tệp LAN, mỗi sheet `readRows(1..200)` + `layout`): **521,03 s → 19,05 s**, không tệp nào chậm đi; `lan06` 318,33 → 3,91 s, `lan01` 181,87 → 2,60 s. Truyền `range` có giới hạn cột vẫn là đường nhanh nhất khi đã biết bề rộng cần vẽ.
+- **Giới hạn:** sheet có ô `<c>` thiếu thuộc tính `r` thì không gộp dải an toàn được — engine tự đọc ĐỦ BỀ RỘNG và không trả `clippedAtColumn`/`styleRuns`.
 - **Mở nhanh:** kết hợp với `open` có `"lazy": true` (hoãn kiểm tra toàn gói tới lúc lưu, không dựng bảng chuỗi trong RAM). Mặc định của `open` không đổi.
 
 ```json
@@ -282,6 +290,55 @@ sequenceDiagram
 ```
 
 ---
+
+### 4.1d. `sheet.layout` (bố cục hiển thị, không parse dữ liệu ô)
+- **Mã nguồn:** `sheetLayout` trong `OOXMLBridge.swift`; lõi là `SheetRowReader.layout(rows:)` (`SheetRowReader.swift`). Chỉ đọc phần ĐẦU và phần ĐUÔI của `sheetN.xml` (ngoài `<sheetData>`) và thuộc tính của các hàng trong cửa sổ; tệp 9,7 MB: ~130 ms lần đầu (dựng chỉ mục hàng, dùng lại cho `sheet.readRows`).
+- **Tham số:** `handle`; `sheet` hoặc `sheetIndex`; tùy chọn `from` + `count` (cửa sổ hàng cần thuộc tính từng hàng; không có thì `rows` rỗng).
+- **Trả về:** `columns` (`min`, `max`, `width`, `hidden`, `customWidth`, `style`), `merges` (mọi ô gộp, dạng "A1:B2"), `frozenRows`, `frozenColumns` (chỉ khi `pane` ở trạng thái đóng băng), `autoFilter`, `dimension`, `defaultColumnWidth`, `defaultRowHeight`, `showGridLines`, `rows` (chỉ hàng TRONG cửa sổ có chiều cao/ẩn/định dạng hàng/outline khác mặc định: `r`, `height`, `hidden`, `customHeight`, `style`, `outlineLevel`), `rowCount`, `lastRow`.  **`contentBounds`** (chỉ khi truyền `"contentBounds": true`; quét byte cả sheet một lần, ~0,1 s cho 4,9 triệu ô, nhớ theo handle): `{"lastRow", "lastColumn"}` = hàng và cột CUỐI thật sự có giá trị/công thức/chuỗi, bỏ qua ô chỉ có định dạng (`0, 0` nếu không có). Dùng để chọn bề rộng `range` cho `sheet.readRows`: `dimension` và `lastRow` của tệp còn tính cả vùng ô trống có định dạng (nhiều công cụ tô cả hàng tới cột XFD; `lan01` có 2,7 triệu ô như vậy). Cùng ngữ nghĩa cắt "ô chỉ-có-định-dạng sau cột dữ liệu cuối" mà đường FODS đang dùng.
+  **`unsupportedViewFeatures`** (mảng chuỗi): tính năng của sheet mà màn hình đầu dựng từ `readRows` + `layout` + `workbook.styles` KHÔNG vẽ được — `conditionalFormatting`, `dataValidations`, `drawing` (hình/biểu đồ), `legacyDrawing` (ghi chú/điều khiển cũ), `tableParts` (bảng Excel), `sparklines`; gồm cả định dạng có điều kiện/validation kiểu x14 trong `extLst`. Khác rỗng ⇒ giao diện nên rơi về đường đầy đủ (LibreOffice/FODS) thay vì hiện bản thiếu.
+- **Ngữ nghĩa:** kết quả khớp đường DOM (`Worksheet.mergedCells/columnWidth/rowHeight/autoFilterRange`) trên mọi fixture (test `SheetLayoutTests`). Độ rộng cột là đơn vị ký tự của Excel (như `<col width>`); cột không có trong `columns` dùng `defaultColumnWidth` (hoặc 8,43 nếu thiếu).
+
+### 4.1f. `sheet.drawings` / `sheet.drawingImage` (ảnh, biểu đồ, hình neo trong trang tính)
+- **Mã nguồn:** `sheetDrawings` / `sheetDrawingImage` trong `OOXMLBridge.swift`; lõi là `SheetDrawings.swift` (`Workbook.sheetDrawings(forSheetNamed:)`). Chỉ đọc; không dựng DOM phần dữ liệu ô — chỉ parse `xl/drawings/drawingN.xml`.
+- **Dùng khi:** `sheet.layout` báo `drawing` trong `unsupportedViewFeatures`. Đo trên 28 tệp LAN thật: `drawing` chặn **78/185 sheet**, và trong 14 tệp bị chặn ở sheet ĐẦU thì **11 tệp là do nó** — đọc được phần vẽ đưa tỉ lệ sheet đầu vẽ được từ 14/28 lên **24/28**.
+- **Tham số:** `handle`; `sheet` hoặc `sheetIndex`. `sheet.drawingImage` thêm `index` (lấy từ `sheet.drawings`).
+- **Trả về (`sheet.drawings`):** `{"count": N, "drawings": [...]}`. Mỗi phần tử:
+  - `index` — mã dùng cho `sheet.drawingImage`; `kind` — `picture` | `chart` | `graphicFrame` | `shape` | `group` | `connector` | `unknown`; `anchor` — `twoCell` | `oneCell` | `absolute`; `hidden`.
+  - `from` / `to` — `{"col", "colOffEMU", "row", "rowOffEMU"}`, **cột và hàng đánh số từ 1** (tệp lưu từ 0); `to` chỉ có với neo hai ô.
+  - `widthEMU` / `heightEMU` (neo một ô, neo tuyệt đối, và **mọi nhóm**), `xEMU` / `yEMU` (neo tuyệt đối), `editAs`, `name`, `description`.
+  - `imagePart` + `imageContentType` (ảnh), `chartPart` (biểu đồ).
+  - `parentIndex` — có với đối tượng NẰM TRONG một nhóm. Con của nhóm không có neo theo ô riêng: `xEMU`/`yEMU`/`widthEMU`/`heightEMU` của nó được tính sẵn **tương đối với khung của nhóm** (gốc 0,0 ở góc trái trên khung, kích thước khung là `widthEMU`/`heightEMU` của chính nhóm), đã ánh xạ qua `a:chOff`/`a:chExt`. Giao diện biết khung nhóm từ neo của nhóm nên đặt con được ngay, không cần bề rộng cột. Nhóm lồng nhau được bung đệ quy, toạ độ đều quy về khung nhóm NGOÀI CÙNG.
+- **Trả về (`sheet.drawingImage`):** `{"found": true, "base64": "…", "contentType": "image/png", "bytes": N}` hoặc `{"found": false}`. Chỉ trả phần ảnh mà CHÍNH phần vẽ của sheet đó tham chiếu — không phải lệnh đọc phần gói bất kỳ.
+- **Ngữ nghĩa:** số neo gốc và số ảnh khớp đúng XML trên mọi fixture (test `SheetDrawingsTests`) và trên 28 tệp khách thật (0 lệch). Phần vẽ hỏng được bỏ qua, không làm hỏng cả lần mở.
+- **Giới hạn đã biết:** tệp thật có ảnh **WMF/EMF** (`lan02`: `xl/media/image1.wmf`). Engine trả đúng byte, nhưng trình duyệt không vẽ được hai định dạng này — giao diện phải chuyển đổi hoặc rơi về đường đầy đủ cho sheet đó.
+
+---
+
+### 4.1e. `workbook.styles` (chi tiết mọi định dạng ô)
+- **Mã nguồn:** `workbookStyles` trong `OOXMLBridge.swift`; lõi là `Workbook.cellFormatDetails()` (`StyleDetails.swift`).
+- **Tham số:** `handle`.
+- **Trả về:** `{"count": N, "formats": [...]}`; phần tử thứ `s` ứng với chỉ số `style` của ô trong `sheet.readRows`. Mỗi định dạng có `numberFormatId`, `numberFormat` (mã), `font` (`name`, `size`, `bold`, `italic`, `underline`, `strike`, `color`), `fill` (`pattern`, `foreground`, `background`), `border` (`left/right/top/bottom/diagonal` = `{style, color}` hoặc null), `alignment` (`horizontal`, `vertical`, `wrapText`, `indent`, `rotation`, `shrinkToFit`).
+- **Màu:** `{"rgb": "RRGGBB", "theme", "tint", "indexed", "auto"}`; `rgb` đã giải từ theme + tint, indexed (kể cả bảng tùy biến) hoặc rgb gốc; không có `rgb` nghĩa là tự động/hệ thống (giao diện dùng màu mặc định). **Giới hạn đã biết:** làm tròn tint lệch Excel tối đa vài đơn vị mỗi kênh (Excel tính HLS bằng số nguyên; chưa kiểm bit-chính-xác với Excel thật).
+- **Dùng khi:** gọi một lần sau `open` và cache theo `handle`; vẽ ô từ `style` của `sheet.readRows` + bảng này + `sheet.layout`, không cần đọc `styles.xml`/`sheetN.xml` ở phía Python.
+
+---
+
+### 4.1g. Tính lại công thức: cờ `recalculate` và `workbook.recalculate`
+
+Tệp do phần mềm khác sinh ra thường chỉ có công thức `<f>` mà không có giá trị lưu sẵn `<v>`. Excel tự tính khi mở, còn đọc thẳng thì ô công thức ra rỗng. Có ba cách xin tính lại:
+
+- `open {…, recalculate: true}`: tính ngay khi mở. Kết quả trả thêm `recalc: {formulas, circular, ms}`.
+- `sheet.readRows` / `sheet.read` với `recalculate: true`: ô công thức trả giá trị vừa tính. Nếu handle chưa tính lần nào thì lần đọc này tự tính.
+- `workbook.recalculate {handle}`: tính lại tường minh. Kết quả `{formulas, circular, ms}`.
+
+Quy tắc:
+- **Không có cờ thì hành vi không đổi:** vẫn trả giá trị lưu trong tệp.
+- **Kết quả được giữ theo handle** cho các lần đọc sau. **Mọi lệnh không chỉ đọc** (sửa ô, lưu, đổi cấu trúc…) đều xóa kết quả đó, nên lần đọc kế tiếp có `recalculate: true` sẽ tính lại. Hiện tại là tính lại cả workbook, chưa tính theo đồ thị phụ thuộc.
+- **Hàm chưa hỗ trợ:** nếu engine trả `#NAME?` (hàm chưa hỗ trợ hoặc cú pháp lạ) mà tệp có giá trị lưu sẵn, engine giữ giá trị lưu sẵn và thêm trường `recalcError: "#NAME?"` vào ô. Như vậy một hàm thiếu không làm mất con số Excel đã tính.
+- Ô lỗi trả `{"t":"e","v":"#N/A"}`. `TODAY()`/`NOW()` tính theo đồng hồ và múi giờ của máy chạy engine.
+- Chi phí: dựng mô hình đầy đủ của mọi sheet (không dùng đường lười), nên tốn nhiều hơn `sheet.readRows` thường. Với tệp lớn, chỉ bật khi tệp thật sự thiếu `<v>`.
+
+Nghiệm thu: `tests/fixtures/ooxml/formula-no-cache-9fn/` (12 ô, 0 `<v>`) khớp toàn bộ `.expected.json` ở cả 4 tổ hợp: mở thường hoặc `lazy`, đọc bằng `sheet.readRows` hoặc `sheet.read`.
 
 ### 4.2. `sheet.setValue`
 - **Mã nguồn:** [OOXMLBridge.swift:728-731](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift#L728-L731) và [BridgeJSON.swift:41-64](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/BridgeJSON.swift#L41-L64).
@@ -680,6 +737,15 @@ Mọi lệnh `xlsx.save`, `docx.save`, `pptx.save` đều nhận các tham số 
      - `sheet.freezePanes`: `args: {sheet, rows, cols}` ([OOXMLBridge.swift:462, 564-565](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift#L462)).
      - `sheet.setTabColor`: `args: {sheet, color: "RRGGBB"|"AARRGGBB"}` ([OOXMLBridge.swift:463, 566-567](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift#L463)).
      - `sheet.setPrintArea`: `args: {sheet, range: "A1:H10"}` ([OOXMLBridge.swift:464, 568-573](file:///E:/VNOffice-agy-PROTOCOL/ports/ios/OOXMLKit/Sources/OOXMLBridge/OOXMLBridge.swift#L464)).
+
+#### Hai đường xử lý và khóa `path` trong kết quả (bổ sung 13/11)
+Kết quả thành công có thêm khóa **`path`**: `"patch"` hoặc `"dom"`. Các khóa cũ (`ok`, `changedParts`, `unsupported`) không đổi.
+- **`patch` (đường nhanh):** dùng khi delta **chỉ gồm ghi ô**: `cells` có thể chứa giá trị, công thức (`formula` + `cached`) và `styleIndex`; `cleared_cells` có thể có (xóa áp SAU mọi lần ghi, ô giữ định dạng, tối đa 5.000 hàng hiện có chạm vùng xóa mỗi sheet); `structural_ops` rỗng. Engine mở tệp nguồn ở chế độ lười, vá byte của sheet (chỉ parse các hàng bị sửa, các hàng khác giữ nguyên từng byte), lưu truyền phát, rồi mở lại tệp đích để kiểm: danh sách sheet khớp và mỗi ô đã ghi có đúng nội dung (giá trị hoặc công thức) và định dạng cuối cùng. Sai thì xóa tệp đích và trả lỗi `reopen`. Ghi công thức, hoặc ghi đè một ô đang có công thức thường, hủy `calcChain` như đường cũ.
+- **`dom` (đường cũ):** mọi trường hợp còn lại, và cả khi đường vá từ chối: có `structural_ops`; vùng xóa chạm hơn 5.000 hàng; ô đích (ghi hoặc xóa) là ô CHỦ của công thức chia sẻ (ô CON vá được: chỉ bỏ `<f>` của chính nó); ô ghi hoặc vùng xóa chạm vùng công thức mảng/bảng dữ liệu (sheet có công thức mảng ở nơi khác vẫn vá được); số hàng hoặc địa chỉ ô ngầm định; hàng không tăng dần; `<sheetData/>` tự đóng. Khi đường vá từ chối, chưa có gì được ghi ra đĩa, và đường cũ chạy như trước.
+- **`styleIndex` phải nằm trong `0..<số định dạng của sổ` (`cellXfs`)**, ở cả hai đường; vượt phạm vi trả `ok: false` với `unsupported` ghi "không tồn tại style N" và không ghi tệp đích. (Trước đây phép kiểm này không bắt được chỉ số vượt phạm vi và ghi `s="N"` hỏng vào ô.)
+- Cùng một ô xuất hiện nhiều lần trong `cells`: lần cuối thắng; bước kiểm lại chỉ so lần cuối (cả hai đường).
+- `changedParts` ở hai đường cùng ý nghĩa: các phần có nội dung giải nén khác tệp nguồn. Đường `patch` tính bằng CRC/cỡ/byte nén trong thư mục trung tâm ZIP, chỉ giải nén khi cần, kết quả giống tính theo nội dung.
+- Đo trên XLSX tổng hợp 9,7 MB (104.501 hàng), qua chính tiến trình `ooxml-engine` (Linux x86, 3 lần chạy mỗi ca): `patch` (giá trị, công thức hoặc định dạng) 2,1–2,8 s, 154 MB; `dom` 17,6–25,3 s (dao động theo tải máy giữa các lượt đo), 1.033 MB. Tệp 1,0 MB: `patch` 0,64–0,85 s, 65 MB; `dom` 2,3–2,5 s, 127 MB. Tái lập bằng `ports/ios/OOXMLKit/scripts/measure_xlsx_save.py`.
 
 #### Ví dụ Chạy Thật Thành Công:
 ```json

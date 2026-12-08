@@ -444,7 +444,10 @@ final class OOXMLBridgeTests: XCTestCase {
         let re = try call("sheet.read", ["handle": h2, "range": "B\(lastRow + 3):B\(lastRow + 3)"])
         XCTAssertEqual(((re["cells"] as! [[String: Any]]).first?["value"] as? [String: Any])?["v"] as? Double, 12.5)
 
-        // Sheet đang ở dạng DOM (đã sheet.read) → đường vá từ chối, bridge tự ghi bằng DOM.
+        // Sheet đang ở dạng DOM → đường vá từ chối, bridge tự ghi bằng DOM.
+        // Lát 301: `sheet.read` không còn dựng DOM (đọc qua SheetRowReader), nên
+        // nạp DOM bằng một lệnh ghi qua DOM (setFormula) trước khi kiểm tra.
+        try call("sheet.setFormula", ["handle": h2, "ref": "Z1", "formula": "1+1"])
         let r2 = try call("sheet.setValues", ["handle": h2, "cells": [["ref": "C1", "value": ["t": "n", "v": 5]]]])
         XCTAssertEqual(r2["path"] as? String, "dom")
         let c1 = try call("sheet.read", ["handle": h2, "range": "C1:C1"])
@@ -686,6 +689,154 @@ final class OOXMLBridgeTests: XCTestCase {
         }
         let tables = read["tables"] as! [[[String]]]
         XCTAssertEqual(tables[0][0][0], "Ô đã sửa")
+    }
+
+    /// Chuỗi thao tác trộn (đổi nội dung xen lẫn insert/delete/append): chỉ số của mỗi thao tác tính theo trạng thái HIỆN
+    /// TẠI (sau các thao tác trước) — kết quả phải bằng đúng việc áp lần lượt trực tiếp bằng thư viện.
+    func testDocxSaveDeltaSequentialStructuralOpsMatchDirectApplication() throws {
+        let dir = try Fixtures.scratchDirectory("docx-save-sequence")
+        let source = dir.appendingPathComponent("source.docx")
+        let target = dir.appendingPathComponent("staging.docx")
+        let sourceData = try Fixtures.data("docx/rich-word.docx")
+        try sourceData.write(to: source)
+        let ops: [[String: Any]] = [
+            ["op": "setText", "index": 0, "text": "đầu"],
+            ["op": "insert", "index": 0, "text": "chèn sau đầu"],
+            ["op": "setText", "index": 1, "text": "đoạn vừa chèn đã đổi"],   // chỉ số 1 = đoạn vừa chèn
+            ["op": "append", "text": "cuối tài liệu"],
+            ["op": "delete", "index": 2],                                  // đoạn gốc thứ hai nay ở chỉ số 2
+            ["op": "setText", "index": 0, "text": "đầu lần hai"],
+        ]
+        let result = try call("docx.save", ["source_document_path": source.path, "target_path": target.path,
+                                            "delta": ["paragraphs": ops]])
+        XCTAssertEqual(result["ok"] as? Bool, true, "\(result)")
+
+        let direct = try WordDocument(data: sourceData)
+        try direct.paragraphs[0].setText("đầu")
+        _ = try direct.insertParagraph("chèn sau đầu", style: nil, after: direct.paragraphs[0])
+        direct.paragraphs[1].setText("đoạn vừa chèn đã đổi")
+        _ = direct.appendParagraph("cuối tài liệu", style: nil)
+        try direct.removeParagraph(direct.paragraphs[2])
+        direct.paragraphs[0].setText("đầu lần hai")
+        let saved = try WordDocument(data: try Data(contentsOf: target))
+        XCTAssertEqual(saved.paragraphs.map(\.text), direct.paragraphs.map(\.text))
+    }
+
+    /// Hai kiểu tệp thật từng làm đường mở lười thất bại (`<sst/>` tự đóng; tiền tố `x:` + BOM): mở lười, đọc hàng, `xlsx.save`
+    /// (ghi chuỗi mới + xóa ô) đều chạy, và tệp kết quả mở lại được bằng đường đầy đủ với giá trị đúng.
+    func testLazyOpenWorksOnEmptySSTAndPrefixedWorkbooks() throws {
+        for name in ["lazy-empty-sst.xlsx", "lazy-prefixed-bom.xlsx"] {
+            let data = try Fixtures.data("xlsx/" + name)
+            let h = try call("open", ["base64": data.base64EncodedString(), "lazy": true])["handle"] as! String
+            let rows = try call("sheet.readRows", ["handle": h, "sheetIndex": 0, "from": 1, "count": 5])
+            XCTAssertEqual((rows["cells"] as! [[String: Any]]).count, 10, name)
+            XCTAssertEqual(rows["rowCount"] as? Int, 40, name)
+
+            let dir = try Fixtures.scratchDirectory("lazy-edge-" + name)
+            let source = dir.appendingPathComponent("source.xlsx"), target = dir.appendingPathComponent("staging.xlsx")
+            try data.write(to: source)
+            let result = try call("xlsx.save", [
+                "source_document_path": source.path, "target_path": target.path,
+                "delta": ["cells": [["sheet": "Số liệu", "ref": "C2", "type": "string", "value": "chuỗi mới <&>"],
+                                    ["sheet": "Số liệu", "ref": "B3", "type": "number", "value": 99]],
+                          "cleared_cells": [["sheet": "Số liệu", "range": "B5"]]],
+            ])
+            XCTAssertEqual(result["ok"] as? Bool, true, name)
+            XCTAssertEqual(result["path"] as? String, "patch", "\(name): đường vá phải chạy trên tệp loại này")
+            let wb = try Workbook(data: try Data(contentsOf: target))
+            let ws = try wb.worksheet(at: 0)
+            XCTAssertEqual(try ws.value("C2"), .string("chuỗi mới <&>"), name)
+            XCTAssertEqual(try ws.value("B3"), .number(99), name)
+            XCTAssertEqual(try ws.value("B5"), .empty, name)
+        }
+    }
+
+    /// Lỗi mở KHÔNG bị nuốt thành câu chung: tệp có phần tài liệu chính là bảng tính nhưng hỏng báo lỗi của bảng tính;
+    /// tệp không phải OOXML mới báo câu chung.
+    func testOpenReportsOriginalErrorForMatchingKind() throws {
+        let rels = "http://schemas.openxmlformats.org/package/2006/relationships"
+        let od = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let package = OPCPackage()
+        package.setData(Data("<broken".utf8), for: PartName("/xl/workbook.xml"),
+                        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
+        package.setData(Data("<?xml version=\"1.0\"?><Relationships xmlns=\"\(rels)\"><Relationship Id=\"rId1\" Type=\"\(od)/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>".utf8),
+                        for: PartName("/_rels/.rels"))
+        let broken = try package.save()
+        for lazy in [false, true] {
+            let error = try callExpectingError("open", ["base64": broken.base64EncodedString(), "lazy": lazy])
+            let message = error["message"] as? String ?? ""
+            XCTAssertTrue(message.contains("không mở được bảng tính"), "lazy=\(lazy): \(message)")
+        }
+        let notOOXML = try callExpectingError("open", ["base64": Data("không phải zip".utf8).base64EncodedString()])
+        XCTAssertTrue((notOOXML["message"] as? String ?? "").contains("không nhận diện được"), "\(notOOXML)")
+    }
+
+    /// `sheet.layout` với `contentBounds`: có khi được hỏi, không có khi không hỏi.
+    func testSheetLayoutContentBoundsIsOptIn() throws {
+        let h = try openFixture("xlsx/rich-excel.xlsx")
+        let plain = try call("sheet.layout", ["handle": h, "sheetIndex": 1])
+        XCTAssertNil(plain["contentBounds"])
+        let withBounds = try call("sheet.layout", ["handle": h, "sheetIndex": 1, "contentBounds": true])
+        let b = try XCTUnwrap(withBounds["contentBounds"] as? [String: Int])
+        XCTAssertGreaterThan(b["lastRow"] ?? 0, 0)
+        XCTAssertGreaterThan(b["lastColumn"] ?? 0, 0)
+    }
+
+    /// Bộ nhớ đệm danh sách slide: đọc lại phải thấy trạng thái mới sau sửa tại chỗ, nhân đôi, di chuyển và xóa.
+    func testSlideListCacheStaysCoherentAfterStructuralOps() throws {
+        let data = try Fixtures.data("pptx/rich-deck.pptx")
+        let h = try call("open", ["base64": data.base64EncodedString()])["handle"] as! String
+        func title(_ i: Int) throws -> String? { try call("slide.read", ["handle": h, "index": i])["title"] as? String }
+        let count = try Presentation(data: data).slides.count
+        XCTAssertGreaterThanOrEqual(count, 2)
+        let first = try title(0), second = try title(1)
+        _ = try call("slide.setTitle", ["handle": h, "index": 0, "text": "Tiêu đề mới"])
+        XCTAssertEqual(try title(0), "Tiêu đề mới")
+        _ = try call("slide.duplicate", ["handle": h, "index": 0])           // nhân đôi: thêm một slide ngay sau slide 0
+        XCTAssertEqual(try title(1), "Tiêu đề mới")
+        XCTAssertEqual(try title(2), second)
+        _ = try call("slide.move", ["handle": h, "from": 2, "to": 0])
+        XCTAssertEqual(try title(0), second)
+        _ = try call("slide.delete", ["handle": h, "index": 0])
+        XCTAssertEqual(try title(0), "Tiêu đề mới")
+        XCTAssertNotEqual(try title(0), first)
+    }
+
+    /// Bộ nhớ đệm danh sách đoạn/bảng của handle: sau mọi lệnh sửa, đọc lại phải thấy trạng thái mới (sửa tại chỗ, chèn,
+    /// thêm cuối, xóa cả tài liệu thay thế) và đọc cửa sổ phải đúng như đọc toàn bộ.
+    func testDocReadCacheStaysCoherentAfterEdits() throws {
+        let data = try Fixtures.data("docx/rich-word.docx")
+        let h = try call("open", ["base64": data.base64EncodedString()])["handle"] as! String
+        func texts(_ args: [String: Any] = [:]) throws -> [String] {
+            var a = args; a["handle"] = h
+            return (try call("doc.read", a)["paragraphs"] as! [[String: Any]]).map { $0["text"] as! String }
+        }
+        let all0 = try texts()
+        XCTAssertGreaterThan(all0.count, 2)
+        // Cửa sổ khớp cắt từ toàn bộ (kể cả cửa sổ chạm đầu/cuối và from âm).
+        XCTAssertEqual(try texts(["from": 1, "count": 2]), Array(all0[1..<3]))
+        XCTAssertEqual(try texts(["from": all0.count - 1, "count": 5]), [all0.last!])
+        XCTAssertEqual(try texts(["from": all0.count + 3, "count": 5]), [])
+        XCTAssertEqual(try texts(["from": -1, "count": 2]), [all0[0]])
+
+        _ = try call("doc.setText", ["handle": h, "index": 1, "text": "đã đổi tại chỗ"])
+        XCTAssertEqual(try texts()[1], "đã đổi tại chỗ")
+
+        _ = try call("doc.insertParagraph", ["handle": h, "afterIndex": 0, "text": "mới chèn"])
+        let afterInsert = try texts()
+        XCTAssertEqual(afterInsert.count, all0.count + 1)
+        XCTAssertEqual(afterInsert[1], "mới chèn")
+        XCTAssertEqual(afterInsert[2], "đã đổi tại chỗ")
+        // Sửa theo chỉ số MỚI sau khi chèn (cache phải được dựng lại).
+        _ = try call("doc.setText", ["handle": h, "index": 1, "text": "mới chèn, đã sửa"])
+        XCTAssertEqual(try texts()[1], "mới chèn, đã sửa")
+
+        _ = try call("doc.appendParagraph", ["handle": h, "text": "cuối cùng"])
+        XCTAssertEqual(try texts().last, "cuối cùng")
+        XCTAssertEqual(try texts().count, all0.count + 2)
+
+        _ = try call("doc.replace", ["handle": h, "find": "cuối cùng", "replace": "đã thay"])
+        XCTAssertEqual(try texts().last, "đã thay")
     }
 
     func testDocxSaveDeltaUnsupportedDoesNotWriteTarget() throws {

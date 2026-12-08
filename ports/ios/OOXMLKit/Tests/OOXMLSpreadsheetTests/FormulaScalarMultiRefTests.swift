@@ -73,9 +73,17 @@ final class FormulaScalarMultiRefTests: XCTestCase {
 
     func testBinaryOnUnion() {
         let e = engine()
-        XCTAssertEqual(calc(e, "=(S1!A1,S2!A1)+1"), .error("#VALUE!"))
+        // M7 lat 413 doi mo hinh: hop nhat thuong (`.areas`
+        // plain3D=false) tinh theo tung o luoi xep chong nhu
+        // `.array` (Excel 365 mang dong; o thuong lay o dau luoi
+        // theo tien le liftScalar lat 374/377) — khoa #VALUE! lat
+        // 108 chi con dung cho 3D thuong (plain3D, xem
+        // testBinaryOnThreeD). (S1!A1,S2!A1)+1 -> [11,2] -> 11;
+        // (A1,B2)+1 tren KQ rong -> [1,1] -> 1. Cho Windows xac
+        // nhan tren Excel that (cau hoi reply-11 lat 413).
+        XCTAssertEqual(calc(e, "=(S1!A1,S2!A1)+1"), .number(11))
         XCTAssertEqual(calc(e, "=SUM((S1!A1,S2!A1))"), .number(11))
-        XCTAssertEqual(calc(e, "=(A1,B2)+1", sheet: "KQ"), .error("#VALUE!"))
+        XCTAssertEqual(calc(e, "=(A1,B2)+1", sheet: "KQ"), .number(1))
     }
 
     func testIndirectThreeDScalar() {

@@ -347,6 +347,25 @@ public final class Worksheet {
         cellElements.keys.sorted().compactMap(cell)
     }
 
+    /// Các ô có nội dung (giá trị hoặc công thức), theo thứ tự hàng rồi cột.
+    /// Ô trống chỉ mang định dạng (`s` khác 0 nhưng không có `<f>`, `<v>`, `<is>`)
+    /// bị bỏ qua TRƯỚC khi giải mã — đường tính lại (`FormulaEngine(workbook:)`)
+    /// khỏi trả giá giải mã hàng triệu ô rỗng (lan01: ~2,7 triệu ô, #11 mục 3).
+    /// `cells` vẫn trả đủ mọi ô trong tệp, kể cả ô chỉ-có-định-dạng.
+    public var contentCells: [Cell] {
+        cellElements.keys.sorted().compactMap { ref in
+            guard let c = cellElements[ref], Self.hasContent(c) else { return nil }
+            return makeCell(ref, c)
+        }
+    }
+
+    /// Ô có nội dung để tính lại: có `<f>` (công thức, kể cả chia sẻ/mảng),
+    /// `<v>` (giá trị đã lưu — kể cả chuỗi rỗng dạng `str`, khác ô trống),
+    /// hoặc `<is>` (chuỗi nội tuyến). Ô chỉ có `s` hay thuộc tính khác thì không.
+    static func hasContent(_ c: XElement) -> Bool {
+        c.firstChild(NS.s, "f") != nil || c.firstChild(NS.s, "v") != nil || c.firstChild(NS.s, "is") != nil
+    }
+
     /// Vùng thực sự có ô.
     public var usedRange: CellRange? {
         guard let first = cellElements.keys.first else { return nil }
@@ -500,7 +519,6 @@ public final class Worksheet {
         element.setAttribute("gridLines", options.gridLines ? "1" : "0")
         element.setAttribute("gridLinesSet", "1")
         element.setAttribute("headings", options.headings ? "1" : "0")
-        element.setAttribute("headingsSet", "1")
         element.setAttribute("horizontalCentered", options.horizontalCentered ? "1" : "0")
         element.setAttribute("verticalCentered", options.verticalCentered ? "1" : "0")
         workbook.package.markModified(part)

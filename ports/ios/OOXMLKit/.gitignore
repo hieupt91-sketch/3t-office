@@ -1,5 +1,8 @@
 .build/
 .swiftpm/
 /Package.resolved
+# SwiftPM sinh Info.plist ngay trong gốc gói khi chạy test trên Windows
+# (bundle tài nguyên của OOXMLTestSupport); không phải tệp nguồn (#58).
+/Info.plist
 # Root .gitignore bỏ qua *.zip; fixture ZIP của thư viện phải được commit.
 !*.zip
