@@ -314,6 +314,42 @@ class SheetDrawingPassthroughTests(unittest.TestCase):
         self.assertIn('Override PartName="/xl/drawings/drawing1.xml"', ct)
         self.assertIn('Default Extension="png"', ct)
 
+    def test_restore_untouched_drawings_ignores_vml_drawing_relationship(self):
+        """A vmlDrawing relationship before drawing must not drop source shapes on save."""
+        source_xlsx = _make_xlsx_with_drawing()
+        rewritten = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(source_xlsx), "r") as source, zipfile.ZipFile(
+            rewritten, "w", compression=zipfile.ZIP_DEFLATED
+        ) as target:
+            for info in source.infolist():
+                data = source.read(info.filename)
+                if info.filename == "xl/worksheets/_rels/sheet1.xml.rels":
+                    rels = data.decode("utf-8").replace(
+                        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"',
+                        '<Relationship Id="rIdVml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"',
+                    )
+                    data = rels.encode("utf-8")
+                target.writestr(info, data)
+            target.writestr("xl/drawings/vmlDrawing1.vml", b"<xml/>")
+        source_xlsx = rewritten.getvalue()
+
+        source_drawing = read_zip_entry(source_xlsx, "xl/drawings/drawing1.xml").decode("utf-8")
+        source_shape_count = len(re.findall(r"<xdr:sp\b", source_drawing))
+        output_drawing = re.sub(r"<xdr:sp\b[\s\S]*?</xdr:sp>", "", source_drawing, count=1)
+        output_shape_count_before_restore = len(re.findall(r"<xdr:sp\b", output_drawing))
+        out_xlsx = patcher.patch_ooxml_zip(source_xlsx, {"xl/drawings/drawing1.xml": output_drawing})
+        fods = _overlay_sheet_drawing_image_ids(source_xlsx, _make_fods_with_images(has_all_images=True))
+
+        patched = {}
+        _restore_untouched_drawings_step(out_xlsx, fods, source_xlsx, patched)
+        saved_xlsx = patcher.patch_ooxml_zip(out_xlsx, patched)
+        saved_drawing = read_zip_entry(saved_xlsx, "xl/drawings/drawing1.xml").decode("utf-8")
+        saved_shape_count = len(re.findall(r"<xdr:sp\b", saved_drawing))
+
+        self.assertEqual(source_shape_count, 1)
+        self.assertEqual(output_shape_count_before_restore, 0)
+        self.assertEqual(saved_shape_count, source_shape_count)
+
     def test_restore_untouched_drawings_missing_image_no_restore(self):
         """FODS missing one image -> drawing should NOT be restored."""
         source_xlsx = _make_xlsx_with_drawing()

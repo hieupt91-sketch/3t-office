@@ -16685,6 +16685,16 @@ def _restore_untouched_drawings_step(
     if not source_fods or not source_xlsx_bytes:
         return
 
+    def relationship_type_is(type_uri: str, local_name: str) -> bool:
+        """Match the final relationship-type segment, not a substring."""
+        return type_uri.rstrip("/").rsplit("/", 1)[-1].lower() == local_name.lower()
+
+    def target_has_path_segment(target: str, segment: str) -> bool:
+        """Match a package target path segment exactly."""
+        return segment.lower() in {
+            part.lower() for part in target.replace("\\", "/").split("/") if part
+        }
+
     # 1. Parse vno:image-ids from FODS per sheet
     fods_image_ids: dict[str, list[str]] = {}
     fods_total_image_counts: dict[str, int] = {}
@@ -16809,7 +16819,7 @@ def _restore_untouched_drawings_step(
             id_match = re.search(r'Id="([^"]*)"', attrs)
             if not (type_match and target_match and id_match):
                 continue
-            if "drawing" not in type_match.group(1).lower():
+            if not relationship_type_is(type_match.group(1), "drawing"):
                 continue
             target = target_match.group(1)
             if target.startswith("../"):
@@ -16852,7 +16862,7 @@ def _restore_untouched_drawings_step(
             id_match = re.search(r'Id="([^"]*)"', attrs)
             if not (type_match and target_match and id_match):
                 continue
-            if "image" not in type_match.group(1).lower() and "media/" not in target_match.group(1).lower():
+            if not relationship_type_is(type_match.group(1), "image") and not target_has_path_segment(target_match.group(1), "media"):
                 continue
             target = target_match.group(1)
             rel_id = id_match.group(1)
@@ -16918,7 +16928,7 @@ def _restore_untouched_drawings_step(
                 rel_id_counter += 1
                 old_to_new_rel_id[old_id] = new_id
                 new_drawing_rels_xml += f'<Relationship Id="{new_id}" Type="{rel_type}" Target="{target}" TargetMode="External"/>'
-            elif "image" in rel_type.lower() or "media/" in target.lower():
+            elif relationship_type_is(rel_type, "image") or target_has_path_segment(target, "media"):
                 # Media nằm ở xl/media/, rels ở xl/drawings/_rels/ -> đường dẫn tương đối phải là ../media/
                 # (bản đầu ghi "media/vnosrc_…" -> Excel không mở lan12, lint parts báo thiếu target)
                 new_target = "../media/vnosrc_" + target.rsplit("/", 1)[-1]
@@ -16965,7 +16975,7 @@ def _restore_untouched_drawings_step(
             id_match = re.search(r'Id="([^"]*)"', attrs)
             if not (type_match and target_match and id_match):
                 continue
-            if "drawing" not in type_match.group(1).lower():
+            if not relationship_type_is(type_match.group(1), "drawing"):
                 continue
             out_drawing_rel_id = id_match.group(1)
             target = target_match.group(1)
