@@ -1636,13 +1636,18 @@ final class FormulaDynamicArrayTests: XCTestCase {
     }
 
     func testMapShapeMismatchIsValueError() {
+        // M7 lát 403: mảng lệch kích thước đệm #N/A như Excel
+        // (trước đây khóa #VALUE! toàn bộ — sửa theo Excel).
         let e = engine()
-        XCTAssertEqual(calc(e, "=MAP(A1:B2, A1:A2, LAMBDA(a,b,a+b))"), .error("#VALUE!"),
-                       "2x2 với 2x1 lệch kích thước")
-        XCTAssertEqual(calc(e, "=MAP({1,2;3,4},{1,2,3}, LAMBDA(a,b,a+b))"), .error("#VALUE!"),
-                       "2x2 với 1x3 lệch kích thước")
-        XCTAssertEqual(calc(e, "=MAP(A1:B2, A1, LAMBDA(a,b,a+b))"), .error("#VALUE!"),
-                       "mảng 2x2 với ô đơn: ô đơn không được phát như trong phép toán theo phần tử")
+        XCTAssertEqual(cse(e, "=MAP(A1:B2, A1:A2, LAMBDA(a,b,a+b))", "D1:E2"),
+                       [.number(2), .error("#N/A"), .number(6), .error("#N/A")],
+                       "2x2 với 2x1 đệm #N/A cột thiếu")
+        XCTAssertEqual(cse(e, "=MAP({1,2;3,4},{1,2,3}, LAMBDA(a,b,a+b))", "D1:F2"),
+                       [.number(2), .number(4), .error("#N/A"), .error("#N/A"), .error("#N/A"), .error("#N/A")],
+                       "2x2 với 1x3 đệm #N/A hình max 2x3")
+        XCTAssertEqual(cse(e, "=MAP(A1:B2, A1, LAMBDA(a,b,a+b))", "D1:E2"),
+                       [.number(2), .error("#N/A"), .error("#N/A"), .error("#N/A")],
+                       "mảng 2x2 với ô đơn 1x1 đệm #N/A, không phát scalar")
     }
 
     func testMapWrongArgCount() {
@@ -1727,9 +1732,9 @@ final class FormulaDynamicArrayTests: XCTestCase {
                        "thừa đối số")
     }
 
-    func testByRowLambdaReturnsArrayIsValueError() {
-        XCTAssertEqual(calc(engine(), "=BYROW(A1:B2, LAMBDA(r, r))"), .error("#VALUE!"),
-                       "lambda trả nguyên hàng (mảng 1x2) thì mỗi hàng phải là một giá trị đơn")
+    func testByRowLambdaReturnsArrayIsCalcError() {
+        XCTAssertEqual(calc(engine(), "=BYROW(A1:B2, LAMBDA(r, r))"), .error("#CALC!"),
+                       "lambda trả nguyên hàng (mảng 1x2) thì mỗi hàng phải là một giá trị đơn — Excel #CALC! (lát 395 sửa khóa #VALUE! chưa kiểm chứng)")
     }
 
     func testByRowViaLet() {
@@ -1766,9 +1771,9 @@ final class FormulaDynamicArrayTests: XCTestCase {
         XCTAssertEqual(calc(e, "=BYCOL(A1:B2, \"x\")"), .error("#VALUE!"), "không phải lambda")
     }
 
-    func testByColLambdaReturnsArrayIsValueError() {
-        XCTAssertEqual(calc(engine(), "=BYCOL(A1:B2, LAMBDA(c, c))"), .error("#VALUE!"),
-                       "lambda trả nguyên cột (mảng 2x1) thì mỗi cột phải là một giá trị đơn")
+    func testByColLambdaReturnsArrayIsCalcError() {
+        XCTAssertEqual(calc(engine(), "=BYCOL(A1:B2, LAMBDA(c, c))"), .error("#CALC!"),
+                       "lambda trả nguyên cột (mảng 2x1) thì mỗi cột phải là một giá trị đơn — Excel #CALC! (lát 395 sửa khóa #VALUE! chưa kiểm chứng)")
     }
 
     // MARK: SCAN
@@ -2286,7 +2291,12 @@ final class FormulaDynamicArrayTests: XCTestCase {
     func testSpillWithAtAndNamedRange() {
         let e = engine()
         e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
-        XCTAssertEqual(calc(e, "=@D1#"), .number(1), "@ trên tràn → góc trên-trái")
+        // M7 lát 266: `@` trên tràn là giao ngầm theo hàng (MS Support:
+        // range → ô cùng hàng/cột với ô công thức), không phải góc trên-trái
+        // như kỳ vọng cũ. Ô công thức mặc định Z99 (hàng 99 ngoài D1:D3)
+        // → #VALUE!; đặt ở hàng 2 thì lấy đúng ô D2 = 2.
+        XCTAssertEqual(calc(e, "=@D1#"), .error("#VALUE!"), "@ trên tràn, hàng 99 ngoài D1:D3 → #VALUE!")
+        XCTAssertEqual(calc(e, "=@D1#", at: "A2"), .number(2), "@ trên tràn, hàng 2 → D2 = 2")
         e.defineName("SpillSrc", sheet: "Data", range: CellRange("D1:D1")!)
         XCTAssertEqual(calc(e, "=SUM(SpillSrc#)"), .number(6), "tên vùng 1 ô neo tràn")
     }
@@ -2946,42 +2956,42 @@ final class FormulaDynamicArrayTests: XCTestCase {
     }
 
     func testArrayToTextNumbers() {
-        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2)"), .string("{1,2;3,4}"),
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2)"), .string("1, 2, 3, 4"),
                        "phẩy ngăn cột, chấm phẩy ngăn hàng")
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2,1)"), .string("{1,2;3,4}"), "số không đổi ở strict")
-        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({1,2,3})"), .string("{1,2,3}"), "1 hàng")
-        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({1;2;3})"), .string("{1;2;3}"), "1 cột")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({1,2,3})"), .string("1, 2, 3"), "1 hàng")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({1;2;3})"), .string("1, 2, 3"), "1 cột")
     }
 
     func testArrayToTextStrings() {
         let e = engine()
         e.setValue(.string("a"), sheet: "Data", at: "C1")
         e.setValue(.string("b"), sheet: "Data", at: "C2")
-        XCTAssertEqual(calc(e, "=ARRAYTOTEXT(A1:C2)"), .string("{1,2,a;3,4,b}"))
+        XCTAssertEqual(calc(e, "=ARRAYTOTEXT(A1:C2)"), .string("1, 2, a, 3, 4, b"))
         XCTAssertEqual(calc(e, "=ARRAYTOTEXT(A1:C2,1)"), .string("{1,2,\"a\";3,4,\"b\"}"))
-        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({\"a\",\"b\";\"c\",1})"), .string("{a,b;c,1}"))
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({\"a\",\"b\";\"c\",1})"), .string("a, b, c, 1"))
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({\"a\",\"b\";\"c\",1},1)"), .string("{\"a\",\"b\";\"c\",1}"))
     }
 
     func testArrayToTextSingle() {
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(5)"), .string("5"), "1 ô không ngoặc nhọn")
-        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(\"x\",1)"), .string("\"x\""))
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(\"x\",1)"), .string("{\"x\"}"))
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({9})"), .string("9"))
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1)"), .string("1"))
     }
 
     func testArrayToTextEmptyCells() {
-        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:C1)"), .string("{1,2,}"),
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:C1)"), .string("1, 2, "),
                        "ô trống concise → rỗng giữa hai dấu phẩy")
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:C1,1)"), .string("{1,2,\"\"}"),
                        "ô trống strict → \"\"")
     }
 
     func testArrayToTextBoolAndError() {
-        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({TRUE,FALSE})"), .string("{TRUE,FALSE}"))
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({TRUE,FALSE})"), .string("TRUE, FALSE"))
         let e = engine()
         e.setFormula("=1/0", sheet: "Data", at: "C1")
-        XCTAssertEqual(calc(e, "=ARRAYTOTEXT(A1:C1)"), .string("{1,2,#DIV/0!}"),
+        XCTAssertEqual(calc(e, "=ARRAYTOTEXT(A1:C1)"), .string("1, 2, #DIV/0!"),
                        "ô lỗi trong mảng giữ nguyên mã")
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(1/0)"), .error("#DIV/0!"), "lỗi scalar lan truyền")
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(LAMBDA(x,x+1))"), .error("#VALUE!"), "lambda trần")
@@ -4683,7 +4693,7 @@ final class FormulaDynamicArrayTests: XCTestCase {
         let e4 = engine()
         e4.setFormula("=5", sheet: "Data", at: "D1")
         XCTAssertEqual(calc(e4, "=SUM(D1:D5)"), .number(5), "neo vo huong")
-        XCTAssertEqual(calc(e4, "=D2"), .empty, "o rong khong co tran")
+        XCTAssertEqual(calc(e4, "=D2"), .number(0), "o rong khong co tran: o cong thuc thuong tham chieu o trong hien 0 nhu Excel (#11 loi 3)")
         // Tràn từ tên =D1# qua vùng thường (lát 115 + 125).
         let e5 = engine()
         e5.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
@@ -6749,5 +6759,4648 @@ final class FormulaDynamicArrayTests: XCTestCase {
         // Tiêu chí là hằng mảng rỗng chuỗi: không ô rỗng trong A1:A5.
         XCTAssertEqual(cse(e, "=COUNTIF(A1:A5,{\"\",\"x\"})", "AA1:AB1"),
                        [.number(0), .number(2)], "COUNTIF tieu chi chuoi rong: [0,2]")
+    }
+
+    // MARK: M7 lát 176 — SUMIFS/COUNTIFS/MAXIFS/MINIFS/AVERAGEIFS
+    // tiêu chí là mảng/vùng (một hoặc nhiều tiêu chí).
+
+    private func ifsMultiCriteriaArrayEngine() -> FormulaEngine {
+        let e = ifsCriteriaArrayEngine()
+        // C1:C5: 5,25,15,35,45 — vùng tiêu chí thứ hai (toán tử so sánh).
+        for (i, d) in [5.0, 25.0, 15.0, 35.0, 45.0].enumerated() {
+            e.setValue(.number(d), sheet: "Data", at: "C\(i + 1)")
+        }
+        // E1:E3: tiêu chí dạng vùng 3x1 — dùng cho ca lệch hình broadcast.
+        for (i, s) in [">10", ">30", ">0"].enumerated() {
+            e.setValue(.string(s), sheet: "Data", at: "E\(i + 1)")
+        }
+        return e
+    }
+
+    func testIfsMultiCriteriaArray() {
+        let e = ifsMultiCriteriaArrayEngine()
+        // Hai tiêu chí mảng 1x2, ghép theo từng phần tử (Excel 365 tràn).
+        // x&>10: hàng 3 (C=15) -> 1; y&>30: hàng 5 (C=45) -> 1.
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"x\",\"y\"},C1:C5,{\">10\",\">30\"})", "AA1:AB1"),
+                       [.number(1), .number(1)], "COUNTIFS 2 tieu chi mang: [1,1]")
+        XCTAssertEqual(cse(e, "=SUMIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">10\",\">30\"})", "AA1:AB1"),
+                       [.number(30), .number(50)], "SUMIFS 2 tieu chi mang: [30,50]")
+        XCTAssertEqual(calc(e, "=SUM(SUMIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">10\",\">30\"}))"), .number(80),
+                       "SUM SUMIFS 2 tieu chi mang: 30+50")
+        // MAXIFS/MINIFS/AVERAGEIFS: x&>0 -> B {10,30}; y&>10 -> B {20,50}.
+        XCTAssertEqual(cse(e, "=MAXIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">0\",\">10\"})", "AA1:AB1"),
+                       [.number(30), .number(50)], "MAXIFS 2 tieu chi mang: [30,50]")
+        XCTAssertEqual(cse(e, "=MINIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">0\",\">10\"})", "AA1:AB1"),
+                       [.number(10), .number(20)], "MINIFS 2 tieu chi mang: [10,20]")
+        XCTAssertEqual(cse(e, "=AVERAGEIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">0\",\">10\"})", "AA1:AB1"),
+                       [.number(20), .number(35)], "AVERAGEIFS 2 tieu chi mang: [20,35]")
+        // Broadcast: tiêu chí 1 1x2, tiêu chí 2 2x1 -> lưới 2x2 (hàng: tiêu chí 2).
+        // (x,>10)=1,(y,>10)=2,(x,>30)=0,(y,>30)=1.
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"x\",\"y\"},C1:C5,{\">10\";\">30\"})", "AA1:AB2"),
+                       [.number(1), .number(2), .number(0), .number(1)],
+                       "COUNTIFS broadcast 1x2 x 2x1: [[1,2],[0,1]]")
+        XCTAssertEqual(cse(e, "=SUMIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">10\";\">30\"})", "AA1:AB2"),
+                       [.number(30), .number(70), .number(0), .number(50)],
+                       "SUMIFS broadcast 1x2 x 2x1: [[30,70],[0,50]]")
+        XCTAssertEqual(calc(e, "=SUMIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">10\";\">30\"})"), .number(30),
+                       "SUMIFS broadcast o don: goc tren-trai")
+        // Chỉ một tiêu chí là mảng, tiêu chí còn lại vô hướng.
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"x\",\"y\"},C1:C5,\">10\")", "AA1:AB1"),
+                       [.number(1), .number(2)], "COUNTIFS 1 tieu chi mang + 1 vo huong: [1,2]")
+        XCTAssertEqual(cse(e, "=SUMIFS(B1:B5,A1:A5,\"x\",C1:C5,{\">10\",\">30\"})", "AA1:AB1"),
+                       [.number(30), .number(0)], "SUMIFS 1 vo huong + 1 tieu chi mang: [30,0]")
+        // Tiêu chí 2 chiều 2x2, tiêu chí còn lại vô hướng.
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"x\",\"y\";\"z\",\"w\"},C1:C5,\">0\")", "AA1:AB2"),
+                       [.number(2), .number(2), .number(1), .number(0)],
+                       "COUNTIFS tieu chi mang 2x2: [[2,2],[1,0]]")
+        // Tiêu chí là vùng (D1:D2) + hằng mảng: D1:D2 dọc 2x1, hằng ngang
+        // 1x2 -> broadcast 2x2 (x/>10, x/>30, y/>10, y/>30): COUNTIFS
+        // {1,0;2,1} tổng 4; SUMIFS {30,0;70,50} tổng 150.
+        XCTAssertEqual(calc(e, "=SUM(COUNTIFS(A1:A5,D1:D2,C1:C5,{\">10\",\">30\"}))"), .number(4),
+                       "SUM COUNTIFS tieu chi vung + mang: 1+0+2+1")
+        XCTAssertEqual(calc(e, "=SUM(SUMIFS(B1:B5,A1:A5,D1:D2,C1:C5,{\">10\",\">30\"}))"), .number(150),
+                       "SUM SUMIFS tieu chi vung + mang: 30+0+70+50")
+        // Trong CSE, vùng dọc ánh xạ theo ô còn hằng ngang 1x2 gập về góc
+        // trên-trái ở hàng 2 (quy ước CSE có sẵn) -> [1,2] / [30,70].
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,D1:D2,C1:C5,{\">10\",\">30\"})", "AA1:AA2"),
+                       [.number(1), .number(2)], "COUNTIFS tieu chi vung + mang trong CSE: [1,2]")
+        XCTAssertEqual(cse(e, "=SUMIFS(B1:B5,A1:A5,D1:D2,C1:C5,{\">10\",\">30\"})", "AA1:AA2"),
+                       [.number(30), .number(70)], "SUMIFS tieu chi vung + mang trong CSE: [30,70]")
+        // Tiêu chí là tràn (neo F1#).
+        e.setFormula("={\"x\";\"y\"}", sheet: "Data", at: "F1")
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,F1#,C1:C5,\">0\")", "AA1:AA2"),
+                       [.number(2), .number(2)], "COUNTIFS tieu chi tran: [2,2]")
+        XCTAssertEqual(calc(e, "=SUM(COUNTIFS(A1:A5,F1#,C1:C5,\">0\"))"), .number(4),
+                       "SUM COUNTIFS tieu chi tran")
+        // Ký tự đại diện + không phân biệt hoa/thường, từng phần tử.
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"x*\",\"?\"},C1:C5,{\">0\",\">0\"})", "AA1:AB1"),
+                       [.number(2), .number(5)], "COUNTIFS tieu chi dai dien: [2,5]")
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"X\",\"Y\"},C1:C5,{\">10\",\">30\"})", "AA1:AB1"),
+                       [.number(1), .number(1)], "COUNTIFS khong phan biet hoa/thuong")
+        // Qua LET/LAMBDA giữ nguyên.
+        XCTAssertEqual(calc(e, "=LET(c,{\"x\",\"y\"},SUM(COUNTIFS(A1:A5,c,C1:C5,{\">10\",\">30\"})))"), .number(2),
+                       "COUNTIFS tieu chi mang qua LET")
+        XCTAssertEqual(calc(e, "=LAMBDA(c,SUM(COUNTIFS(A1:A5,c,C1:C5,{\">10\",\">30\"})))({\"x\",\"y\"})"), .number(2),
+                       "COUNTIFS tieu chi mang qua LAMBDA")
+    }
+
+    func testIfsMultiCriteriaArrayErrors() {
+        let e = ifsMultiCriteriaArrayEngine()
+        // Lỗi chỉ ở phần tử đó: "w" không khớp ô nào.
+        XCTAssertEqual(cse(e, "=AVERAGEIFS(B1:B5,A1:A5,{\"x\",\"w\"},C1:C5,{\">0\",\">0\"})", "AA1:AB1"),
+                       [.number(20), .error("#DIV/0!")], "AVERAGEIFS tieu chi khong khop: [20,#DIV/0!]")
+        XCTAssertEqual(cse(e, "=MAXIFS(B1:B5,A1:A5,{\"x\",\"w\"},C1:C5,{\">0\",\">0\"})", "AA1:AB1"),
+                       [.number(30), .number(0)], "MAXIFS tieu chi khong khop: [30,0]")
+        XCTAssertEqual(calc(e, "=SUM(AVERAGEIFS(B1:B5,A1:A5,{\"x\",\"w\"},C1:C5,{\">0\",\">0\"}))"),
+                       .error("#DIV/0!"), "SUM AVERAGEIFS lan loi phan tu")
+        // Vùng tổng có lỗi ở ô được khớp thì lan cho phần tử đó.
+        e.setValue(.error("#N/A"), sheet: "Data", at: "B3")
+        XCTAssertEqual(cse(e, "=SUMIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">10\",\">30\"})", "AA1:AB1"),
+                       [.error("#N/A"), .number(50)], "SUMIFS o tong loi: [#N/A,50]")
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"x\",\"y\"},C1:C5,{\">10\",\">30\"})", "AA1:AB1"),
+                       [.number(1), .number(1)], "COUNTIFS khong dung vung tong nen khong lan loi")
+        // Thiếu/thừa đối số -> #VALUE! như đường vô hướng.
+        XCTAssertEqual(calc(e, "=COUNTIFS(A1:A5)"), .error("#VALUE!"), "COUNTIFS thieu doi so")
+        XCTAssertEqual(calc(e, "=COUNTIFS(A1:A5,\"x\",B1:B5)"), .error("#VALUE!"), "COUNTIFS cap le")
+        XCTAssertEqual(calc(e, "=SUMIFS(B1:B5)"), .error("#VALUE!"), "SUMIFS thieu doi so")
+        XCTAssertEqual(calc(e, "=SUMIFS(B1:B5,A1:A5)"), .error("#VALUE!"), "SUMIFS thieu cap tieu chi")
+        XCTAssertEqual(calc(e, "=MAXIFS(B1:B5,A1:A5,\"x\",C1:C5)"), .error("#VALUE!"), "MAXIFS cap le")
+        // Hai tiêu chí mảng lệch hình không broadcast được (2x1 vs 3x1) -> #VALUE!.
+        XCTAssertEqual(calc(e, "=COUNTIFS(A1:A5,D1:D2,C1:C5,E1:E3)"), .error("#VALUE!"),
+                       "COUNTIFS tieu chi lech hinh: #VALUE!")
+        XCTAssertEqual(calc(e, "=SUMIFS(B1:B5,A1:A5,D1:D2,C1:C5,E1:E3)"), .error("#VALUE!"),
+                       "SUMIFS tieu chi lech hinh: #VALUE!")
+        // Tiêu chí là giá trị lỗi (chuỗi "#N/A" khớp ô lỗi; hằng mảng không
+        // chứa được lời gọi hàm như NA()): không ô lỗi trong A1:A5.
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"x\",\"#N/A\"},C1:C5,{\">0\",\">0\"})", "AA1:AB1"),
+                       [.number(2), .number(0)], "COUNTIFS tieu chi loi: [2,0]")
+    }
+
+    func testIfsMultiCriteriaArrayControls() {
+        let e = ifsMultiCriteriaArrayEngine()
+        // Tiêu chí vô hướng giữ nguyên hành vi cũ.
+        XCTAssertEqual(calc(e, "=COUNTIFS(A1:A5,\"x\",C1:C5,\">10\")"), .number(1), "COUNTIFS vo huong")
+        XCTAssertEqual(calc(e, "=SUMIFS(B1:B5,A1:A5,\"x\",C1:C5,\">10\")"), .number(30), "SUMIFS vo huong")
+        XCTAssertEqual(calc(e, "=MAXIFS(B1:B5,A1:A5,\"y\",C1:C5,\">10\")"), .number(50), "MAXIFS vo huong")
+        XCTAssertEqual(calc(e, "=MINIFS(B1:B5,A1:A5,\"y\",C1:C5,\">10\")"), .number(20), "MINIFS vo huong")
+        XCTAssertEqual(calc(e, "=AVERAGEIFS(B1:B5,A1:A5,\"x\",C1:C5,\">0\")"), .number(20), "AVERAGEIFS vo huong")
+        // Tiêu chí mảng 1x1 -> đường vô hướng cũ.
+        XCTAssertEqual(calc(e, "=COUNTIFS(A1:A5,{\"x\"},C1:C5,\">10\")"), .number(1), "COUNTIFS tieu chi mang 1x1")
+        XCTAssertEqual(calc(e, "=SUMIFS(B1:B5,A1:A5,{\"x\"},C1:C5,\">10\")"), .number(30), "SUMIFS tieu chi mang 1x1")
+        // Trong CSE, mỗi ô ánh xạ một phần tử tiêu chí (quy ước CSE có sẵn).
+        XCTAssertEqual(cse(e, "=COUNTIFS(A1:A5,{\"x\",\"y\"},C1:C5,{\">10\",\">30\"})", "AA1:AB1"),
+                       [.number(1), .number(1)], "COUNTIFS tieu chi mang trong CSE: [1,1]")
+        XCTAssertEqual(cse(e, "=SUMIFS(B1:B5,A1:A5,{\"x\",\"y\"},C1:C5,{\">10\";\">30\"})", "AA1:AB2"),
+                       [.number(30), .number(70), .number(0), .number(50)],
+                       "SUMIFS broadcast trong CSE: [[30,70],[0,50]]")
+    }
+
+    // MARK: M7 lát 177 — họ D* với field là mảng/vùng/tràn (Excel 365 tràn)
+    // + tiêu chí là mảng (hằng mảng đã chạy qua grid — khóa hồi quy) / vùng tràn.
+
+    /// Bảng database dùng chung cho nhóm D* (khớp fixture golden batch 8):
+    /// A1:E8 Tree/Height/Age/Yield/Profit; hàng Apple 2,5,7; Pear 3,6,8;
+    /// Cherry 4. Tiêu chí: G1:G2 Tree=Apple; G4:G6 Tree=Pear/Cherry;
+    /// J1:K3 Tree/Height Apple/>15, Pear/<10; G8:H9 Height/Age >12/<20.
+    private func dbArrayEngine() -> FormulaEngine {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        let cells: [String: CellValue] = [
+            "A1": .string("Tree"), "B1": .string("Height"), "C1": .string("Age"),
+            "D1": .string("Yield"), "E1": .string("Profit"),
+            "G1": .string("Tree"), "H1": .string("Height"),
+            "J1": .string("Tree"), "K1": .string("Height"),
+            "M1": .string("Tree"), "P1": .string("Tree"),
+            "A2": .string("Apple"), "B2": .number(18), "C2": .number(20),
+            "D2": .number(14), "E2": .number(105),
+            "G2": .string("Apple"), "H2": .string(">10"),
+            "J2": .string("Apple"), "K2": .string(">15"),
+            "M2": .string("A*"), "P2": .string("="),
+            "A3": .string("Pear"), "B3": .number(12), "C3": .number(12),
+            "D3": .number(10), "E3": .number(96),
+            "J3": .string("Pear"), "K3": .string("<10"),
+            "A4": .string("Cherry"), "B4": .number(13), "C4": .number(14),
+            "D4": .number(9), "E4": .number(105),
+            "G4": .string("Tree"), "G5": .string("Pear"), "G6": .string("Cherry"),
+            "A5": .string("Apple"), "B5": .number(14), "C5": .number(15),
+            "D5": .number(10), "E5": .number(75),
+            "A6": .string("Pear"), "B6": .number(9), "C6": .number(8),
+            "D6": .number(8), "E6": .number(77),
+            "A7": .string("Apple"), "B7": .number(8), "C7": .number(9),
+            "D7": .number(6), "E7": .number(45),
+            "A8": .string("Pear"), "B8": .number(9), "C8": .number(8),
+            "D8": .number(7), "E8": .number(50),
+            "G8": .string("Height"), "H8": .string("Age"),
+            "G9": .string(">12"), "H9": .string("<20"),
+            // Vùng field: Z1:Z2 tên cột; W1:W2 chỉ số cột; Y1:Y2 có ô lỗi.
+            "Z1": .string("Yield"), "Z2": .string("Profit"),
+            "W1": .number(4), "W2": .number(5),
+            "Y1": .string("Yield"), "Y2": .error("#N/A"),
+        ]
+        for (k, v) in cells { e.setValue(v, sheet: "Data", at: k) }
+        // Neo tràn: F1 = bảng tiêu chí {"Tree";"Apple"}; T1 = field {"Yield","Profit"}
+        // (đặt ở cột T vì neo tràn I1:J1 sẽ chặn bởi J1="Tree" -> #SPILL!).
+        e.setFormula("={\"Tree\";\"Apple\"}", sheet: "Data", at: "F1")
+        e.setFormula("={\"Yield\",\"Profit\"}", sheet: "Data", at: "T1")
+        return e
+    }
+
+    func testDbFieldArray() {
+        let e = dbArrayEngine()
+        // Field là hằng mảng ngang: Apple Yield {14,10,6}, Profit {105,75,45}.
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(30), .number(225)], "DSUM field mang: [30,225]")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{4,5},G1:G2)", "AA1:AB1"),
+                       [.number(30), .number(225)], "DSUM field mang so: [30,225]")
+        XCTAssertEqual(cse(e, "=DCOUNT(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(3), .number(3)], "DCOUNT field mang: [3,3]")
+        XCTAssertEqual(cse(e, "=DCOUNTA(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(3), .number(3)], "DCOUNTA field mang: [3,3]")
+        XCTAssertEqual(cse(e, "=DAVERAGE(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(10), .number(75)], "DAVERAGE field mang: [10,75]")
+        XCTAssertEqual(cse(e, "=DMAX(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(14), .number(105)], "DMAX field mang: [14,105]")
+        XCTAssertEqual(cse(e, "=DMIN(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(6), .number(45)], "DMIN field mang: [6,45]")
+        XCTAssertEqual(cse(e, "=DPRODUCT(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(840), .number(354375)], "DPRODUCT field mang: [840,354375]")
+        XCTAssertEqual(cse(e, "=DVAR(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(16), .number(900)], "DVAR field mang: [16,900]")
+        XCTAssertEqual(cse(e, "=DVARP(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(32.0 / 3.0), .number(600)], "DVARP field mang: [32/3,600]")
+        XCTAssertEqual(cse(e, "=DSTDEV(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(4), .number(30)], "DSTDEV field mang: [4,30]")
+        XCTAssertEqual(cse(e, "=DSTDEVP(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number((32.0 / 3.0).squareRoot()), .number(600.0.squareRoot())],
+                       "DSTDEVP field mang")
+        // DGET: tiêu chí chỉ khớp 1 hàng (Cherry, Height>10) -> {9,105}.
+        XCTAssertEqual(cse(e, "=DGET(A1:E8,{\"Yield\",\"Profit\"},{\"Tree\",\"Height\";\"Cherry\",\">10\"})", "AA1:AB1"),
+                       [.number(9), .number(105)], "DGET field mang 1 hang: [9,105]")
+        // Field là vùng (dọc) / vùng số / tràn ngang.
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,Z1:Z2,G1:G2)", "AA1:AA2"),
+                       [.number(30), .number(225)], "DSUM field vung doc: [30,225]")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,W1:W2,G1:G2)", "AA1:AA2"),
+                       [.number(30), .number(225)], "DSUM field vung so: [30,225]")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,T1#,G1:G2)", "AA1:AB1"),
+                       [.number(30), .number(225)], "DSUM field tran: [30,225]")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,TRANSPOSE({\"Yield\",\"Profit\"}),G1:G2)", "AA1:AA2"),
+                       [.number(30), .number(225)], "DSUM field TRANSPOSE: [30,225]")
+        // Field mảng 2x2 -> lưới 2x2 (hàng: Yield/Profit rồi Age/Height).
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"Yield\",\"Profit\";\"Age\",\"Height\"},G1:G2)", "AA1:AB2"),
+                       [.number(30), .number(225), .number(44), .number(40)],
+                       "DSUM field mang 2x2: [[30,225],[44,40]]")
+        XCTAssertEqual(calc(e, "=SUM(DSUM(A1:E8,{\"Yield\",\"Profit\"},G1:G2))"), .number(255),
+                       "SUM DSUM field mang: 30+225")
+        XCTAssertEqual(calc(e, "=SUM(DSUM(A1:E8,{\"Yield\",\"Profit\";\"Age\",\"Height\"},G1:G2))"), .number(339),
+                       "SUM DSUM field mang 2x2")
+        XCTAssertEqual(calc(e, "=ROWS(DSUM(A1:E8,{\"Yield\",\"Profit\";\"Age\",\"Height\"},G1:G2))"), .number(2),
+                       "ROWS DSUM field mang 2x2")
+        XCTAssertEqual(calc(e, "=COLUMNS(DSUM(A1:E8,{\"Yield\",\"Profit\"},G1:G2))"), .number(2),
+                       "COLUMNS DSUM field mang ngang")
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,{\"Yield\",\"Profit\"},G1:G2)"), .number(30),
+                       "DSUM field mang o don: goc tren-trai")
+        // Không phân biệt hoa/thường ở tên cột field.
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"yield\",\"PROFIT\"},G1:G2)", "AA1:AB1"),
+                       [.number(30), .number(225)], "DSUM field mang khong phan biet hoa/thuong")
+        // Tiêu chí khác nhau vẫn tính theo từng field.
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"Yield\",\"Profit\"},J1:K3)", "AA1:AB1"),
+                       [.number(29), .number(232)], "DSUM field mang tieu chi J1:K3: [29,232]")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"Yield\",\"Age\"},G8:H9)", "AA1:AB1"),
+                       [.number(19), .number(29)], "DSUM field mang tieu chi G8:H9: [19,29]")
+        // Qua LET/LAMBDA giữ nguyên.
+        XCTAssertEqual(calc(e, "=LET(f,{\"Yield\",\"Profit\"},SUM(DSUM(A1:E8,f,G1:G2)))"), .number(255),
+                       "DSUM field mang qua LET")
+        XCTAssertEqual(calc(e, "=LAMBDA(f,SUM(DSUM(A1:E8,f,G1:G2)))({\"Yield\",\"Profit\"})"), .number(255),
+                       "DSUM field mang qua LAMBDA")
+    }
+
+    func testDbFieldArrayErrors() {
+        let e = dbArrayEngine()
+        // Lỗi chỉ ở phần tử đó: tên cột không có / chỉ số ngoài khoảng / 0.
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"Yield\",\"Nope\"},G1:G2)", "AA1:AB1"),
+                       [.number(30), .error("#VALUE!")], "DSUM field ten la: [30,#VALUE!]")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{4,99},G1:G2)", "AA1:AB1"),
+                       [.number(30), .error("#VALUE!")], "DSUM field chi so ngoai khoang: [30,#VALUE!]")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{0,4},G1:G2)", "AA1:AB1"),
+                       [.error("#VALUE!"), .number(30)], "DSUM field chi so 0: [#VALUE!,30]")
+        XCTAssertEqual(calc(e, "=SUM(DSUM(A1:E8,{\"Yield\",\"Nope\"},G1:G2))"), .error("#VALUE!"),
+                       "SUM DSUM field loi lan truyen")
+        // Lỗi trong vùng field lan nguyên vẹn cho phần tử đó.
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,Y1:Y2,G1:G2)", "AA1:AA2"),
+                       [.number(30), .error("#N/A")], "DSUM field vung co loi: [30,#N/A]")
+        // DGET: nhiều hàng khớp -> #NUM! từng phần tử; không hàng nào -> #VALUE!.
+        XCTAssertEqual(cse(e, "=DGET(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.error("#NUM!"), .error("#NUM!")], "DGET field mang nhieu hang: [#NUM!,#NUM!]")
+        XCTAssertEqual(calc(e, "=SUM(DGET(A1:E8,{\"Yield\",\"Profit\"},G1:G2))"), .error("#NUM!"),
+                       "SUM DGET field mang nhieu hang")
+        XCTAssertEqual(cse(e, "=DGET(A1:E8,{\"Yield\",\"Profit\"},{\"Tree\";\"Zz\"})", "AA1:AB1"),
+                       [.error("#VALUE!"), .error("#VALUE!")], "DGET field mang 0 hang: [#VALUE!,#VALUE!]")
+        // DAVERAGE không có số nào khớp -> #DIV/0! từng phần tử.
+        XCTAssertEqual(cse(e, "=DAVERAGE(A1:E8,{\"Yield\",\"Profit\"},{\"Tree\";\"Zz\"})", "AA1:AB1"),
+                       [.error("#DIV/0!"), .error("#DIV/0!")], "DAVERAGE field mang 0 hang: [#DIV/0!,#DIV/0!]")
+        // DVAR mẫu chỉ 1 hàng khớp -> #DIV/0! (DGET 1 hàng vẫn có giá trị).
+        XCTAssertEqual(cse(e, "=DVAR(A1:E8,{\"Yield\",\"Profit\"},{\"Tree\",\"Height\";\"Cherry\",\">10\"})", "AA1:AB1"),
+                       [.error("#DIV/0!"), .error("#DIV/0!")], "DVAR field mang 1 hang: [#DIV/0!,#DIV/0!]")
+        XCTAssertEqual(cse(e, "=DVARP(A1:E8,{\"Yield\",\"Profit\"},{\"Tree\",\"Height\";\"Cherry\",\">10\"})", "AA1:AB1"),
+                       [.number(0), .number(0)], "DVARP field mang 1 hang: [0,0]")
+        // Thiếu/thừa đối số -> #VALUE! như đường vô hướng.
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,\"Yield\")"), .error("#VALUE!"), "DSUM thieu doi so")
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,\"Yield\",G1:G2,1)"), .error("#VALUE!"), "DSUM thua doi so")
+        XCTAssertEqual(calc(e, "=DGET(A1:E8)"), .error("#VALUE!"), "DGET thieu doi so")
+    }
+
+    func testDbFieldArrayControls() {
+        let e = dbArrayEngine()
+        // Field vô hướng giữ nguyên hành vi cũ.
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,\"Yield\",G1:G2)"), .number(30), "DSUM vo huong")
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,4,G1:G2)"), .number(30), "DSUM field so vo huong")
+        XCTAssertEqual(calc(e, "=DGET(A1:E8,\"Yield\",{\"Tree\",\"Height\";\"Cherry\",\">10\"})"), .number(9),
+                       "DGET tieu chi mang vo huong")
+        // Field mảng 1x1 -> đường vô hướng cũ.
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,{\"Yield\"},G1:G2)"), .number(30), "DSUM field mang 1x1")
+        // Tiêu chí là hằng mảng (đã chạy qua grid — khóa hồi quy, khớp probe LO).
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,\"Yield\",{\"Tree\";\"Apple\"})"), .number(30),
+                       "DSUM tieu chi hang mang 1 cot")
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,\"Yield\",{\"Tree\";\"Apple\";\"Pear\"})"), .number(55),
+                       "DSUM tieu chi hang mang OR")
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,\"Profit\",{\"Tree\",\"Height\";\"Apple\",\">10\"})"), .number(180),
+                       "DSUM tieu chi hang mang 2 cot")
+        XCTAssertEqual(calc(e, "=DCOUNT(A1:E8,\"Yield\",{\"Tree\";\"Apple\"})"), .number(3),
+                       "DCOUNT tieu chi hang mang")
+        XCTAssertEqual(calc(e, "=DAVERAGE(A1:E8,\"Yield\",{\"Tree\";\"Apple\"})"), .number(10),
+                       "DAVERAGE tieu chi hang mang")
+        // Tiêu chí là vùng tràn (neo F1#) và kết quả hàm mảng động.
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,\"Yield\",F1#)"), .number(30), "DSUM tieu chi tran F1#")
+        XCTAssertEqual(calc(e, "=DSUM(A1:E8,\"Yield\",TRANSPOSE({\"Tree\",\"Apple\"}))"), .number(30),
+                       "DSUM tieu chi TRANSPOSE")
+        // Field mảng + tiêu chí mảng cùng lúc.
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"Yield\",\"Profit\"},{\"Tree\";\"Apple\"})", "AA1:AB1"),
+                       [.number(30), .number(225)], "DSUM field mang + tieu chi mang")
+        // Trong CSE, field mảng ánh xạ theo ô (đường cũ), tiêu chí mảng giữ nguyên bảng.
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"Yield\",\"Profit\"},G1:G2)", "AA1:AB1"),
+                       [.number(30), .number(225)], "DSUM field mang trong CSE: [30,225]")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,{\"Yield\",\"Profit\";\"Age\",\"Height\"},G1:G2)", "AA1:AB2"),
+                       [.number(30), .number(225), .number(44), .number(40)],
+                       "DSUM field mang 2x2 trong CSE")
+        XCTAssertEqual(cse(e, "=DSUM(A1:E8,\"Yield\",{\"Tree\";\"Apple\"})", "AA1:AA2"),
+                       [.number(30), .number(30)], "DSUM tieu chi mang trong CSE: [30,30]")
+    }
+
+    // MARK: M7 lát 179 — LARGE/SMALL/PERCENTILE/QUARTILE với k/quart là
+    // mảng/vùng/tràn (Excel 365 tràn). Dữ liệu A1:A8 = 5,3,9,1,7,4,8,2
+    // (đã sắp: 1,2,3,4,5,7,8,9); k vùng B1:B3 = 1,2,3; k phân vị
+    // C1:C3 = 0.25,0.5,0.75; D1:D2 = 2,#N/A; F1 neo tràn ={1,2,3};
+    // A9/A10 là chữ/logic trong vùng dữ liệu (bị bỏ qua như Excel).
+
+    /// Dữ liệu dùng chung cho nhóm thống kê thứ hạng k/quart mảng.
+    private func orderStatsKEngine() -> FormulaEngine {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        for (i, v) in [5.0, 3, 9, 1, 7, 4, 8, 2].enumerated() {
+            e.setValue(.number(v), sheet: "Data", at: "A\(i + 1)")
+        }
+        e.setValue(.number(1), sheet: "Data", at: "B1")
+        e.setValue(.number(2), sheet: "Data", at: "B2")
+        e.setValue(.number(3), sheet: "Data", at: "B3")
+        e.setValue(.number(0.25), sheet: "Data", at: "C1")
+        e.setValue(.number(0.5), sheet: "Data", at: "C2")
+        e.setValue(.number(0.75), sheet: "Data", at: "C3")
+        e.setValue(.number(2), sheet: "Data", at: "D1")
+        e.setValue(.error("#N/A"), sheet: "Data", at: "D2")
+        e.setValue(.string("x"), sheet: "Data", at: "A9")
+        e.setValue(.bool(true), sheet: "Data", at: "A10")
+        e.setFormula("={1,2,3}", sheet: "Data", at: "F1")
+        return e
+    }
+
+    func testOrderStatsKArray() {
+        let e = orderStatsKEngine()
+        // SMALL/LARGE với k là hằng mảng ngang.
+        XCTAssertEqual(cse(e, "=SMALL(A1:A8,{1,2,3})", "AA1:AC1"),
+                       [.number(1), .number(2), .number(3)], "SMALL k mang: [1,2,3]")
+        XCTAssertEqual(cse(e, "=LARGE(A1:A8,{1,2,3})", "AA1:AC1"),
+                       [.number(9), .number(8), .number(7)], "LARGE k mang: [9,8,7]")
+        // k là vùng (dọc) / neo tràn / TRANSPOSE.
+        XCTAssertEqual(cse(e, "=SMALL(A1:A8,B1:B3)", "AA1:AA3"),
+                       [.number(1), .number(2), .number(3)], "SMALL k vung doc: [1,2,3]")
+        XCTAssertEqual(cse(e, "=LARGE(A1:A8,B1:B3)", "AA1:AA3"),
+                       [.number(9), .number(8), .number(7)], "LARGE k vung doc: [9,8,7]")
+        XCTAssertEqual(cse(e, "=SMALL(A1:A8,F1#)", "AA1:AC1"),
+                       [.number(1), .number(2), .number(3)], "SMALL k tran F1#: [1,2,3]")
+        XCTAssertEqual(cse(e, "=LARGE(A1:A8,TRANSPOSE({1,2,3}))", "AA1:AA3"),
+                       [.number(9), .number(8), .number(7)], "LARGE k TRANSPOSE: [9,8,7]")
+        // k mảng 2x2 -> lưới 2x2.
+        XCTAssertEqual(cse(e, "=SMALL(A1:A8,{1,2;3,4})", "AA1:AB2"),
+                       [.number(1), .number(2), .number(3), .number(4)],
+                       "SMALL k mang 2x2: [[1,2],[3,4]]")
+        XCTAssertEqual(cse(e, "=LARGE(A1:A8,{1,2;3,4})", "AA1:AB2"),
+                       [.number(9), .number(8), .number(7), .number(5)],
+                       "LARGE k mang 2x2: [[9,8],[7,5]]")
+        // PERCENTILE/QUARTILE với k/quart là mảng.
+        XCTAssertEqual(cse(e, "=PERCENTILE.INC(A1:A8,{0,0.5,1})", "AA1:AC1"),
+                       [.number(1), .number(4.5), .number(9)],
+                       "PERCENTILE.INC k mang: [1,4.5,9]")
+        XCTAssertEqual(cse(e, "=PERCENTILE(A1:A8,{0,0.5,1})", "AA1:AC1"),
+                       [.number(1), .number(4.5), .number(9)],
+                       "PERCENTILE k mang: [1,4.5,9]")
+        XCTAssertEqual(cse(e, "=PERCENTILE.EXC(A1:A8,{0.25,0.5})", "AA1:AB1"),
+                       [.number(2.25), .number(4.5)],
+                       "PERCENTILE.EXC k mang: [2.25,4.5]")
+        XCTAssertEqual(cse(e, "=PERCENTILE.EXC(A1:A8,C1:C3)", "AA1:AA3"),
+                       [.number(2.25), .number(4.5), .number(7.75)],
+                       "PERCENTILE.EXC k vung: [2.25,4.5,7.75]")
+        XCTAssertEqual(cse(e, "=QUARTILE.INC(A1:A8,{0,1,2,3,4})", "AA1:AE1"),
+                       [.number(1), .number(2.75), .number(4.5), .number(7.25), .number(9)],
+                       "QUARTILE.INC quart mang: [1,2.75,4.5,7.25,9]")
+        XCTAssertEqual(cse(e, "=QUARTILE(A1:A8,{0,1,2,3,4})", "AA1:AE1"),
+                       [.number(1), .number(2.75), .number(4.5), .number(7.25), .number(9)],
+                       "QUARTILE quart mang: [1,2.75,4.5,7.25,9]")
+        XCTAssertEqual(cse(e, "=QUARTILE.EXC(A1:A8,{1,2,3})", "AA1:AC1"),
+                       [.number(2.25), .number(4.5), .number(7.75)],
+                       "QUARTILE.EXC quart mang: [2.25,4.5,7.75]")
+        // Tiêu thụ cả mảng tràn: SUM / ROWS / COLUMNS.
+        XCTAssertEqual(calc(e, "=SUM(SMALL(A1:A8,{1,2,3}))"), .number(6),
+                       "SUM SMALL k mang: 1+2+3")
+        XCTAssertEqual(calc(e, "=SUM(LARGE(A1:A8,{1,2,3}))"), .number(24),
+                       "SUM LARGE k mang: 9+8+7")
+        XCTAssertEqual(calc(e, "=SUM(PERCENTILE.INC(A1:A8,{0,0.5,1}))"), .number(14.5),
+                       "SUM PERCENTILE.INC k mang: 1+4.5+9")
+        XCTAssertEqual(calc(e, "=ROWS(SMALL(A1:A8,{1,2;3,4}))"), .number(2),
+                       "ROWS SMALL k mang 2x2")
+        XCTAssertEqual(calc(e, "=COLUMNS(SMALL(A1:A8,{1,2;3,4}))"), .number(2),
+                       "COLUMNS SMALL k mang 2x2")
+        XCTAssertEqual(calc(e, "=ROWS(PERCENTILE.INC(A1:A8,{0,0.5,1}))"), .number(1),
+                       "ROWS PERCENTILE.INC k mang")
+        XCTAssertEqual(calc(e, "=COLUMNS(QUARTILE.INC(A1:A8,{0,1,2,3,4}))"), .number(5),
+                       "COLUMNS QUARTILE.INC quart mang")
+        // Ô đơn nhận góc trên-trái của mảng tràn.
+        XCTAssertEqual(calc(e, "=SMALL(A1:A8,{1,2,3})"), .number(1),
+                       "SMALL k mang o don: goc tren-trai")
+        // Qua LET/LAMBDA giữ nguyên.
+        XCTAssertEqual(calc(e, "=LET(k,{1,2,3},SUM(SMALL(A1:A8,k)))"), .number(6),
+                       "SMALL k mang qua LET")
+        XCTAssertEqual(calc(e, "=LAMBDA(k,SUM(SMALL(A1:A8,k)))({1,2,3})"), .number(6),
+                       "SMALL k mang qua LAMBDA")
+    }
+
+    func testOrderStatsKArrayErrors() {
+        let e = orderStatsKEngine()
+        // Lỗi chỉ ở phần tử đó: k ngoài khoảng -> #NUM! từng phần tử.
+        XCTAssertEqual(cse(e, "=SMALL(A1:A8,{0,2,9})", "AA1:AC1"),
+                       [.error("#NUM!"), .number(2), .error("#NUM!")],
+                       "SMALL k ngoai khoang: [#NUM!,2,#NUM!]")
+        XCTAssertEqual(cse(e, "=LARGE(A1:A8,{0,2,9})", "AA1:AC1"),
+                       [.error("#NUM!"), .number(8), .error("#NUM!")],
+                       "LARGE k ngoai khoang: [#NUM!,8,#NUM!]")
+        XCTAssertEqual(cse(e, "=PERCENTILE.INC(A1:A8,{-0.1,0.5,1.5})", "AA1:AC1"),
+                       [.error("#NUM!"), .number(4.5), .error("#NUM!")],
+                       "PERCENTILE.INC k ngoai [0,1]: [#NUM!,4.5,#NUM!]")
+        XCTAssertEqual(cse(e, "=PERCENTILE.EXC(A1:A8,{0,0.5,1})", "AA1:AC1"),
+                       [.error("#NUM!"), .number(4.5), .error("#NUM!")],
+                       "PERCENTILE.EXC k 0/1 bi loai: [#NUM!,4.5,#NUM!]")
+        XCTAssertEqual(cse(e, "=QUARTILE.INC(A1:A8,{5,2})", "AA1:AB1"),
+                       [.error("#NUM!"), .number(4.5)],
+                       "QUARTILE.INC quart ngoai 0...4: [#NUM!,4.5]")
+        XCTAssertEqual(cse(e, "=QUARTILE.EXC(A1:A8,{0,2,4})", "AA1:AC1"),
+                       [.error("#NUM!"), .number(4.5), .error("#NUM!")],
+                       "QUARTILE.EXC quart 0/4 bi loai: [#NUM!,4.5,#NUM!]")
+        // k là chữ -> #VALUE! phần tử đó; k là ô lỗi -> lan nguyên vẹn.
+        XCTAssertEqual(cse(e, "=SMALL(A1:A8,{\"x\",2})", "AA1:AB1"),
+                       [.error("#VALUE!"), .number(2)],
+                       "SMALL k chu: [#VALUE!,2]")
+        XCTAssertEqual(cse(e, "=SMALL(A1:A8,D1:D2)", "AA1:AA2"),
+                       [.number(2), .error("#N/A")],
+                       "SMALL k vung co loi: [2,#N/A]")
+        // Lỗi trong mảng lan qua hàm tiêu thụ.
+        XCTAssertEqual(calc(e, "=SUM(SMALL(A1:A8,{0,2,9}))"), .error("#NUM!"),
+                       "SUM SMALL k loi lan truyen")
+        XCTAssertEqual(calc(e, "=SUM(PERCENTILE.INC(A1:A8,{-0.1,0.5}))"), .error("#NUM!"),
+                       "SUM PERCENTILE.INC k loi lan truyen")
+        // Thiếu/thừa đối số -> #VALUE! như đường vô hướng.
+        XCTAssertEqual(calc(e, "=SMALL(A1:A8)"), .error("#VALUE!"), "SMALL thieu doi so")
+        XCTAssertEqual(calc(e, "=SMALL(A1:A8,{1},1)"), .error("#VALUE!"), "SMALL thua doi so")
+        XCTAssertEqual(calc(e, "=PERCENTILE.INC(A1:A8)"), .error("#VALUE!"),
+                       "PERCENTILE.INC thieu doi so")
+    }
+
+    func testOrderStatsKArrayControls() {
+        let e = orderStatsKEngine()
+        // k vô hướng giữ nguyên hành vi cũ.
+        XCTAssertEqual(calc(e, "=SMALL(A1:A8,2)"), .number(2), "SMALL vo huong")
+        XCTAssertEqual(calc(e, "=LARGE(A1:A8,1)"), .number(9), "LARGE vo huong")
+        XCTAssertEqual(calc(e, "=PERCENTILE.INC(A1:A8,0.5)"), .number(4.5),
+                       "PERCENTILE.INC vo huong")
+        XCTAssertEqual(calc(e, "=QUARTILE.INC(A1:A8,2)"), .number(4.5), "QUARTILE.INC vo huong")
+        XCTAssertEqual(calc(e, "=QUARTILE.EXC(A1:A8,2)"), .number(4.5), "QUARTILE.EXC vo huong")
+        // k mảng/vùng 1x1 -> đường vô hướng cũ.
+        XCTAssertEqual(calc(e, "=SMALL(A1:A8,{2})"), .number(2), "SMALL k mang 1x1")
+        XCTAssertEqual(calc(e, "=SMALL(A1:A8,B1)"), .number(1), "SMALL k vung 1x1")
+        // Chữ/logic trong vùng dữ liệu bị bỏ qua (8 số như cũ).
+        XCTAssertEqual(cse(e, "=SMALL(A1:A10,{1,8})", "AA1:AB1"),
+                       [.number(1), .number(9)], "SMALL k mang, du lieu co chu/logic: [1,9]")
+        // Trong CSE, k mảng ánh xạ theo ô (đường cũ).
+        XCTAssertEqual(cse(e, "=SMALL(A1:A8,{1,2,3})", "AA1:AC1"),
+                       [.number(1), .number(2), .number(3)], "SMALL k mang trong CSE: [1,2,3]")
+        XCTAssertEqual(cse(e, "=LARGE(A1:A8,{1,2,3})", "AA1:AC1"),
+                       [.number(9), .number(8), .number(7)], "LARGE k mang trong CSE: [9,8,7]")
+        XCTAssertEqual(cse(e, "=PERCENTILE.INC(A1:A8,{0,0.5,1})", "AA1:AC1"),
+                       [.number(1), .number(4.5), .number(9)],
+                       "PERCENTILE.INC k mang trong CSE: [1,4.5,9]")
+        XCTAssertEqual(cse(e, "=QUARTILE.INC(A1:A8,{0,1,2,3,4})", "AA1:AE1"),
+                       [.number(1), .number(2.75), .number(4.5), .number(7.25), .number(9)],
+                       "QUARTILE.INC quart mang trong CSE")
+        // k vô hướng ngoài khoảng -> #NUM! như cũ.
+        XCTAssertEqual(calc(e, "=SMALL(A1:A8,9)"), .error("#NUM!"), "SMALL k=9 vo huong: #NUM!")
+        XCTAssertEqual(calc(e, "=PERCENTILE.INC(A1:A8,1.5)"), .error("#NUM!"),
+                       "PERCENTILE.INC k=1.5 vo huong: #NUM!")
+    }
+
+    // MARK: M7 lát 180 — RANK/RANK.AVG/PERCENTRANK/FORECAST với đối số
+    // giá trị là mảng/vùng/tràn (Excel 365 tràn). Dữ liệu A1:A8 =
+    // 5,3,9,1,7,4,8,2 (đã sắp: 1,2,3,4,5,7,8,9); B1:B3 giá trị cần
+    // xếp hạng = 9,5,1; C1:C6 dữ liệu trùng = 3,3,5,5,5,1; D1:D2 =
+    // 9,#N/A (vùng giá trị có ô lỗi); E1:E4 known_x = 1,2,3,4;
+    // F1:F4 known_y = 2,4,6,8 (đường y = 2x); G1:G2 x dự báo = 5,6;
+    // H1 neo tràn ={9,5,1}; L1:L2 = 5,"x"; K1:K2 = 5,6; A9/A10 là
+    // chữ/logic trong vùng dữ liệu (bị bỏ qua như Excel).
+
+    /// Dữ liệu dùng chung cho nhóm RANK/PERCENTRANK/FORECAST mảng.
+    private func rankForecastEngine() -> FormulaEngine {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        for (i, v) in [5.0, 3, 9, 1, 7, 4, 8, 2].enumerated() {
+            e.setValue(.number(v), sheet: "Data", at: "A\(i + 1)")
+        }
+        e.setValue(.string("x"), sheet: "Data", at: "A9")
+        e.setValue(.bool(true), sheet: "Data", at: "A10")
+        e.setValue(.number(9), sheet: "Data", at: "B1")
+        e.setValue(.number(5), sheet: "Data", at: "B2")
+        e.setValue(.number(1), sheet: "Data", at: "B3")
+        for (i, v) in [3.0, 3, 5, 5, 5, 1].enumerated() {
+            e.setValue(.number(v), sheet: "Data", at: "C\(i + 1)")
+        }
+        e.setValue(.number(9), sheet: "Data", at: "D1")
+        e.setValue(.error("#N/A"), sheet: "Data", at: "D2")
+        for (i, v) in [1.0, 2, 3, 4].enumerated() {
+            e.setValue(.number(v), sheet: "Data", at: "E\(i + 1)")
+        }
+        for (i, v) in [2.0, 4, 6, 8].enumerated() {
+            e.setValue(.number(v), sheet: "Data", at: "F\(i + 1)")
+        }
+        e.setValue(.number(5), sheet: "Data", at: "G1")
+        e.setValue(.number(6), sheet: "Data", at: "G2")
+        e.setFormula("={9,5,1}", sheet: "Data", at: "H1")
+        // J1:J2 tránh dùng: neo H1 tràn ngang H1:J1 nên J1 có giá trị sẽ
+        // chặn tràn (#SPILL!) — xem isSpillBlocked.
+        e.setValue(.number(5), sheet: "Data", at: "L1")
+        e.setValue(.string("x"), sheet: "Data", at: "L2")
+        e.setValue(.number(5), sheet: "Data", at: "K1")
+        e.setValue(.number(6), sheet: "Data", at: "K2")
+        return e
+    }
+
+    func testRankPercentRankForecastArray() {
+        let e = rankForecastEngine()
+        // RANK với number là hằng mảng ngang / bí danh RANK.EQ.
+        XCTAssertEqual(cse(e, "=RANK({9,5,1},A1:A8)", "AA1:AC1"),
+                       [.number(1), .number(4), .number(8)],
+                       "RANK number mang: [1,4,8]")
+        XCTAssertEqual(cse(e, "=RANK.EQ({9,5,1},A1:A8)", "AA1:AC1"),
+                       [.number(1), .number(4), .number(8)],
+                       "RANK.EQ number mang: [1,4,8]")
+        // order = 1: tăng dần.
+        XCTAssertEqual(cse(e, "=RANK({9,5,1},A1:A8,1)", "AA1:AC1"),
+                       [.number(8), .number(5), .number(1)],
+                       "RANK number mang tang dan: [8,5,1]")
+        // number là vùng (dọc) / neo tràn.
+        XCTAssertEqual(cse(e, "=RANK(B1:B3,A1:A8)", "AA1:AA3"),
+                       [.number(1), .number(4), .number(8)],
+                       "RANK number vung doc: [1,4,8]")
+        XCTAssertEqual(cse(e, "=RANK(H1#,A1:A8)", "AA1:AC1"),
+                       [.number(1), .number(4), .number(8)],
+                       "RANK number tran H1#: [1,4,8]")
+        // number mảng 2x2 -> lưới 2x2.
+        XCTAssertEqual(cse(e, "=RANK({9,5;1,3},A1:A8)", "AA1:AB2"),
+                       [.number(1), .number(4), .number(8), .number(6)],
+                       "RANK number mang 2x2: [[1,4],[8,6]]")
+        // RANK.AVG với dữ liệu trùng: 5 chiếm hạng 1,2,3 (tb 2); 3 chiếm
+        // hạng 4,5 (tb 4.5); tăng dần: 5 chiếm 4,5,6 (tb 5), 3 chiếm 2,3
+        // (tb 2.5). RANK thường lấy hạng cao nhất trong nhóm bằng nhau.
+        XCTAssertEqual(cse(e, "=RANK.AVG({5,3},C1:C6)", "AA1:AB1"),
+                       [.number(2), .number(4.5)],
+                       "RANK.AVG trung: [2,4.5]")
+        XCTAssertEqual(cse(e, "=RANK({5,3},C1:C6)", "AA1:AB1"),
+                       [.number(1), .number(4)],
+                       "RANK trung: [1,4]")
+        XCTAssertEqual(cse(e, "=RANK.AVG({5,3},C1:C6,1)", "AA1:AB1"),
+                       [.number(5), .number(2.5)],
+                       "RANK.AVG trung tang dan: [5,2.5]")
+        // PERCENTRANK nâng x: dữ liệu A1:A8 đã sắp 1,2,3,4,5,7,8,9 (n=8).
+        XCTAssertEqual(cse(e, "=PERCENTRANK.INC(A1:A8,{5,4.5,6})", "AA1:AC1"),
+                       [.number(0.571), .number(0.5), .number(0.642)],
+                       "PERCENTRANK.INC x mang: [0.571,0.5,0.642]")
+        XCTAssertEqual(cse(e, "=PERCENTRANK(A1:A8,{5,4.5,6})", "AA1:AC1"),
+                       [.number(0.571), .number(0.5), .number(0.642)],
+                       "PERCENTRANK x mang: [0.571,0.5,0.642]")
+        XCTAssertEqual(cse(e, "=PERCENTRANK.EXC(A1:A8,{5,6})", "AA1:AB1"),
+                       [.number(0.555), .number(0.611)],
+                       "PERCENTRANK.EXC x mang: [0.555,0.611]")
+        XCTAssertEqual(cse(e, "=PERCENTRANK.INC(A1:A8,K1:K2)", "AA1:AA2"),
+                       [.number(0.571), .number(0.642)],
+                       "PERCENTRANK.INC x vung: [0.571,0.642]")
+        XCTAssertEqual(cse(e, "=PERCENTRANK.INC(A1:A8,{5,6},4)", "AA1:AB1"),
+                       [.number(0.5714), .number(0.6428)],
+                       "PERCENTRANK.INC x mang sig 4: [0.5714,0.6428]")
+        // FORECAST nâng x: đường y = 2x (known_y F1:F4, known_x E1:E4).
+        XCTAssertEqual(cse(e, "=FORECAST({5,6},F1:F4,E1:E4)", "AA1:AB1"),
+                       [.number(10), .number(12)],
+                       "FORECAST x mang: [10,12]")
+        XCTAssertEqual(cse(e, "=FORECAST.LINEAR({5,6},F1:F4,E1:E4)", "AA1:AB1"),
+                       [.number(10), .number(12)],
+                       "FORECAST.LINEAR x mang: [10,12]")
+        XCTAssertEqual(cse(e, "=FORECAST(G1:G2,F1:F4,E1:E4)", "AA1:AA2"),
+                       [.number(10), .number(12)],
+                       "FORECAST x vung: [10,12]")
+        XCTAssertEqual(cse(e, "=FORECAST({5,6;7,8},F1:F4,E1:E4)", "AA1:AB2"),
+                       [.number(10), .number(12), .number(14), .number(16)],
+                       "FORECAST x mang 2x2: [[10,12],[14,16]]")
+        // Tiêu thụ cả mảng tràn: SUM / ROWS / COLUMNS.
+        XCTAssertEqual(calc(e, "=SUM(RANK({9,5,1},A1:A8))"), .number(13),
+                       "SUM RANK number mang: 1+4+8")
+        XCTAssertEqual(calc(e, "=SUM(FORECAST({5,6},F1:F4,E1:E4))"), .number(22),
+                       "SUM FORECAST x mang: 10+12")
+        XCTAssertEqual(calc(e, "=SUM(PERCENTRANK.INC(A1:A8,{5,6}))"), .number(1.213),
+                       "SUM PERCENTRANK.INC x mang: 0.571+0.642")
+        XCTAssertEqual(calc(e, "=ROWS(RANK({9,5;1,3},A1:A8))"), .number(2),
+                       "ROWS RANK number mang 2x2")
+        XCTAssertEqual(calc(e, "=COLUMNS(RANK({9,5;1,3},A1:A8))"), .number(2),
+                       "COLUMNS RANK number mang 2x2")
+        XCTAssertEqual(calc(e, "=ROWS(FORECAST({5,6;7,8},F1:F4,E1:E4))"), .number(2),
+                       "ROWS FORECAST x mang 2x2")
+        // Ô đơn nhận góc trên-trái của mảng tràn.
+        XCTAssertEqual(calc(e, "=RANK({9,5,1},A1:A8)"), .number(1),
+                       "RANK number mang o don: goc tren-trai")
+        XCTAssertEqual(calc(e, "=FORECAST({5,6},F1:F4,E1:E4)"), .number(10),
+                       "FORECAST x mang o don: goc tren-trai")
+        // Qua LET/LAMBDA giữ nguyên.
+        XCTAssertEqual(calc(e, "=LET(v,{9,5,1},SUM(RANK(v,A1:A8)))"), .number(13),
+                       "RANK number mang qua LET")
+        XCTAssertEqual(calc(e, "=LAMBDA(v,SUM(RANK(v,A1:A8)))({9,5,1})"), .number(13),
+                       "RANK number mang qua LAMBDA")
+        XCTAssertEqual(calc(e, "=LET(x,{5,6},SUM(FORECAST(x,F1:F4,E1:E4)))"), .number(22),
+                       "FORECAST x mang qua LET")
+    }
+
+    func testRankPercentRankForecastArrayErrors() {
+        let e = rankForecastEngine()
+        // Lỗi chỉ ở phần tử đó: giá trị không có trong danh sách -> #N/A.
+        XCTAssertEqual(cse(e, "=RANK({9,10,1},A1:A8)", "AA1:AC1"),
+                       [.number(1), .error("#N/A"), .number(8)],
+                       "RANK gia tri ngoai danh sach: [1,#N/A,8]")
+        XCTAssertEqual(cse(e, "=RANK.AVG({5,4},C1:C6)", "AA1:AB1"),
+                       [.number(2), .error("#N/A")],
+                       "RANK.AVG gia tri ngoai danh sach: [2,#N/A]")
+        // number là chữ -> #VALUE! phần tử đó; number là ô lỗi -> lan.
+        XCTAssertEqual(cse(e, "=RANK({\"x\",5},A1:A8)", "AA1:AB1"),
+                       [.error("#VALUE!"), .number(4)],
+                       "RANK number chu: [#VALUE!,4]")
+        XCTAssertEqual(cse(e, "=RANK(D1:D2,A1:A8)", "AA1:AA2"),
+                       [.number(1), .error("#N/A")],
+                       "RANK number vung co loi: [1,#N/A]")
+        // x ngoài [min, max] -> #N/A từng phần tử.
+        XCTAssertEqual(cse(e, "=PERCENTRANK.INC(A1:A8,{5,0,10})", "AA1:AC1"),
+                       [.number(0.571), .error("#N/A"), .error("#N/A")],
+                       "PERCENTRANK.INC x ngoai [min,max]: [0.571,#N/A,#N/A]")
+        XCTAssertEqual(cse(e, "=PERCENTRANK.EXC(A1:A8,{0,5})", "AA1:AB1"),
+                       [.error("#N/A"), .number(0.555)],
+                       "PERCENTRANK.EXC x ngoai [min,max]: [#N/A,0.555]")
+        // significance < 1 (vô hướng, chung cho mọi phần tử) -> #NUM!.
+        XCTAssertEqual(cse(e, "=PERCENTRANK.INC(A1:A8,{5,6},0)", "AA1:AB1"),
+                       [.error("#NUM!"), .error("#NUM!")],
+                       "PERCENTRANK.INC sig 0: [#NUM!,#NUM!]")
+        // x dự báo là chữ -> #VALUE! phần tử đó.
+        XCTAssertEqual(cse(e, "=FORECAST({5,\"x\"},F1:F4,E1:E4)", "AA1:AB1"),
+                       [.number(10), .error("#VALUE!")],
+                       "FORECAST x chu: [10,#VALUE!]")
+        XCTAssertEqual(cse(e, "=FORECAST(L1:L2,F1:F4,E1:E4)", "AA1:AA2"),
+                       [.number(10), .error("#VALUE!")],
+                       "FORECAST x vung co chu: [10,#VALUE!]")
+        // Lỗi trong mảng lan qua hàm tiêu thụ.
+        XCTAssertEqual(calc(e, "=SUM(RANK({9,10},A1:A8))"), .error("#N/A"),
+                       "SUM RANK number loi lan truyen")
+        XCTAssertEqual(calc(e, "=SUM(PERCENTRANK.INC(A1:A8,{0,5}))"), .error("#N/A"),
+                       "SUM PERCENTRANK.INC x loi lan truyen")
+        XCTAssertEqual(calc(e, "=SUM(FORECAST({5,\"x\"},F1:F4,E1:E4))"), .error("#VALUE!"),
+                       "SUM FORECAST x loi lan truyen")
+        // Thiếu/thừa đối số -> #VALUE! như đường vô hướng.
+        XCTAssertEqual(calc(e, "=RANK(A1:A8)"), .error("#VALUE!"), "RANK thieu doi so")
+        XCTAssertEqual(calc(e, "=RANK(5,A1:A8,1,2)"), .error("#VALUE!"), "RANK thua doi so")
+        XCTAssertEqual(calc(e, "=PERCENTRANK.INC(A1:A8)"), .error("#VALUE!"),
+                       "PERCENTRANK.INC thieu doi so")
+        XCTAssertEqual(calc(e, "=FORECAST(5,F1:F4)"), .error("#VALUE!"), "FORECAST thieu doi so")
+    }
+
+    func testRankPercentRankForecastArrayControls() {
+        let e = rankForecastEngine()
+        // Đối số giá trị vô hướng giữ nguyên hành vi cũ.
+        XCTAssertEqual(calc(e, "=RANK(5,A1:A8)"), .number(4), "RANK vo huong")
+        XCTAssertEqual(calc(e, "=RANK(9,A1:A8,1)"), .number(8), "RANK vo huong tang dan")
+        XCTAssertEqual(calc(e, "=RANK.EQ(5,A1:A8)"), .number(4), "RANK.EQ vo huong")
+        XCTAssertEqual(calc(e, "=RANK.AVG(5,C1:C6)"), .number(2), "RANK.AVG vo huong")
+        XCTAssertEqual(calc(e, "=RANK.AVG(3,C1:C6)"), .number(4.5), "RANK.AVG trung vo huong")
+        XCTAssertEqual(calc(e, "=RANK.AVG(3,C1:C6,1)"), .number(2.5),
+                       "RANK.AVG trung vo huong tang dan")
+        XCTAssertEqual(calc(e, "=PERCENTRANK.INC(A1:A8,5)"), .number(0.571),
+                       "PERCENTRANK.INC vo huong")
+        XCTAssertEqual(calc(e, "=PERCENTRANK(A1:A8,5)"), .number(0.571),
+                       "PERCENTRANK vo huong")
+        XCTAssertEqual(calc(e, "=PERCENTRANK.EXC(A1:A8,5)"), .number(0.555),
+                       "PERCENTRANK.EXC vo huong")
+        XCTAssertEqual(calc(e, "=PERCENTRANK.INC(A1:A8,4.5,4)"), .number(0.5),
+                       "PERCENTRANK.INC vo huong sig 4")
+        XCTAssertEqual(calc(e, "=FORECAST(5,F1:F4,E1:E4)"), .number(10), "FORECAST vo huong")
+        XCTAssertEqual(calc(e, "=FORECAST.LINEAR(6,F1:F4,E1:E4)"), .number(12),
+                       "FORECAST.LINEAR vo huong")
+        // Đối số giá trị mảng/vùng 1x1 -> đường vô hướng cũ.
+        XCTAssertEqual(calc(e, "=RANK({9},A1:A8)"), .number(1), "RANK number mang 1x1")
+        XCTAssertEqual(calc(e, "=RANK(B1,A1:A8)"), .number(1), "RANK number vung 1x1")
+        XCTAssertEqual(calc(e, "=PERCENTRANK.INC(A1:A8,{5})"), .number(0.571),
+                       "PERCENTRANK.INC x mang 1x1")
+        XCTAssertEqual(calc(e, "=FORECAST({5},F1:F4,E1:E4)"), .number(10),
+                       "FORECAST x mang 1x1")
+        // Chữ/logic trong vùng dữ liệu bị bỏ qua (8 số như cũ).
+        XCTAssertEqual(calc(e, "=RANK(5,A1:A10)"), .number(4),
+                       "RANK vo huong, du lieu co chu/logic")
+        XCTAssertEqual(cse(e, "=RANK({9,5},A1:A10)", "AA1:AB1"),
+                       [.number(1), .number(4)],
+                       "RANK number mang, du lieu co chu/logic: [1,4]")
+        // ref là hằng mảng vẫn #VALUE! (quy tắc lát 91, khóa lại).
+        XCTAssertEqual(calc(e, "=RANK(2,{3,2,1})"), .error("#VALUE!"),
+                       "RANK ref hang mang: #VALUE!")
+        // Trong CSE, đối số mảng ánh xạ theo ô (đường cũ).
+        XCTAssertEqual(cse(e, "=RANK({9,5,1},A1:A8)", "AA1:AC1"),
+                       [.number(1), .number(4), .number(8)],
+                       "RANK number mang trong CSE: [1,4,8]")
+        XCTAssertEqual(cse(e, "=PERCENTRANK.INC(A1:A8,{5,4.5,6})", "AA1:AC1"),
+                       [.number(0.571), .number(0.5), .number(0.642)],
+                       "PERCENTRANK.INC x mang trong CSE: [0.571,0.5,0.642]")
+        XCTAssertEqual(cse(e, "=FORECAST({5,6},F1:F4,E1:E4)", "AA1:AB1"),
+                       [.number(10), .number(12)],
+                       "FORECAST x mang trong CSE: [10,12]")
+        // Giá trị vô hướng ngoài danh sách / ngoài [min, max] -> #N/A như cũ.
+        XCTAssertEqual(calc(e, "=RANK(10,A1:A8)"), .error("#N/A"), "RANK vo huong ngoai danh sach")
+        XCTAssertEqual(calc(e, "=PERCENTRANK.INC(A1:A8,0)"), .error("#N/A"),
+                       "PERCENTRANK.INC vo huong ngoai [min,max]")
+    }
+
+    // MARK: M7 lát 181 — PROB với lower/upper là mảng/vùng/tràn
+    // (Excel 365 tràn). Phân phối B1:B4 = 1,2,3,4 với C1:C4 = 0.1,0.2,
+    // 0.3,0.4 (tổng 1): P(X=2)=0.2, P(X=3)=0.3, P(X=4)=0.4,
+    // P(2≤X≤3)=0.5, P(2≤X≤4)=0.9, P(3≤X≤4)=0.7, P(1≤X≤2)=0.3.
+    // D1:D2 = 2,3 (lower vùng dọc); E1:E2 = 3,4 (upper vùng dọc);
+    // F1 neo tràn ={2,3} (tràn ngang F1:G1 — giữ G1 trống);
+    // K1:K2 = 2,#N/A (lower vùng có ô lỗi); M1:M4 = 0.5,0.25,0.25,0.25
+    // (tổng 1.25, sai — để khóa #NUM! từng phần tử).
+
+    /// Dữ liệu dùng chung cho nhóm PROB lower/upper mảng.
+    private func probEngine() -> FormulaEngine {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        for (i, v) in [1.0, 2, 3, 4].enumerated() {
+            e.setValue(.number(v), sheet: "Data", at: "B\(i + 1)")
+        }
+        for (i, v) in [0.1, 0.2, 0.3, 0.4].enumerated() {
+            e.setValue(.number(v), sheet: "Data", at: "C\(i + 1)")
+        }
+        e.setValue(.number(2), sheet: "Data", at: "D1")
+        e.setValue(.number(3), sheet: "Data", at: "D2")
+        e.setValue(.number(3), sheet: "Data", at: "E1")
+        e.setValue(.number(4), sheet: "Data", at: "E2")
+        e.setFormula("={2,3}", sheet: "Data", at: "F1")
+        e.setValue(.number(2), sheet: "Data", at: "K1")
+        e.setValue(.error("#N/A"), sheet: "Data", at: "K2")
+        for (i, v) in [0.5, 0.25, 0.25, 0.25].enumerated() {
+            e.setValue(.number(v), sheet: "Data", at: "M\(i + 1)")
+        }
+        return e
+    }
+
+    func testProbLowerUpperArray() {
+        let e = probEngine()
+        // Lower là hằng mảng ngang, upper vô hướng.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2,3},3)", "AA1:AB1"),
+                       [.number(0.5), .number(0.3)],
+                       "PROB lower mang: [0.5,0.3]")
+        // Chỉ lower là mảng (không upper): P(X = lower).
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2,3})", "AA1:AB1"),
+                       [.number(0.2), .number(0.3)],
+                       "PROB lower mang khong upper: [0.2,0.3]")
+        // Upper là hằng mảng ngang, lower vô hướng.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,2,{3,4})", "AA1:AB1"),
+                       [.number(0.5), .number(0.9)],
+                       "PROB upper mang: [0.5,0.9]")
+        // Cả lower và upper là mảng cùng hình.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2,3},{3,4})", "AA1:AB1"),
+                       [.number(0.5), .number(0.7)],
+                       "PROB lower+upper mang: [0.5,0.7]")
+        // Cả hai là mảng 2x2 -> lưới 2x2 (tránh 0.1+0.2 = 0.30000000000000004
+        // theo số học IEEE — mọi tổng ở đây đều biểu diễn chính xác).
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2,3;3,4},{3,4;4,4})", "AA1:AB2"),
+                       [.number(0.5), .number(0.7), .number(0.7), .number(0.4)],
+                       "PROB lower+upper mang 2x2: [[0.5,0.7],[0.7,0.4]]")
+        // Lower là vùng dọc / upper là vùng dọc.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,D1:D2,3)", "AA1:AA2"),
+                       [.number(0.5), .number(0.3)],
+                       "PROB lower vung doc: [0.5,0.3]")
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,2,E1:E2)", "AA1:AA2"),
+                       [.number(0.5), .number(0.9)],
+                       "PROB upper vung doc: [0.5,0.9]")
+        // Lower là neo tràn.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,F1#,3)", "AA1:AB1"),
+                       [.number(0.5), .number(0.3)],
+                       "PROB lower tran F1#: [0.5,0.3]")
+        // Phát lower dọc 2x1 với upper ngang 1x2 -> lưới 2x2.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2;3},{3,4})", "AA1:AB2"),
+                       [.number(0.5), .number(0.9), .number(0.3), .number(0.7)],
+                       "PROB lower doc + upper ngang: [[0.5,0.9],[0.3,0.7]]")
+        // Tiêu thụ cả mảng tràn: SUM / ROWS / COLUMNS.
+        XCTAssertEqual(calc(e, "=SUM(PROB(B1:B4,C1:C4,{2,3},3))"), .number(0.8),
+                       "SUM PROB lower mang: 0.5+0.3")
+        XCTAssertEqual(calc(e, "=SUM(PROB(B1:B4,C1:C4,{2,3}))"), .number(0.5),
+                       "SUM PROB lower mang khong upper: 0.2+0.3")
+        XCTAssertEqual(calc(e, "=SUM(PROB(B1:B4,C1:C4,{2,3},{3,4}))"), .number(1.2),
+                       "SUM PROB lower+upper mang: 0.5+0.7")
+        XCTAssertEqual(calc(e, "=ROWS(PROB(B1:B4,C1:C4,{2,3;3,4},{3,4;4,4}))"), .number(2),
+                       "ROWS PROB mang 2x2")
+        XCTAssertEqual(calc(e, "=COLUMNS(PROB(B1:B4,C1:C4,{2,3;3,4},{3,4;4,4}))"), .number(2),
+                       "COLUMNS PROB mang 2x2")
+        // Ô đơn nhận góc trên-trái của mảng tràn.
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,{2,3},3)"), .number(0.5),
+                       "PROB lower mang o don: goc tren-trai")
+        // Qua LET/LAMBDA giữ nguyên.
+        XCTAssertEqual(calc(e, "=LET(lo,{2,3},SUM(PROB(B1:B4,C1:C4,lo,3)))"), .number(0.8),
+                       "PROB lower mang qua LET")
+        XCTAssertEqual(calc(e, "=LAMBDA(lo,SUM(PROB(B1:B4,C1:C4,lo,3)))({2,3})"), .number(0.8),
+                       "PROB lower mang qua LAMBDA")
+    }
+
+    func testProbLowerUpperArrayErrors() {
+        let e = probEngine()
+        // Lỗi chỉ ở phần tử đó: lower > upper -> #NUM! phần tử đó.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{3,2},2)", "AA1:AB1"),
+                       [.error("#NUM!"), .number(0.2)],
+                       "PROB lower > upper: [#NUM!,0.2]")
+        // Lower là chữ -> #VALUE! phần tử đó.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2,\"x\"},3)", "AA1:AB1"),
+                       [.number(0.5), .error("#VALUE!")],
+                       "PROB lower chu: [0.5,#VALUE!]")
+        // Upper là chữ -> #VALUE! phần tử đó.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2,3},{3,\"x\"})", "AA1:AB1"),
+                       [.number(0.5), .error("#VALUE!")],
+                       "PROB upper chu: [0.5,#VALUE!]")
+        // Lower là vùng có ô lỗi -> lan nguyên vẹn phần tử đó.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,K1:K2,3)", "AA1:AA2"),
+                       [.number(0.5), .error("#N/A")],
+                       "PROB lower vung co loi: [0.5,#N/A]")
+        // Tổng xác suất sai -> #NUM! từng phần tử.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,M1:M4,{2,3},3)", "AA1:AB1"),
+                       [.error("#NUM!"), .error("#NUM!")],
+                       "PROB tong xac suat sai: [#NUM!,#NUM!]")
+        // Lỗi trong mảng lan qua hàm tiêu thụ.
+        XCTAssertEqual(calc(e, "=SUM(PROB(B1:B4,C1:C4,{3,2},2))"), .error("#NUM!"),
+                       "SUM PROB lower > upper lan truyen")
+        // Lệch hình không phát được -> #VALUE! toàn bộ.
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,{2,3},{3,4,5})"), .error("#VALUE!"),
+                       "PROB lech hinh 1x2 vs 1x3: #VALUE!")
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,{2,3;3,4},{3,4,5})"), .error("#VALUE!"),
+                       "PROB lech hinh 2x2 vs 1x3: #VALUE!")
+        // Cột 3x1 phát với hàng 1x2 -> lưới 3x2 (quy tắc phát của Excel);
+        // ô (lower=4, upper=3) lower > upper -> #NUM! chỉ ô đó.
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2;3;4},{3,4})", "AA1:AB3"),
+                       [.number(0.5), .number(0.9), .number(0.3),
+                        .number(0.7), .error("#NUM!"), .number(0.4)],
+                       "PROB lower cot + upper hang: [[0.5,0.9],[0.3,0.7],[#NUM!,0.4]]")
+        // Thiếu/thừa đối số -> #VALUE! như đường vô hướng.
+        XCTAssertEqual(calc(e, "=PROB(B1:B4)"), .error("#VALUE!"), "PROB thieu doi so")
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,2,3,4)"), .error("#VALUE!"),
+                       "PROB thua doi so")
+    }
+
+    func testProbLowerUpperArrayControls() {
+        let e = probEngine()
+        // Lower/upper vô hướng giữ nguyên hành vi cũ.
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,2,3)"), .number(0.5), "PROB vo huong")
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,2)"), .number(0.2), "PROB vo huong khong upper")
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,1,4)"), .number(1), "PROB vo huong toan mien")
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,5)"), .number(0), "PROB vo huong gia tri vang mat")
+        // Lower/upper mảng/vùng 1x1 -> đường vô hướng cũ.
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,{2},3)"), .number(0.5), "PROB lower mang 1x1")
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,2,{3})"), .number(0.5), "PROB upper mang 1x1")
+        XCTAssertEqual(calc(e, "=PROB(B1:B4,C1:C4,D1,3)"), .number(0.5), "PROB lower vung 1x1")
+        // Trong CSE, đối số mảng ánh xạ theo ô (đường cũ).
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,{2,3},3)", "AA1:AB1"),
+                       [.number(0.5), .number(0.3)],
+                       "PROB lower mang trong CSE: [0.5,0.3]")
+        XCTAssertEqual(cse(e, "=PROB(B1:B4,C1:C4,2,{3,4})", "AA1:AB1"),
+                       [.number(0.5), .number(0.9)],
+                       "PROB upper mang trong CSE: [0.5,0.9]")
+    }
+
+    // MARK: M7 lát 182 — rà soát nhóm hàm gộp còn lại với đối số hằng mảng
+    // (Excel 365). Kết quả rà soát: KHÔNG sửa engine — mọi hàm gộp đã nhận
+    // hằng mảng qua flatten()/grid() đúng như Excel (SUMSQ/SUMPRODUCT/GCD/
+    // LCM/MULTINOMIAL/AVEDEV/DEVSQ/GEOMEAN/HARMEAN/TRIMMEAN/SKEW/KURT/
+    // STDEVA/VARA/AVERAGEA/MAXA/MINA/SLOPE/INTERCEPT/RSQ/CORREL/PEARSON/
+    // COVARIANCE/STEYX/Z.TEST/T.TEST/F.TEST/CHISQ.TEST/NPV/IRR/MIRR/XNPV/
+    // XIRR/SUBTOTAL/AGGREGATE/FORECAST.ETS*/TRIMRANGE/AND/OR/COUNT/COUNTA/
+    // TEXTJOIN/CONCAT). Các ca đỏ ban đầu đều là kỳ vọng sai của probe,
+    // đã đính chính bằng tính tay + LO probe_lat182 (33 ca: 30 khớp, 3 lệch
+    // đã giải thích — CHISQ.TEST 1 hàng #NUM! theo Excel, TRIMRANGE LO 24.2
+    // chưa có hàm, CONFINT dư ETS 7.2e-9). Hai đính chính chữ ký: T.TEST cặp
+    // giống hệt → #DIV/0! (sd hiệu = 0, LO khớp); FORECAST.ETS.STAT KHÔNG
+    // có target_date (values, timeline, statistic_type, ...) theo Microsoft
+    // Learn + LO — chữ ký engine đúng, không sửa.
+    func testSlice182AggregateArrayArgs() {
+        let e = engine()
+        // SUMSQ / SUMPRODUCT / SUMX* — tổng trên mảng.
+        XCTAssertEqual(calc(e, "=SUMSQ({1,2,3})"), .number(14), "SUMSQ mang")
+        XCTAssertEqual(calc(e, "=SUMPRODUCT({1,2},{3,4})"), .number(11), "SUMPRODUCT mang")
+        XCTAssertEqual(calc(e, "=SUMPRODUCT({1,2,3},{4,5,6})"), .number(32), "SUMPRODUCT mang 3")
+        XCTAssertEqual(calc(e, "=SUMX2MY2({1,2},{3,4})"), .number(-20), "SUMX2MY2 mang")
+        XCTAssertEqual(calc(e, "=SUMX2PY2({1,2},{3,4})"), .number(30), "SUMX2PY2 mang")
+        XCTAssertEqual(calc(e, "=SUMXMY2({1,2},{3,4})"), .number(8), "SUMXMY2 mang")
+        // GCD / LCM / MULTINOMIAL — trải phẳng mảng.
+        XCTAssertEqual(calc(e, "=GCD({6,10})"), .number(2), "GCD mang")
+        XCTAssertEqual(calc(e, "=GCD(12,{6,10})"), .number(2), "GCD hon hop")
+        XCTAssertEqual(calc(e, "=LCM({4,6})"), .number(12), "LCM mang")
+        XCTAssertEqual(calc(e, "=MULTINOMIAL({1,2,3})"), .number(60), "MULTINOMIAL mang")
+        // Thống kê mô tả — trải phẳng mảng.
+        XCTAssertEqual(calc(e, "=AVEDEV({1,2,3,4})"), .number(1), "AVEDEV mang")
+        XCTAssertEqual(calc(e, "=DEVSQ({1,2,3})"), .number(2), "DEVSQ mang")
+        XCTAssertEqual(calc(e, "=TRIMMEAN({1,2,3,4,5},0.2)"), .number(3), "TRIMMEAN mang")
+        XCTAssertEqual(calc(e, "=SKEW({1,2,3,4,5})"), .number(0), "SKEW mang")
+        XCTAssertEqual(calc(e, "=KURT({1,2,3,4,5})"), .number(-1.1999999999999993), "KURT mang (dung -1.2, sai so 1 ulp)")
+        XCTAssertEqual(calc(e, "=STDEVA({1,2,3})"), .number(1), "STDEVA mang")
+        XCTAssertEqual(calc(e, "=VARA({1,2,3})"), .number(1), "VARA mang")
+        XCTAssertEqual(calc(e, "=AVERAGEA({1,2,3})"), .number(2), "AVERAGEA mang")
+        XCTAssertEqual(calc(e, "=MAXA({1,2})"), .number(2), "MAXA mang")
+        XCTAssertEqual(calc(e, "=MINA({1,2})"), .number(1), "MINA mang")
+        XCTAssertEqual(calc(e, "=GEOMEAN({1,2,3,4})"), .number(2.213363839400643), "GEOMEAN mang (pow-path, 1 ulp so voi exp-path)")
+        XCTAssertEqual(calc(e, "=HARMEAN({1,2,4})"), .number(1.7142857142857142), "HARMEAN mang")
+        // Hồi quy / tương quan — hai khối mảng.
+        XCTAssertEqual(calc(e, "=SLOPE({1,2,3},{1,2,3})"), .number(1), "SLOPE mang")
+        XCTAssertEqual(calc(e, "=INTERCEPT({1,2,3},{1,2,3})"), .number(0), "INTERCEPT mang")
+        XCTAssertEqual(calc(e, "=RSQ({1,2,3},{1,2,3})"), .number(1), "RSQ mang")
+        XCTAssertEqual(calc(e, "=CORREL({1,2,3},{1,2,3})"), .number(1), "CORREL mang")
+        XCTAssertEqual(calc(e, "=PEARSON({1,2,3},{1,2,3})"), .number(1), "PEARSON mang")
+        XCTAssertEqual(calc(e, "=COVARIANCE.P({1,2,3},{1,2,3})"), .number(0.6666666666666666), "COVAR.P mang")
+        XCTAssertEqual(calc(e, "=COVARIANCE.S({1,2,3},{1,2,3})"), .number(1), "COVAR.S mang")
+        XCTAssertEqual(calc(e, "=STEYX({1,2,3},{1,2,3})"), .number(0), "STEYX mang")
+        XCTAssertEqual(calc(e, "=SLOPE({1,2},{1,2,3})"), .error("#N/A"), "SLOPE lech do dai")
+        // Kiểm định — hai khối mảng. Cặp giống hệt nhau: sd hiệu = 0
+        // → #DIV/0! (quy ước lát 68 theo tài liệu Microsoft).
+        XCTAssertEqual(calc(e, "=Z.TEST({1,2,3},2)"), .number(0.5), "Z.TEST mang")
+        XCTAssertEqual(calc(e, "=T.TEST({1,2,3},{1,2,3},2,1)"), .error("#DIV/0!"), "T.TEST cap giong het: sd hieu 0")
+        XCTAssertEqual(calc(e, "=T.TEST({1,2,3},{1,2,3},2,2)"), .number(1), "T.TEST 2 mau giong het: t=0")
+        XCTAssertEqual(calc(e, "=T.TEST({1,2,3},{4,5,6},2,2)"), .number(0.02131164112875673), "T.TEST 2 mau")
+        XCTAssertEqual(calc(e, "=T.TEST({1,2,3},{4,5,6},2,3)"), .number(0.02131164112875673), "T.TEST Welch")
+        XCTAssertEqual(calc(e, "=F.TEST({1,2,3},{1,2,3})"), .number(1), "F.TEST mang")
+        // CHISQ.TEST bảng 1 hàng: df = 0 → #NUM! (quy ước lát 68 theo
+        // Excel; LO làm goodness-of-fit nên khác — đã ghi nhận).
+        XCTAssertEqual(calc(e, "=CHISQ.TEST({2,4},{2,4})"), .error("#NUM!"), "CHISQ.TEST 1 hang: df=0")
+        XCTAssertEqual(calc(e, "=CHISQ.TEST({10,20;30,40},{10,20;30,40})"), .number(1), "CHISQ.TEST 2x2 giong het: chi2=0")
+        XCTAssertEqual(calc(e, "=CHISQ.TEST({10,20;30,40},{15,15;35,35})"), .number(0.029096331741251768), "CHISQ.TEST 2x2 (dung 0.0290963317, 2 ulp)")
+        // Tài chính — values là khối mảng.
+        XCTAssertEqual(calc(e, "=NPV(0.1,{100,100})"), .number(173.55371900826447), "NPV mang")
+        XCTAssertEqual(calc(e, "=NPV(0.1,A1:A2)"), .number(3.3884297520661155), "NPV vung (1/1.1+3/1.21, 1 ulp)")
+        XCTAssertEqual(calc(e, "=IRR({-100,110})"), .number(0.09999999999999985), "IRR mang (Newton, 1 ulp)")
+        XCTAssertEqual(calc(e, "=IRR({-100,110},0.5)"), .number(0.10000000000000005), "IRR mang + guess (Newton tu 0.5, 1 ulp)")
+        XCTAssertEqual(calc(e, "=MIRR({-100,110},0.1,0.1)"), .number(0.10000000000000009), "MIRR mang (1 ulp)")
+        // SUBTOTAL / AGGREGATE — ref là khối mảng.
+        XCTAssertEqual(calc(e, "=SUBTOTAL(9,{1,2,3})"), .number(6), "SUBTOTAL mang")
+        XCTAssertEqual(calc(e, "=SUBTOTAL(1,{1,2,3})"), .number(2), "SUBTOTAL avg mang")
+        XCTAssertEqual(calc(e, "=AGGREGATE(9,6,{1,2,3})"), .number(6), "AGGREGATE mang")
+        // PERCENTILE dữ liệu là hằng mảng (đối chứng).
+        XCTAssertEqual(calc(e, "=PERCENTILE({1,2,3,4},0.5)"), .number(2.5), "PERCENTILE mang")
+        // FORECAST.ETS — values/timeline là khối mảng (dư ETS 1.2e-9).
+        XCTAssertEqual(calc(e, "=FORECAST.ETS(4,{2,4,6},{1,2,3})"), .number(8.00000000117577), "FORECAST.ETS mang")
+        // TRIMRANGE — vùng không có ô trống thì giữ nguyên vùng.
+        XCTAssertEqual(calc(e, "=SUM(TRIMRANGE(A1:B2))"), .number(10), "TRIMRANGE sum")
+        XCTAssertEqual(calc(e, "=ROWS(TRIMRANGE(A1:B2))"), .number(2), "TRIMRANGE rows")
+        XCTAssertEqual(calc(e, "=COLUMNS(TRIMRANGE(A1:B2))"), .number(2), "TRIMRANGE cols")
+        // TRIMRANGE cắt hàng trống ở rìa: A1:A5 chỉ có A1=1, A2=3.
+        XCTAssertEqual(calc(e, "=SUM(TRIMRANGE(A1:A5))"), .number(4), "TRIMRANGE cat hang trong")
+        XCTAssertEqual(calc(e, "=ROWS(TRIMRANGE(A1:A5))"), .number(2), "TRIMRANGE rows sau cat")
+        // SUMPRODUCT: lệch hình → #VALUE!; vùng + mảng CÙNG hình; mảng 2D;
+        // chữ/logic/rỗng trong mảng tính là 0 (theo Excel, như chú thích
+        // trong sumproduct); A1:A2 (2x1) với {3,4} (1x2) lệch hình → #VALUE!.
+        XCTAssertEqual(calc(e, "=SUMPRODUCT({1,2},{3,4,5})"), .error("#VALUE!"), "SUMPRODUCT lech hinh")
+        XCTAssertEqual(calc(e, "=SUMPRODUCT(A1:B1,{3,4})"), .number(11), "SUMPRODUCT vung ngang+mang")
+        XCTAssertEqual(calc(e, "=SUMPRODUCT(A1:A2,{3;4})"), .number(15), "SUMPRODUCT vung doc+mang doc")
+        XCTAssertEqual(calc(e, "=SUMPRODUCT(A1:A2,{3,4})"), .error("#VALUE!"), "SUMPRODUCT vung doc+mang ngang: lech hinh")
+        XCTAssertEqual(calc(e, "=SUMPRODUCT({1,2;3,4},{5,6;7,8})"), .number(70), "SUMPRODUCT 2D")
+        XCTAssertEqual(calc(e, "=SUMPRODUCT({1,\"x\"},{3,4})"), .number(3), "SUMPRODUCT chu tinh 0")
+        // GCD/LCM với vùng và mảng 2D.
+        XCTAssertEqual(calc(e, "=GCD(A1:A2)"), .number(1), "GCD vung (1,3)")
+        XCTAssertEqual(calc(e, "=GCD({6,10;15,25})"), .number(1), "GCD mang 2D")
+        XCTAssertEqual(calc(e, "=LCM(A1:A2)"), .number(3), "LCM vung (1,3)")
+        // AGGREGATE bỏ qua lỗi (option 6); logic/đếm với hằng mảng.
+        XCTAssertEqual(calc(e, "=AGGREGATE(1,6,{1,2,3})"), .number(2), "AGGREGATE avg mang")
+        XCTAssertEqual(calc(e, "=AND({TRUE,TRUE})"), .bool(true), "AND mang")
+        XCTAssertEqual(calc(e, "=AND({TRUE,FALSE})"), .bool(false), "AND mang co FALSE")
+        XCTAssertEqual(calc(e, "=OR({FALSE,FALSE})"), .bool(false), "OR mang")
+        XCTAssertEqual(calc(e, "=COUNT({1,\"x\",2})"), .number(2), "COUNT mang")
+        XCTAssertEqual(calc(e, "=COUNTA({1,\"x\"})"), .number(2), "COUNTA mang")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,{1,2})"), .string("1,2"), "TEXTJOIN mang")
+        XCTAssertEqual(calc(e, "=CONCAT({1,2})"), .string("12"), "CONCAT mang")
+        // SUBTOTAL 109 (SUM, bỏ qua hàng ẩn) với hằng mảng → 6.
+        XCTAssertEqual(calc(e, "=SUBTOTAL(109,{1,2,3})"), .number(6), "SUBTOTAL 109 mang")
+    }
+    func testSlice182AggregateArrayArgsErrors() {
+        let e = engine()
+        e.setValue(.error("#DIV/0!"), sheet: "Data", at: "A3")
+        // AGGREGATE option 6 bỏ qua lỗi; option 0 không bỏ qua → lan truyền.
+        XCTAssertEqual(calc(e, "=AGGREGATE(9,6,A1:A3)"), .number(4), "AGGREGATE bo qua loi")
+        XCTAssertEqual(calc(e, "=AGGREGATE(9,0,A1:A3)"), .error("#DIV/0!"), "AGGREGATE khong bo qua loi")
+        // SUMPRODUCT lan truyền lỗi trong vùng.
+        XCTAssertEqual(calc(e, "=SUMPRODUCT(A1:A3,{3;4;5})"), .error("#DIV/0!"), "SUMPRODUCT lan truyen loi")
+        // SUMPRODUCT bỏ qua lỗi? Không — lỗi lan truyền (đối chứng).
+        XCTAssertEqual(calc(e, "=SUM(A1:A3)"), .error("#DIV/0!"), "SUM lan truyen loi")
+    }
+    func testSlice182AggregateArrayArgsLegacyAndA() {
+        let e = engine()
+        // Tên legacy.
+        XCTAssertEqual(calc(e, "=ZTEST({1,2,3},2)"), .number(0.5), "ZTEST legacy")
+        XCTAssertEqual(calc(e, "=TTEST({1,2,3},{4,5,6},2,2)"), .number(0.02131164112875673), "TTEST legacy")
+        XCTAssertEqual(calc(e, "=FTEST({1,2,3},{1,2,3})"), .number(1), "FTEST legacy")
+        XCTAssertEqual(calc(e, "=CHITEST({10,20;30,40},{10,20;30,40})"), .number(1), "CHITEST legacy")
+        XCTAssertEqual(calc(e, "=COVAR({1,2,3},{1,2,3})"), .number(0.6666666666666666), "COVAR legacy")
+        XCTAssertEqual(calc(e, "=SKEW.P({1,2,3,4,5})"), .number(0), "SKEW.P mang")
+        // Phiên bản A: chữ → 0, TRUE → 1 trong hằng mảng.
+        XCTAssertEqual(calc(e, "=STDEVPA({1,\"x\",TRUE})"), .number(0.4714045207910317), "STDEVPA mang (chu 0, TRUE 1)")
+        XCTAssertEqual(calc(e, "=VARPA({1,\"x\",TRUE})"), .number(0.22222222222222224), "VARPA mang")
+        XCTAssertEqual(calc(e, "=AVERAGEA({1,\"x\",TRUE})"), .number(0.6666666666666666), "AVERAGEA mang chu/TRUE")
+        // MODE/MEDIAN với hằng mảng.
+        XCTAssertEqual(calc(e, "=MODE.SNGL({1,2,2,3})"), .number(2), "MODE.SNGL mang")
+        XCTAssertEqual(calc(e, "=MEDIAN({1,2,3,4})"), .number(2.5), "MEDIAN mang")
+        XCTAssertEqual(calc(e, "=MODE({1,2,2,3})"), .number(2), "MODE mang")
+        // XNPV với values là hằng mảng, dates là vùng (serial ngày Excel).
+        e.setValue(.number(46023), sheet: "Data", at: "B3") // 2026-01-01
+        e.setValue(.number(46204), sheet: "Data", at: "B4") // 2026-07-01
+        XCTAssertEqual(calc(e, "=XNPV(0.1,{100,200},B3:B4)"), .number(290.7672240055283), "XNPV mang")
+        // FORECAST.ETS.SEASONALITY trên dữ liệu tuyến tính → 1 (không mùa vụ).
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.SEASONALITY({2,4,6,8},{1,2,3,4})"), .number(1), "FORECAST.ETS.SEASONALITY mang")
+        // FORECAST.ETS.STAT: chữ ký Excel KHÔNG có target_date
+        // (values, timeline, statistic_type, ...) — đã đối chiếu Microsoft
+        // Learn + LO: STAT({2,4,6},{1,2,3},1) → alpha; dạng có target
+        // đầu → #VALUE! ở LO. Chuỗi làm statistic_type → #VALUE!.
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT({2,4,6},{1,2,3},1)"), .number(0.10666250338164955), "FORECAST.ETS.STAT alpha")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT({2,4,6},{1,2,3},8)"), .number(1), "FORECAST.ETS.STAT step")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT({2,4,6},{1,2,3},\"alpha\")"), .error("#VALUE!"), "FORECAST.ETS.STAT chu")
+        // XIRR với values là hằng mảng, dates là vùng (Newton dừng khi
+        // |NPV| ~3e-8 — nghiệm đúng 0.2119129799, sai số 7e-10).
+        XCTAssertEqual(calc(e, "=XIRR({-100,110},B3:B4)"), .number(0.21191298067569736), "XIRR mang")
+        // SUMPRODUCT 1 đối số.
+        XCTAssertEqual(calc(e, "=SUMPRODUCT({1,2,3})"), .number(6), "SUMPRODUCT 1 doi so")
+    }
+
+    // MARK: M7 lát 186 — rà soát nhóm hàm gộp logic / nối chuỗi còn lại
+    // (AND/OR/XOR/CONCAT/TEXTJOIN) với đối số mảng/vùng/tràn (Excel 365).
+    // Đính chính lát 182: lát 182 chỉ kiểm TEXTJOIN(",",TRUE,{1,2})
+    // (đối số văn bản là mảng — đã gộp đúng) và AND({TRUE,FALSE}); chưa
+    // kiểm phân cách / bỏ-qua-trống của TEXTJOIN khi là mảng — đó mới là
+    // khoảng trống. Kết quả rà soát (probe_lat186, 64 ca: LO khớp 40, lệch
+    // đã giải thích 24 — LO không ép chữ viết thẳng thành logic, không
+    // nối TRUE thành "TRUE", không tràn TEXTJOIN theo phân cách mảng):
+    // - AND/OR: gộp qua flatten() đã đúng Excel — khóa bằng test, không sửa.
+    // - CONCAT: trải phẳng qua grid() đã đúng Excel — khóa bằng test, không sửa.
+    // - XOR: gộp qua grid() đã đúng, NHƯNG chuỗi viết thẳng bị ném #VALUE!
+    //   (XOR("TRUE") phải TRUE như AND/OR — ép "TRUE"/"FALSE" trực tiếp,
+    //   "abc" → #VALUE!); sửa xor() sang flatten() như logical().
+    // - TEXTJOIN: phân cách (đối số 1) và bỏ-qua-trống (đối số 2) là mảng/
+    //   vùng/tràn nhiều ô thì Excel 365 nâng theo từng phần tử (tràn);
+    //   engine cũ chỉ lấy phần tử góc trên-trái (phân cách mảng) hoặc
+    //   #VALUE! (phân cách là vùng); thêm liftTextJoin theo mẫu liftProb
+    //   (lát 181): phát broadcast, lỗi chỉ ở phần tử đó, lệch hình → #VALUE!.
+
+    /// Engine dùng chung cho nhóm TEXTJOIN lát 186: F1="," F2=";" (vùng phân
+    /// cách); G1=TRUE G2=FALSE (vùng bỏ-qua-trống); H1={",",";"} neo tràn;
+    /// K1=TRUE, K2=1/0 (vùng có ô lỗi).
+    private func textJoinEngine() -> FormulaEngine {
+        let e = engine()
+        e.setValue(.string(","), sheet: "Data", at: "F1")
+        e.setValue(.string(";"), sheet: "Data", at: "F2")
+        e.setValue(.bool(true), sheet: "Data", at: "G1")
+        e.setValue(.bool(false), sheet: "Data", at: "G2")
+        e.setFormula("={\",\",\";\"}", sheet: "Data", at: "H1")
+        e.setValue(.bool(true), sheet: "Data", at: "K1")
+        e.setFormula("=1/0", sheet: "Data", at: "K2")
+        return e
+    }
+
+    func testSlice186LogicalArrayAggregate() {
+        let e = engine()
+        // Hằng mảng: gộp toàn bộ thành một giá trị logic.
+        XCTAssertEqual(calc(e, "=AND({TRUE,FALSE})"), .bool(false), "AND mang")
+        XCTAssertEqual(calc(e, "=AND({TRUE,TRUE})"), .bool(true), "AND mang toan TRUE")
+        XCTAssertEqual(calc(e, "=OR({FALSE,FALSE})"), .bool(false), "OR mang")
+        XCTAssertEqual(calc(e, "=OR({TRUE,FALSE})"), .bool(true), "OR mang co TRUE")
+        XCTAssertEqual(calc(e, "=XOR({TRUE,FALSE})"), .bool(true), "XOR mang le")
+        XCTAssertEqual(calc(e, "=XOR({TRUE,TRUE})"), .bool(false), "XOR mang chan")
+        XCTAssertEqual(calc(e, "=XOR({TRUE,FALSE,TRUE})"), .bool(false), "XOR mang 2 TRUE")
+        // Chữ trong mảng bị bỏ qua (LO #VALUE! — Excel bỏ qua, đã giải thích).
+        XCTAssertEqual(calc(e, "=AND({TRUE,\"x\"})"), .bool(true), "AND mang co chu")
+        XCTAssertEqual(calc(e, "=XOR({TRUE,\"x\"})"), .bool(true), "XOR mang co chu")
+        // Số ép thành logic (khác 0 → TRUE).
+        XCTAssertEqual(calc(e, "=AND({1,0})"), .bool(false), "AND mang so")
+        XCTAssertEqual(calc(e, "=XOR({1,0})"), .bool(true), "XOR mang so")
+        XCTAssertEqual(calc(e, "=XOR(1,1)"), .bool(false), "XOR(1,1)")
+        XCTAssertEqual(calc(e, "=XOR(1,0,0)"), .bool(true), "XOR(1,0,0)")
+        // Giá trị lỗi trong hằng mảng lan truyền (LO #N/A — khác biệt đã biết).
+        XCTAssertEqual(calc(e, "=AND({TRUE,#DIV/0!})"), .error("#DIV/0!"), "AND mang co loi")
+        XCTAssertEqual(calc(e, "=XOR({TRUE,#DIV/0!})"), .error("#DIV/0!"), "XOR mang co loi")
+        // Chuỗi viết thẳng ép trực tiếp (LO #VALUE! — Excel ép, đã giải thích).
+        XCTAssertEqual(calc(e, "=AND(\"TRUE\")"), .bool(true), "AND chu TRUE")
+        XCTAssertEqual(calc(e, "=OR(\"FALSE\")"), .bool(false), "OR chu FALSE")
+        XCTAssertEqual(calc(e, "=XOR(\"TRUE\")"), .bool(true), "XOR chu TRUE")
+        XCTAssertEqual(calc(e, "=XOR(\"FALSE\")"), .bool(false), "XOR chu FALSE")
+        XCTAssertEqual(calc(e, "=XOR(\"abc\")"), .error("#VALUE!"), "XOR chu khong ep duoc")
+        XCTAssertEqual(calc(e, "=AND(TRUE,\"x\")"), .error("#VALUE!"), "AND chu khong ep duoc")
+        XCTAssertEqual(calc(e, "=XOR(TRUE,\"x\")"), .error("#VALUE!"), "XOR chu khong ep duoc")
+        // Không có giá trị logic nào → #VALUE!.
+        XCTAssertEqual(calc(e, "=AND({\"x\",\"y\"})"), .error("#VALUE!"), "AND toan chu")
+        XCTAssertEqual(calc(e, "=XOR({\"x\"})"), .error("#VALUE!"), "XOR toan chu")
+        XCTAssertEqual(calc(e, "=AND({\"\"})"), .error("#VALUE!"), "AND chu rong")
+        // Sai số lượng đối số.
+        XCTAssertEqual(calc(e, "=AND()"), .error("#VALUE!"), "AND 0 doi so")
+        XCTAssertEqual(calc(e, "=XOR()"), .error("#VALUE!"), "XOR 0 doi so")
+        XCTAssertEqual(calc(e, "=AND(TRUE)"), .bool(true), "AND 1 doi so")
+        // Vùng: chữ/ô trống bị bỏ qua, số ép logic, lỗi lan truyền.
+        e.setValue(.bool(true), sheet: "Data", at: "E1")
+        e.setValue(.bool(false), sheet: "Data", at: "E2")
+        e.setValue(.bool(true), sheet: "Data", at: "E3")
+        XCTAssertEqual(calc(e, "=AND(E1:E3)"), .bool(false), "AND vung logic")
+        XCTAssertEqual(calc(e, "=OR(E1:E3)"), .bool(true), "OR vung logic")
+        XCTAssertEqual(calc(e, "=XOR(E1:E3)"), .bool(false), "XOR vung logic 2 TRUE")
+        XCTAssertEqual(calc(e, "=AND(A1:B2)"), .bool(true), "AND vung so")
+        XCTAssertEqual(calc(e, "=XOR(A1:B2)"), .bool(false), "XOR vung so 4 so khac 0")
+        e.setValue(.bool(true), sheet: "Data", at: "K1")
+        e.setFormula("=1/0", sheet: "Data", at: "K2")
+        XCTAssertEqual(calc(e, "=AND(K1:K2)"), .error("#DIV/0!"), "AND vung co loi")
+        XCTAssertEqual(calc(e, "=XOR(K1:K2)"), .error("#DIV/0!"), "XOR vung co loi")
+        // Tham chiếu tràn (LO không có toán tử # — chỉ có giá trị engine).
+        // Neo ở M1 để không chặn bởi E1/K1 đã có giá trị.
+        e.setFormula("={TRUE,FALSE}", sheet: "Data", at: "M1")
+        XCTAssertEqual(calc(e, "=AND(M1#)"), .bool(false), "AND tran")
+        XCTAssertEqual(calc(e, "=XOR(M1#)"), .bool(true), "XOR tran")
+        XCTAssertEqual(calc(e, "=SUM(AND(M1#))"), .number(0), "AND tran qua SUM")
+    }
+
+    func testSlice186ConcatArrayArgs() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=CONCAT({1,2})"), .string("12"), "CONCAT mang ngang")
+        XCTAssertEqual(calc(e, "=CONCAT({1,2;3,4})"), .string("1234"), "CONCAT mang 2x2")
+        XCTAssertEqual(calc(e, "=CONCAT(\"a\",{\"b\",\"c\"})"), .string("abc"), "CONCAT hon hop")
+        XCTAssertEqual(calc(e, "=CONCAT(A1:B2)"), .string("1234"), "CONCAT vung")
+        XCTAssertEqual(calc(e, "=CONCAT(TRUE,1,\"x\")"), .string("TRUE1x"), "CONCAT logic/so/chu")
+        XCTAssertEqual(calc(e, "=CONCAT({1,2},3)"), .string("123"), "CONCAT mang + vo huong")
+        XCTAssertEqual(calc(e, "=CONCAT(1/0)"), .error("#DIV/0!"), "CONCAT loi lan truyen")
+        XCTAssertEqual(calc(e, "=CONCAT(\"\")"), .string(""), "CONCAT chu rong")
+        XCTAssertEqual(calc(e, "=CONCAT({\"\";\"x\"})"), .string("x"), "CONCAT mang co rong")
+        XCTAssertEqual(calc(e, "=CONCAT(A1:B2,C1)"), .string("1234"), "CONCAT vung + o rong")
+        XCTAssertEqual(calc(e, "=CONCAT()"), .error("#VALUE!"), "CONCAT 0 doi so")
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
+        XCTAssertEqual(calc(e, "=CONCAT(D1#)"), .string("123"), "CONCAT tran")
+        XCTAssertEqual(calc(e, "=CONCAT(D1#,\"x\")"), .string("123x"), "CONCAT tran + chu")
+        // CONCAT trong CSE vẫn gộp toàn bộ (không nâng theo ô — như SUM
+        // trong CSE: mỗi ô đều nhận chuỗi nối của cả mảng).
+        XCTAssertEqual(cse(e, "=CONCAT({1,2})", "AA1:AB1"),
+                       [.string("12"), .string("12")],
+                       "CONCAT mang trong CSE: moi o deu nhan chuoi gop")
+    }
+
+    func testSlice186TextJoinLift() {
+        let e = textJoinEngine()
+        // Phân cách là hằng mảng ngang → tràn ngang.
+        e.setFormula("=TEXTJOIN({\",\",\";\"},TRUE,\"a\",\"b\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("a,b"), "TEXTJOIN phan cach mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .string("a;b"), "TEXTJOIN phan cach mang [2]")
+        // Bỏ-qua-trống là hằng mảng ngang → tràn ngang.
+        e.setFormula("=TEXTJOIN(\",\",{TRUE,FALSE},\"a\",\"\",\"b\")", sheet: "Data", at: "Z3")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z3"), .string("a,b"), "TEXTJOIN bo-trong mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA3"), .string("a,,b"), "TEXTJOIN bo-trong mang [2]")
+        // Cả hai là mảng cùng hình → nâng theo từng phần tử.
+        e.setFormula("=TEXTJOIN({\",\",\";\"},{TRUE,FALSE},\"a\",\"\",\"b\")", sheet: "Data", at: "Z5")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z5"), .string("a,b"), "TEXTJOIN ca hai mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA5"), .string("a;;b"), "TEXTJOIN ca hai mang [2]")
+        // Phân cách là vùng dọc → tràn dọc.
+        e.setFormula("=TEXTJOIN(F1:F2,TRUE,\"a\",\"b\")", sheet: "Data", at: "Z7")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z7"), .string("a,b"), "TEXTJOIN phan cach vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z8"), .string("a;b"), "TEXTJOIN phan cach vung [2]")
+        // Phân cách là neo tràn.
+        e.setFormula("=TEXTJOIN(H1#,TRUE,\"a\",\"b\")", sheet: "Data", at: "Z10")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z10"), .string("a,b"), "TEXTJOIN phan cach tran [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA10"), .string("a;b"), "TEXTJOIN phan cach tran [2]")
+        // Phân cách 2x2 → lưới 2x2.
+        e.setFormula("=TEXTJOIN({\",\",\";\";\":\",\"|\"},TRUE,\"a\",\"b\")", sheet: "Data", at: "Z12")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z12"), .string("a,b"), "TEXTJOIN phan cach 2x2 [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA12"), .string("a;b"), "TEXTJOIN phan cach 2x2 [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z13"), .string("a:b"), "TEXTJOIN phan cach 2x2 [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA13"), .string("a|b"), "TEXTJOIN phan cach 2x2 [2,2]")
+        // Phát broadcast: phân cách ngang 1x2 với bỏ-qua-trống dọc 3x1 → 3x2.
+        e.setFormula("=TEXTJOIN({\",\",\";\"},{TRUE;FALSE;TRUE},\"a\",\"\",\"b\")", sheet: "Data", at: "Z15")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z15"), .string("a,b"), "TEXTJOIN phat [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA15"), .string("a;b"), "TEXTJOIN phat [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z16"), .string("a,,b"), "TEXTJOIN phat [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA16"), .string("a;;b"), "TEXTJOIN phat [2,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z17"), .string("a,b"), "TEXTJOIN phat [3,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA17"), .string("a;b"), "TEXTJOIN phat [3,2]")
+        // Lỗi chỉ ở phần tử đó.
+        e.setFormula("=TEXTJOIN({\",\",\";\"},TRUE,1/0)", sheet: "Data", at: "Z19")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z19"), .error("#DIV/0!"), "TEXTJOIN loi phan tu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA19"), .error("#DIV/0!"), "TEXTJOIN loi phan tu [2]")
+        // Lệch hình không phát được → #VALUE! toàn bộ.
+        XCTAssertEqual(calc(e, "=TEXTJOIN({\",\",\";\";\":\",\"|\"},{TRUE,FALSE,TRUE},\"a\",\"\",\"b\")"),
+                       .error("#VALUE!"), "TEXTJOIN lech hinh 2x2 vs 1x3")
+        // Tiêu thụ mảng tràn: INDEX / COLUMNS / LET.
+        XCTAssertEqual(calc(e, "=INDEX(TEXTJOIN({\",\",\";\"},TRUE,\"a\",\"b\"),1,2)"), .string("a;b"),
+                       "INDEX TEXTJOIN nang")
+        XCTAssertEqual(calc(e, "=COLUMNS(TEXTJOIN({\",\",\";\"},TRUE,\"a\",\"b\"))"), .number(2),
+                       "COLUMNS TEXTJOIN nang")
+        XCTAssertEqual(calc(e, "=LET(d,{\",\",\";\"},INDEX(TEXTJOIN(d,TRUE,\"a\",\"b\"),1,2))"), .string("a;b"),
+                       "TEXTJOIN nang qua LET")
+    }
+
+    func testSlice186TextJoinControls() {
+        let e = textJoinEngine()
+        // Vô hướng giữ nguyên hành vi cũ.
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,\"a\",\"b\")"), .string("a,b"), "TEXTJOIN vo huong")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,{\"a\",\"b\"},{\"c\",\"d\"})"), .string("a,b,c,d"),
+                       "TEXTJOIN van ban mang")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,A1:B2)"), .string("1,2,3,4"), "TEXTJOIN van ban vung")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",FALSE,\"a\",\"\",\"b\")"), .string("a,,b"), "TEXTJOIN giu rong")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,\"a\",\"\",\"b\")"), .string("a,b"), "TEXTJOIN bo rong")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,{\"a\",\"\";\"b\",\"c\"})"), .string("a,b,c"),
+                       "TEXTJOIN van ban mang 2D")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\"\",TRUE,\"a\",\"b\")"), .string("ab"), "TEXTJOIN phan cach rong")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,\"a\")"), .string("a"), "TEXTJOIN 1 chuoi")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,1/0)"), .error("#DIV/0!"), "TEXTJOIN van ban loi")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(1/0,TRUE,\"a\")"), .error("#DIV/0!"), "TEXTJOIN phan cach loi")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE)"), .error("#VALUE!"), "TEXTJOIN thieu doi so")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",TRUE,\"a\",\"b\",\"c\")"), .string("a,b,c"), "TEXTJOIN nhieu chuoi")
+        // Phân cách / bỏ-qua-trống 1x1 → đường vô hướng cũ.
+        XCTAssertEqual(calc(e, "=TEXTJOIN({\",\"},TRUE,\"a\",\"b\")"), .string("a,b"), "TEXTJOIN phan cach 1x1")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",{TRUE},\"a\",\"\",\"b\")"), .string("a,b"), "TEXTJOIN bo-trong 1x1")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(F1,TRUE,\"a\",\"b\")"), .string("a,b"), "TEXTJOIN phan cach vung 1x1")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",G1,\"a\",\"\",\"b\")"), .string("a,b"), "TEXTJOIN bo-trong vung 1x1")
+        // Phân cách là số → ép thành chuỗi; bỏ-qua-trống là số → ép logic.
+        XCTAssertEqual(calc(e, "=TEXTJOIN(1,TRUE,\"a\",\"b\")"), .string("a1b"), "TEXTJOIN phan cach so")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",1,\"a\",\"\",\"b\")"), .string("a,b"), "TEXTJOIN bo-trong so 1")
+        XCTAssertEqual(calc(e, "=TEXTJOIN(\",\",0,\"a\",\"\",\"b\")"), .string("a,,b"), "TEXTJOIN bo-trong so 0")
+        // Bỏ-qua-trống là chữ không ép được → #VALUE! từng phần tử.
+        e.setFormula("=TEXTJOIN({\",\",\";\"},\"x\",\"a\",\"b\")", sheet: "Data", at: "Z21")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z21"), .error("#VALUE!"), "TEXTJOIN bo-trong chu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA21"), .error("#VALUE!"), "TEXTJOIN bo-trong chu [2]")
+        // Trong CSE, phân cách mảng ánh xạ theo ô (đường cũ) — cùng giá trị.
+        XCTAssertEqual(cse(e, "=TEXTJOIN({\",\",\";\"},TRUE,\"a\",\"b\")", "AA1:AB1"),
+                       [.string("a,b"), .string("a;b")],
+                       "TEXTJOIN phan cach mang trong CSE")
+        XCTAssertEqual(cse(e, "=TEXTJOIN(F1:F2,TRUE,\"a\",\"b\")", "AA1:AA2"),
+                       [.string("a,b"), .string("a;b")],
+                       "TEXTJOIN phan cach vung trong CSE")
+    }
+
+    // MARK: M7 lát 183 — ROW/COLUMN/ADDRESS với đối số mảng/vùng/tràn.
+
+    func testSlice183RowColumnRangeSpill() {
+        let e = engine()
+        // ROW/COLUMN của vùng nhiều ô tràn theo Excel 365.
+        XCTAssertEqual(calc(e, "=SUM(ROW(A1:A3))"), .number(6), "ROW(A1:A3) = {1;2;3}")
+        XCTAssertEqual(calc(e, "=SUM(COLUMN(A1:C1))"), .number(6), "COLUMN(A1:C1) = {1,2,3}")
+        XCTAssertEqual(calc(e, "=SUM(ROW(A1:B2))"), .number(3), "ROW(A1:B2) = {1;2}")
+        XCTAssertEqual(calc(e, "=SUM(COLUMN(A1:B2))"), .number(3), "COLUMN(A1:B2) = {1,2}")
+        // Đọc trực tiếp lưới tràn: neo G1 tràn xuống G1:G3 / sang G5:I5.
+        e.setFormula("=ROW(A1:A3)", sheet: "Data", at: "G1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G1"), .number(1))
+        XCTAssertEqual(e.value(sheet: "Data", at: "G2"), .number(2))
+        XCTAssertEqual(e.value(sheet: "Data", at: "G3"), .number(3))
+        e.setFormula("=COLUMN(A1:C1)", sheet: "Data", at: "G5")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G5"), .number(1))
+        XCTAssertEqual(e.value(sheet: "Data", at: "H5"), .number(2))
+        XCTAssertEqual(e.value(sheet: "Data", at: "I5"), .number(3))
+        // Ô đơn và không đối số giữ vô hướng như cũ.
+        XCTAssertEqual(calc(e, "=ROW(A1)"), .number(1))
+        XCTAssertEqual(calc(e, "=COLUMN(B2)"), .number(2))
+        XCTAssertEqual(calc(e, "=ROW()"), .number(99), "o cong thuc Z99")
+        XCTAssertEqual(calc(e, "=COLUMN()"), .number(26))
+        // INDEX đọc phần tử của lưới tràn.
+        XCTAssertEqual(calc(e, "=INDEX(ROW(A1:A3),2)"), .number(2))
+        XCTAssertEqual(calc(e, "=INDEX(COLUMN(A1:C1),3)"), .number(3))
+    }
+
+    func testSlice183RowColumnArrayErrors() {
+        let e = engine()
+        // Hằng mảng / kết quả hàm trả mảng KHÔNG phải tham chiếu → #VALUE! (Excel).
+        XCTAssertEqual(calc(e, "=ROW({1,2})"), .error("#VALUE!"), "hang mang khong phai tham chieu")
+        XCTAssertEqual(calc(e, "=COLUMN({1;2})"), .error("#VALUE!"))
+        XCTAssertEqual(calc(e, "=ROW(SEQUENCE(3))"), .error("#VALUE!"), "SEQUENCE tra mang, khong phai tham chieu")
+        XCTAssertEqual(calc(e, "=ROW(\"A1\")"), .error("#VALUE!"))
+        XCTAssertEqual(calc(e, "=ROW(5)"), .error("#VALUE!"))
+        XCTAssertEqual(calc(e, "=ROW(#DIV/0!)"), .error("#DIV/0!"), "loi lan truyen")
+    }
+
+    func testSlice183RowColumnSpillRef() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
+        e.setFormula("=SEQUENCE(2,2)", sheet: "Data", at: "F1")
+        XCTAssertEqual(calc(e, "=SUM(ROW(D1#))"), .number(6), "ROW tran D1:D3 = {1;2;3}")
+        XCTAssertEqual(calc(e, "=SUM(COLUMN(F1#))"), .number(13), "COLUMN tran F1:G2 = {6,7}")
+        XCTAssertEqual(calc(e, "=ROW(D1#)"), .number(1), "neo")
+        XCTAssertEqual(calc(e, "=COLUMN(F1#)"), .number(6), "neo")
+        XCTAssertEqual(calc(e, "=INDEX(ROW(D1#),3)"), .number(3))
+        XCTAssertEqual(calc(e, "=INDEX(COLUMN(F1#),2)"), .number(7))
+        // Biến LET giữ tràn.
+        XCTAssertEqual(calc(e, "=LET(t,D1#,SUM(ROW(t)))"), .number(6), "bien LET giu neo tran")
+    }
+
+    func testSlice183RowColumnCSE() {
+        let e = engine()
+        // Trong CSE, ROW/COLUMN ánh xạ theo vị trí từng ô như scalar().
+        XCTAssertEqual(cse(e, "=ROW(A1:A3)", "D1:D3"),
+                       [.number(1), .number(2), .number(3)])
+        XCTAssertEqual(cse(e, "=COLUMN(A1:C1)", "D1:F1"),
+                       [.number(1), .number(2), .number(3)])
+        XCTAssertEqual(cse(e, "=ROW(A1:B2)", "D1:D2"),
+                       [.number(1), .number(2)])
+        XCTAssertEqual(cse(e, "=COLUMN(A1:B2)", "D1:E1"),
+                       [.number(1), .number(2)])
+    }
+
+    func testSlice183AddressArrayArgs() {
+        let e = engine()
+        // Một đối số là mảng/vùng → nâng theo từng phần tử.
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS({1,2},1),2)"), .string("$A$2"))
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS(1,{1,2}),2)"), .string("$B$1"))
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS({1,2},1,4),2)"), .string("A2"))
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS({1,2},1,1,TRUE,\"Data\"),2)"), .string("Data!$A$2"))
+        // Đọc trực tiếp lưới tràn.
+        e.setFormula("=ADDRESS({1,2},1)", sheet: "Data", at: "G1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "G1"), .string("$A$1"))
+        XCTAssertEqual(e.value(sheet: "Data", at: "H1"), .string("$A$2"))
+        // Vùng làm đối số: giá trị từng ô làm hàng/cột (LO ca 26/27 trả
+        // #VALUE! — khác biệt đã biết của oracle, engine theo Excel).
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS(A1:A2,1),2)"), .string("$A$3"), "A1:A2 = {1;3}")
+        // Hai lưới: phát broadcast như liftProb (lát 181) — cùng hình thì
+        // từng phần tử, một chiều 1 thì phát; LO đối chứng ca 24/25.
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS({1,2},{1,2}),1,2)"), .string("$B$2"), "cung hinh 1x2")
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS({1,2},{1,2}),2,1)"), .error("#REF!"), "chi 1 hang")
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS({1;2},{1,2}),2,2)"), .string("$B$2"), "2x1 x 1x2 -> 2x2")
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS({1;2},{1,2}),1,1)"), .string("$A$1"))
+        // Lệch hình không phát được → #VALUE! toàn bộ.
+        XCTAssertEqual(calc(e, "=ADDRESS({1,2},{1,2,3})"), .error("#VALUE!"), "1x2 vs 1x3")
+        // Lỗi theo từng phần tử.
+        XCTAssertEqual(calc(e, "=INDEX(ADDRESS({1,0},1),2)"), .error("#VALUE!"), "hang 0")
+        XCTAssertEqual(calc(e, "=ADDRESS({1,2},0)"), .error("#VALUE!"), "cot 0 lan ca luoi")
+        // Vô hướng giữ nguyên đường cũ.
+        XCTAssertEqual(calc(e, "=ADDRESS(1,1)"), .string("$A$1"))
+        XCTAssertEqual(calc(e, "=ADDRESS(0,1)"), .error("#VALUE!"))
+    }
+
+    func testSlice183ReferenceLockIns() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=ROWS({1,2;3,4})"), .number(2))
+        XCTAssertEqual(calc(e, "=COLUMNS({1,2;3,4})"), .number(2))
+        XCTAssertEqual(calc(e, "=ROWS(A1:B2)"), .number(2))
+        XCTAssertEqual(calc(e, "=AREAS({1,2})"), .error("#VALUE!"))
+        XCTAssertEqual(calc(e, "=FORMULATEXT(A1:B2)"), .error("#VALUE!"))
+        XCTAssertEqual(calc(e, "=ROW((A1:B2,C3:D4))"), .error("#VALUE!"), "hop nhat khong phai tham chieu don")
+    }
+
+    // MARK: M7 lát 187 — SERIESSUM + NETWORKDAYS/WORKDAY (+INTL) với đối số
+    // mảng/vùng/tràn (Excel 365): nâng các đối số GIÁ TRỊ theo từng phần
+    // tử — x/n/m của SERIESSUM; start/end của NETWORKDAYS, start/days của
+    // WORKDAY — còn các đối số KHỐI giữ nguyên cả khối: hệ số của SERIESSUM
+    // (lấy qua grid() theo thiết kế), holidays (vùng lấy làm một khối),
+    // weekend của INTL (mã cuối tuần vô hướng). Theo mẫu liftProb (lát 181):
+    // phát broadcast, lỗi chỉ ở phần tử đó, lệch hình → #VALUE! toàn bộ;
+    // trong CSE trả nil để đường vô hướng cũ ánh xạ theo ô. Giới hạn:
+    // weekend là mảng/vùng → #VALUE! từng phần tử (không nâng); n/m của
+    // SERIESSUM là mảng thì nâng như x (cùng quy tắc nâng đối số vô hướng).
+    // Serial ngày: 45292 = 2024-01-01 (Thứ 2), 45296 = 2024-01-05 (Thứ 6),
+    // 45297 = 2024-01-06 (Thứ 7), 45299 = 2024-01-08 (Thứ 2),
+    // 45300 = 2024-01-09 (Thứ 3), 45303 = 2024-01-12 (Thứ 6).
+
+    /// Engine dùng chung cho lát 187: C1:C3 = 1,2,3 (hệ số SERIESSUM);
+    /// D1 = SEQUENCE(3) neo tràn {1;2;3}; E1:E2 = 1,2 (vùng x);
+    /// F1:F2 = 45292,45299 (vùng ngày bắt đầu); G1:G2 = 1,2 (vùng số ngày);
+    /// H1:H2 = 45293,45294 (vùng ngày lễ 2024-01-02/03);
+    /// M1 = {45292;45299} neo tràn ngày bắt đầu.
+    private func seriesDateEngine() -> FormulaEngine {
+        let e = engine()
+        e.setValue(.number(1), sheet: "Data", at: "C1")
+        e.setValue(.number(2), sheet: "Data", at: "C2")
+        e.setValue(.number(3), sheet: "Data", at: "C3")
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "D1")
+        e.setValue(.number(1), sheet: "Data", at: "E1")
+        e.setValue(.number(2), sheet: "Data", at: "E2")
+        e.setValue(.number(45292), sheet: "Data", at: "F1")
+        e.setValue(.number(45299), sheet: "Data", at: "F2")
+        e.setValue(.number(1), sheet: "Data", at: "G1")
+        e.setValue(.number(2), sheet: "Data", at: "G2")
+        e.setValue(.number(45293), sheet: "Data", at: "H1")
+        e.setValue(.number(45294), sheet: "Data", at: "H2")
+        e.setFormula("={45292;45299}", sheet: "Data", at: "M1")
+        return e
+    }
+
+    func testSlice187SeriesSumLift() {
+        let e = seriesDateEngine()
+        // x là hằng mảng ngang → tràn ngang.
+        e.setFormula("=SERIESSUM({1,2},0,1,{1,1})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2), "SERIESSUM x mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(3), "SERIESSUM x mang [2]")
+        // n là hằng mảng ngang → tràn ngang.
+        e.setFormula("=SERIESSUM(2,{0,1},1,{1,1})", sheet: "Data", at: "Z3")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z3"), .number(3), "SERIESSUM n mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA3"), .number(6), "SERIESSUM n mang [2]")
+        // x và n cùng hình → nâng theo từng phần tử.
+        e.setFormula("=SERIESSUM({1,2},{0,1},1,{1,1})", sheet: "Data", at: "Z5")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z5"), .number(2), "SERIESSUM x+n mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA5"), .number(6), "SERIESSUM x+n mang [2]")
+        // x là vùng dọc → tràn dọc; hệ số là vùng giữ nguyên cả khối.
+        e.setFormula("=SERIESSUM(E1:E2,0,1,C1:C2)", sheet: "Data", at: "Z7")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z7"), .number(3), "SERIESSUM x vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z8"), .number(5), "SERIESSUM x vung [2]")
+        // Hệ số là vùng 3 ô giữ nguyên cả khối cho từng x.
+        e.setFormula("=SERIESSUM({1,2},0,1,C1:C3)", sheet: "Data", at: "Z10")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z10"), .number(6), "SERIESSUM he-so vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA10"), .number(17), "SERIESSUM he-so vung [2]")
+        // m là hằng mảng ngang → tràn ngang.
+        e.setFormula("=SERIESSUM(2,0,{1,2},{1,1})", sheet: "Data", at: "Z12")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z12"), .number(3), "SERIESSUM m mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA12"), .number(5), "SERIESSUM m mang [2]")
+        // Phát broadcast: x ngang 1x2 với n dọc 2x1 → 2x2.
+        e.setFormula("=SERIESSUM({1,2},{0;1},1,{1,1})", sheet: "Data", at: "Z14")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z14"), .number(2), "SERIESSUM phat [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA14"), .number(3), "SERIESSUM phat [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z15"), .number(2), "SERIESSUM phat [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA15"), .number(6), "SERIESSUM phat [2,2]")
+        // x là neo tràn.
+        e.setFormula("=SERIESSUM(D1#,0,1,{1,1})", sheet: "Data", at: "Z17")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z17"), .number(2), "SERIESSUM x tran [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z18"), .number(3), "SERIESSUM x tran [2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z19"), .number(4), "SERIESSUM x tran [3]")
+        // Lỗi chỉ ở phần tử đó.
+        e.setFormula("=SERIESSUM({1,\"x\"},0,1,{1,1})", sheet: "Data", at: "Z21")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z21"), .number(2), "SERIESSUM loi phan tu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA21"), .error("#VALUE!"), "SERIESSUM loi phan tu [2]")
+        // Lệch hình không phát được → #VALUE! toàn bộ.
+        XCTAssertEqual(calc(e, "=SERIESSUM({1,2},{0,1,2},1,{1,1})"),
+                       .error("#VALUE!"), "SERIESSUM lech hinh 1x2 vs 1x3")
+        // Tiêu thụ mảng tràn: SUM / INDEX / LET.
+        XCTAssertEqual(calc(e, "=SUM(SERIESSUM({1,2},0,1,{1,1}))"), .number(5),
+                       "SUM SERIESSUM nang")
+        XCTAssertEqual(calc(e, "=INDEX(SERIESSUM({1,2},0,1,{1,1}),1,2)"), .number(3),
+                       "INDEX SERIESSUM nang")
+        XCTAssertEqual(calc(e, "=LET(x,{1,2},INDEX(SERIESSUM(x,0,1,{1,1}),1,2))"), .number(3),
+                       "SERIESSUM nang qua LET")
+    }
+
+    func testSlice187NetworkdaysWorkdayLift() {
+        let e = seriesDateEngine()
+        // NETWORKDAYS: start là hằng mảng ngang → tràn ngang (start > end đếm âm).
+        e.setFormula("=NETWORKDAYS({45292,45299},45296)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(5), "NETWORKDAYS start mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(-2), "NETWORKDAYS start mang [2]")
+        // NETWORKDAYS: end là hằng mảng ngang → tràn ngang.
+        e.setFormula("=NETWORKDAYS(45292,{45296,45299})", sheet: "Data", at: "Z3")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z3"), .number(5), "NETWORKDAYS end mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA3"), .number(6), "NETWORKDAYS end mang [2]")
+        // NETWORKDAYS: start là vùng dọc → tràn dọc.
+        e.setFormula("=NETWORKDAYS(F1:F2,45296)", sheet: "Data", at: "Z5")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z5"), .number(5), "NETWORKDAYS start vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z6"), .number(-2), "NETWORKDAYS start vung [2]")
+        // NETWORKDAYS: holidays là vùng giữ nguyên cả khối cho từng cặp.
+        e.setFormula("=NETWORKDAYS({45292,45299},45296,H1:H2)", sheet: "Data", at: "Z8")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z8"), .number(3), "NETWORKDAYS le vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA8"), .number(-2), "NETWORKDAYS le vung [2]")
+        // NETWORKDAYS: phát broadcast start ngang 1x2 với end dọc 2x1 → 2x2.
+        e.setFormula("=NETWORKDAYS({45292,45299},{45296;45303})", sheet: "Data", at: "Z10")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z10"), .number(5), "NETWORKDAYS phat [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA10"), .number(-2), "NETWORKDAYS phat [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z11"), .number(10), "NETWORKDAYS phat [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA11"), .number(5), "NETWORKDAYS phat [2,2]")
+        // NETWORKDAYS: lỗi chỉ ở phần tử đó.
+        e.setFormula("=NETWORKDAYS({\"x\",45292},45296)", sheet: "Data", at: "Z13")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z13"), .error("#VALUE!"), "NETWORKDAYS loi phan tu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA13"), .number(5), "NETWORKDAYS loi phan tu [2]")
+        // NETWORKDAYS: lệch hình → #VALUE! toàn bộ.
+        XCTAssertEqual(calc(e, "=NETWORKDAYS({45292,45299},{45296,45299,45303})"),
+                       .error("#VALUE!"), "NETWORKDAYS lech hinh 1x2 vs 1x3")
+        // NETWORKDAYS: start là neo tràn.
+        e.setFormula("=NETWORKDAYS(M1#,45296)", sheet: "Data", at: "Z15")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z15"), .number(5), "NETWORKDAYS start tran [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z16"), .number(-2), "NETWORKDAYS start tran [2]")
+        // WORKDAY: start là hằng mảng ngang → tràn ngang.
+        e.setFormula("=WORKDAY({45292,45297},1)", sheet: "Data", at: "Z18")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z18"), .number(45293), "WORKDAY start mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA18"), .number(45299), "WORKDAY start mang [2]")
+        // WORKDAY: days là hằng mảng ngang → tràn ngang.
+        e.setFormula("=WORKDAY(45292,{1,2})", sheet: "Data", at: "Z20")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z20"), .number(45293), "WORKDAY days mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA20"), .number(45294), "WORKDAY days mang [2]")
+        // WORKDAY: cả hai là mảng cùng hình → nâng theo từng phần tử.
+        e.setFormula("=WORKDAY({45292,45297},{1,2})", sheet: "Data", at: "Z22")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z22"), .number(45293), "WORKDAY ca hai mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA22"), .number(45300), "WORKDAY ca hai mang [2]")
+        // WORKDAY: start là vùng dọc → tràn dọc.
+        e.setFormula("=WORKDAY(F1:F2,1)", sheet: "Data", at: "Z24")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z24"), .number(45293), "WORKDAY start vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z25"), .number(45300), "WORKDAY start vung [2]")
+        // WORKDAY: holidays là vùng giữ nguyên cả khối cho từng cặp.
+        e.setFormula("=WORKDAY({45292,45297},1,H1:H2)", sheet: "Data", at: "Z27")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z27"), .number(45295), "WORKDAY le vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA27"), .number(45299), "WORKDAY le vung [2]")
+        // WORKDAY: phát broadcast start dọc 2x1 với days ngang 1x2 → 2x2.
+        e.setFormula("=WORKDAY({45292;45297},{1,2})", sheet: "Data", at: "Z29")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z29"), .number(45293), "WORKDAY phat [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA29"), .number(45294), "WORKDAY phat [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z30"), .number(45299), "WORKDAY phat [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA30"), .number(45300), "WORKDAY phat [2,2]")
+        // WORKDAY: lỗi chỉ ở phần tử đó.
+        e.setFormula("=WORKDAY({\"x\",45292},1)", sheet: "Data", at: "Z32")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z32"), .error("#VALUE!"), "WORKDAY loi phan tu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA32"), .number(45293), "WORKDAY loi phan tu [2]")
+        // WORKDAY: start là neo tràn.
+        e.setFormula("=WORKDAY(M1#,1)", sheet: "Data", at: "Z34")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z34"), .number(45293), "WORKDAY start tran [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z35"), .number(45300), "WORKDAY start tran [2]")
+        // Trong CSE, mảng ánh xạ theo ô (đường vô hướng cũ).
+        XCTAssertEqual(cse(e, "=NETWORKDAYS({45292,45299},45296)", "AB1:AC1"),
+                       [.number(5), .number(-2)],
+                       "NETWORKDAYS mang trong CSE")
+        XCTAssertEqual(cse(e, "=WORKDAY({45292,45297},1)", "AB3:AC3"),
+                       [.number(45293), .number(45299)],
+                       "WORKDAY mang trong CSE")
+        XCTAssertEqual(cse(e, "=SERIESSUM({1,2},0,1,{1,1})", "AB5:AC5"),
+                       [.number(2), .number(3)],
+                       "SERIESSUM mang trong CSE")
+    }
+
+    func testSlice187IntlLift() {
+        let e = seriesDateEngine()
+        // NETWORKDAYS.INTL: start là mảng, weekend = 1 (T7+CN) giữ nguyên.
+        e.setFormula("=NETWORKDAYS.INTL({45292,45299},45296,1)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(5), "NETWORKDAYS.INTL start mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(-2), "NETWORKDAYS.INTL start mang [2]")
+        // NETWORKDAYS.INTL: end là mảng, weekend = 7 (T6+T7).
+        e.setFormula("=NETWORKDAYS.INTL(45292,{45296,45299},7)", sheet: "Data", at: "Z3")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z3"), .number(4), "NETWORKDAYS.INTL weekend 7 [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA3"), .number(6), "NETWORKDAYS.INTL weekend 7 [2]")
+        // NETWORKDAYS.INTL: holidays là vùng giữ nguyên cả khối.
+        e.setFormula("=NETWORKDAYS.INTL({45292,45299},45296,1,H1:H2)", sheet: "Data", at: "Z5")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z5"), .number(3), "NETWORKDAYS.INTL le vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA5"), .number(-2), "NETWORKDAYS.INTL le vung [2]")
+        // WORKDAY.INTL: start là mảng, weekend = 11 (chỉ Chủ nhật).
+        e.setFormula("=WORKDAY.INTL({45292,45297},1,11)", sheet: "Data", at: "Z7")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z7"), .number(45293), "WORKDAY.INTL start mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA7"), .number(45299), "WORKDAY.INTL start mang [2]")
+        // WORKDAY.INTL: days là mảng, weekend = 1 giữ nguyên.
+        e.setFormula("=WORKDAY.INTL(45292,{1,2},1)", sheet: "Data", at: "Z9")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z9"), .number(45293), "WORKDAY.INTL days mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA9"), .number(45294), "WORKDAY.INTL days mang [2]")
+        // WORKDAY.INTL: holidays là vùng giữ nguyên cả khối.
+        e.setFormula("=WORKDAY.INTL({45292,45297},1,11,H1:H2)", sheet: "Data", at: "Z11")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z11"), .number(45295), "WORKDAY.INTL le vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA11"), .number(45299), "WORKDAY.INTL le vung [2]")
+        // WORKDAY.INTL: start là vùng dọc → tràn dọc.
+        e.setFormula("=WORKDAY.INTL(F1:F2,1,1)", sheet: "Data", at: "Z13")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z13"), .number(45293), "WORKDAY.INTL start vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z14"), .number(45300), "WORKDAY.INTL start vung [2]")
+        // Trong CSE, mảng ánh xạ theo ô (đường vô hướng cũ).
+        XCTAssertEqual(cse(e, "=NETWORKDAYS.INTL({45292,45299},45296,1)", "AB1:AC1"),
+                       [.number(5), .number(-2)],
+                       "NETWORKDAYS.INTL mang trong CSE")
+    }
+
+    func testSlice187SeriesDateControls() {
+        let e = seriesDateEngine()
+        // Vô hướng giữ nguyên hành vi cũ.
+        XCTAssertEqual(calc(e, "=SERIESSUM(2,0,1,{1,1})"), .number(3), "SERIESSUM vo huong")
+        XCTAssertEqual(calc(e, "=SERIESSUM(2,0,1,C1:C3)"), .number(17), "SERIESSUM he-so vung vo huong")
+        XCTAssertEqual(calc(e, "=NETWORKDAYS(45292,45296)"), .number(5), "NETWORKDAYS vo huong")
+        XCTAssertEqual(calc(e, "=NETWORKDAYS(45292,45296,H1:H2)"), .number(3), "NETWORKDAYS le vo huong")
+        XCTAssertEqual(calc(e, "=WORKDAY(45292,1)"), .number(45293), "WORKDAY vo huong")
+        XCTAssertEqual(calc(e, "=WORKDAY(45292,0)"), .number(45292), "WORKDAY days 0")
+        XCTAssertEqual(calc(e, "=NETWORKDAYS.INTL(45292,45296,\"0000011\")"), .number(5),
+                       "NETWORKDAYS.INTL weekend chuoi")
+        XCTAssertEqual(calc(e, "=WORKDAY.INTL(45292,1,11)"), .number(45293), "WORKDAY.INTL vo huong")
+        // Đối số nâng 1x1 → đường vô hướng cũ.
+        XCTAssertEqual(calc(e, "=SERIESSUM({2},0,1,{1,1})"), .number(3), "SERIESSUM x 1x1")
+        XCTAssertEqual(calc(e, "=NETWORKDAYS({45292},45296)"), .number(5), "NETWORKDAYS start 1x1")
+        XCTAssertEqual(calc(e, "=WORKDAY({45292},{1})"), .number(45293), "WORKDAY 1x1")
+        // Lỗi vô hướng cũ: 0^0 → #NUM!; start không phải ngày → #VALUE!.
+        XCTAssertEqual(calc(e, "=SERIESSUM(0,0,1,{1,1})"), .error("#NUM!"), "SERIESSUM 0^0")
+        XCTAssertEqual(calc(e, "=WORKDAY(\"x\",1)"), .error("#VALUE!"), "WORKDAY start chu")
+        XCTAssertEqual(calc(e, "=SERIESSUM(2,0,1,{1,\"x\"})"), .error("#VALUE!"), "SERIESSUM he-so chu")
+        // 0^0 chỉ ở phần tử đó khi x là mảng.
+        e.setFormula("=SERIESSUM({0,1},0,1,{1,1})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .error("#NUM!"), "SERIESSUM 0^0 phan tu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(2), "SERIESSUM 0^0 phan tu [2]")
+    }
+
+    // MARK: M7 lát 188 — IMSUM/IMPRODUCT (gộp, trải phẳng) + IMSUB/IMDIV
+    // (nâng theo từng phần tử) với đối số hằng mảng/vùng/tràn (Excel 365).
+    // CONCAT đã đúng sẵn + đã khóa ở lát 186 (testSlice186ConcatArrayArgs,
+    // 16 khẳng định: trải phẳng qua grid()) nên lát này không sửa CONCAT;
+    // hàm kề chưa nâng tiếp theo trong cùng nhóm gộp nhiều đối số là
+    // IMSUM/IMSUB/IMPRODUCT/IMDIV (chú thích lát 98). Kết quả rà soát
+    // (probe_lat188, 56 ca: LO khớp 28, lệch đã giải thích 28 — LO không
+    // có toán tử #/SEQUENCE, gom #NUM! về #VALUE! khi xuất XLSX, cộng
+    // logic trong vùng/mảng như SUM(D!E1:E2), không nâng IMSUB/IMDIV
+    // theo từng phần tử):
+    // - IMSUM/IMPRODUCT: gộp — trải phẳng mọi đối số (hằng mảng/vùng/
+    //   tràn/union/3D) rồi cộng/nhân các số phức; engine cũ chỉ lấy phần
+    //   tử góc trên-trái của hằng mảng/tràn (IMSUM({"1+2i","3+4i"}) =
+    //   "1+2i") hoặc #VALUE! với vùng (IMSUM(C1:C2)); sửa imSum/imProduct
+    //   sang flattenComplex (flatten() như họ SUM).
+    // - IMSUB/IMDIV: nhị phân vô hướng — nâng theo từng phần tử qua
+    //   liftValueArgs [0,1] (mẫu lát 187); engine cũ chỉ lấy góc trên-trái
+    //   của hằng mảng/tràn hoặc #VALUE! với vùng.
+    // - cx(): logic viết thẳng ép thành 1/0 (LO IMSUM(TRUE)=1,
+    //   IMSUB(TRUE,"1")=0, IMREAL(TRUE)=1; Excel ép đối số trực tiếp như
+    //   SUM(TRUE)=1). Logic trong vùng/mảng vẫn bị bỏ qua (quy tắc họ SUM;
+    //   LO cộng là lệch đã biết). Chuỗi không ép được → #NUM! (golden
+    //   batch6: IMREAL("abc") → #NUM!; LO #VALUE! là gom mã lỗi).
+    // - Không có số phức nào sau khi trải phẳng → IMSUM/IMPRODUCT "0"
+    //   (LO IMSUM/IMPRODUCT trên vùng toàn trống = 0).
+
+    /// Engine dùng chung cho nhóm IM* lát 188: C1="1+2i" C2="3+4i" (vùng
+    /// phức dạng chữ, C3 trống); D1={"1+2i","3+4i"} neo tràn ngang D1:E1;
+    /// F1="13+4i" F2="5+3i" (vùng trừ/chia); G1=TRUE (logic trong vùng),
+    /// G2="abc" (chữ không phải phức); K2=1/0 (ô lỗi); M1={"5+3i","2+i"}
+    /// neo tràn ngang M1:N1.
+    private func imEngine() -> FormulaEngine {
+        let e = engine()
+        e.setValue(.string("1+2i"), sheet: "Data", at: "C1")
+        e.setValue(.string("3+4i"), sheet: "Data", at: "C2")
+        e.setFormula("={\"1+2i\",\"3+4i\"}", sheet: "Data", at: "D1")
+        e.setValue(.string("13+4i"), sheet: "Data", at: "F1")
+        e.setValue(.string("5+3i"), sheet: "Data", at: "F2")
+        e.setValue(.bool(true), sheet: "Data", at: "G1")
+        e.setValue(.string("abc"), sheet: "Data", at: "G2")
+        e.setFormula("=1/0", sheet: "Data", at: "K2")
+        e.setFormula("={\"5+3i\",\"2+i\"}", sheet: "Data", at: "M1")
+        return e
+    }
+
+    func testSlice188ImSumImProductArrayArgs() {
+        let e = imEngine()
+        // Hằng mảng: gộp toàn bộ thành một số phức.
+        XCTAssertEqual(calc(e, "=IMSUM({\"1+2i\",\"3+4i\"})"), .string("4+6i"), "IMSUM mang ngang")
+        XCTAssertEqual(calc(e, "=IMSUM({\"1+2i\";\"3+4i\"})"), .string("4+6i"), "IMSUM mang doc")
+        XCTAssertEqual(calc(e, "=IMSUM({1,2,3})"), .string("6"), "IMSUM mang so")
+        XCTAssertEqual(calc(e, "=IMSUM({\"1+2i\",\"3+4i\";\"5+6i\",\"7+8i\"})"), .string("16+20i"), "IMSUM mang 2x2")
+        XCTAssertEqual(calc(e, "=IMSUM(\"1+2i\",{\"3+4i\",\"5+6i\"})"), .string("9+12i"), "IMSUM hon hop")
+        XCTAssertEqual(calc(e, "=IMSUM({\"1+2i\",\"x\"})"), .error("#NUM!"), "IMSUM mang co chu khong ep duoc")
+        // Logic/chuỗi rỗng trong mảng: logic bỏ qua (quy tắc họ SUM — LO
+        // cộng TRUE là lệch đã biết), "" bỏ qua (LO đồng ý).
+        XCTAssertEqual(calc(e, "=IMSUM({TRUE})"), .string("0"), "IMSUM mang chi TRUE")
+        XCTAssertEqual(calc(e, "=IMSUM({\"\",\"1+2i\"})"), .string("1+2i"), "IMSUM mang co chu rong")
+        // Vùng: chữ phức trong ô được ép, ô trống bỏ qua, lỗi lan truyền.
+        XCTAssertEqual(calc(e, "=IMSUM(C1:C2)"), .string("4+6i"), "IMSUM vung chu phuc")
+        XCTAssertEqual(calc(e, "=IMSUM(C1:C3)"), .string("4+6i"), "IMSUM vung co o trong")
+        XCTAssertEqual(calc(e, "=IMSUM(C1:C2,\"1+i\")"), .string("5+7i"), "IMSUM vung + chu")
+        XCTAssertEqual(calc(e, "=IMSUM(G1:G2)"), .error("#NUM!"), "IMSUM vung TRUE bo qua + abc -> #NUM!")
+        XCTAssertEqual(calc(e, "=IMSUM(C1:C2,K2)"), .error("#DIV/0!"), "IMSUM lan truyen loi o")
+        XCTAssertEqual(calc(e, "=IMSUM(K2)"), .error("#DIV/0!"), "IMSUM o loi truc tiep")
+        // Vùng toàn trống / chỉ logic → "0".
+        XCTAssertEqual(calc(e, "=IMSUM(H1:H2)"), .string("0"), "IMSUM vung toan trong")
+        XCTAssertEqual(calc(e, "=IMSUM(G1:G1)"), .string("0"), "IMSUM vung chi TRUE")
+        // Tham chiếu tràn (LO không có toán tử # — chỉ có giá trị engine).
+        XCTAssertEqual(calc(e, "=IMSUM(D1#)"), .string("4+6i"), "IMSUM tran")
+        XCTAssertEqual(calc(e, "=IMSUM(D1#,\"1+i\")"), .string("5+7i"), "IMSUM tran + chu")
+        XCTAssertEqual(calc(e, "=IMSUM(D1#,C1:C2)"), .string("8+12i"), "IMSUM tran + vung")
+        // Vô hướng giữ nguyên (khóa): logic viết thẳng ép 1/0 (cx lát 188),
+        // "" viết thẳng → #NUM!, "abc" → #NUM! (golden batch6), 0 đối số.
+        XCTAssertEqual(calc(e, "=IMSUM(TRUE)"), .string("1"), "IMSUM TRUE truc tiep")
+        XCTAssertEqual(calc(e, "=IMSUM(\"\")"), .error("#NUM!"), "IMSUM chu rong truc tiep")
+        XCTAssertEqual(calc(e, "=IMSUM(\"abc\")"), .error("#NUM!"), "IMSUM chu khong ep duoc")
+        XCTAssertEqual(calc(e, "=IMSUM()"), .error("#VALUE!"), "IMSUM 0 doi so")
+        XCTAssertEqual(calc(e, "=IMREAL(TRUE)"), .number(1), "IMREAL TRUE truc tiep (cx)")
+        // IMPRODUCT — gộp bằng phép nhân.
+        XCTAssertEqual(calc(e, "=IMPRODUCT({\"1+2i\",\"3+4i\"})"), .string("-5+10i"), "IMPRODUCT mang ngang")
+        XCTAssertEqual(calc(e, "=IMPRODUCT({2,3,4})"), .string("24"), "IMPRODUCT mang so")
+        XCTAssertEqual(calc(e, "=IMPRODUCT({\"1+2i\",\"3+4i\";\"5+6i\",\"7+8i\"})"), .string("-755-540i"), "IMPRODUCT mang 2x2")
+        XCTAssertEqual(calc(e, "=IMPRODUCT(C1:C2)"), .string("-5+10i"), "IMPRODUCT vung")
+        XCTAssertEqual(calc(e, "=IMPRODUCT(C1:C3)"), .string("-5+10i"), "IMPRODUCT vung co o trong")
+        XCTAssertEqual(calc(e, "=IMPRODUCT(D1#)"), .string("-5+10i"), "IMPRODUCT tran")
+        XCTAssertEqual(calc(e, "=IMPRODUCT({\"1+2i\",\"x\"})"), .error("#NUM!"), "IMPRODUCT mang co chu khong ep duoc")
+        XCTAssertEqual(calc(e, "=IMPRODUCT({TRUE})"), .string("0"), "IMPRODUCT mang chi TRUE")
+        XCTAssertEqual(calc(e, "=IMPRODUCT(H1:H2)"), .string("0"), "IMPRODUCT vung toan trong")
+        XCTAssertEqual(calc(e, "=IMPRODUCT(\"3+4i\",\"5-3i\")"), .string("27+11i"), "IMPRODUCT vo huong")
+        XCTAssertEqual(calc(e, "=IMPRODUCT(2,3)"), .string("6"), "IMPRODUCT vo huong so")
+        // IMSUM trong CSE vẫn gộp toàn bộ (không nâng theo ô — như CONCAT
+        // trong CSE: mỗi ô đều nhận chuỗi gộp của cả mảng).
+        XCTAssertEqual(cse(e, "=IMSUM({\"1+2i\",\"3+4i\"})", "AA1:AB1"),
+                       [.string("4+6i"), .string("4+6i")],
+                       "IMSUM mang trong CSE: moi o deu nhan tong gop")
+    }
+
+    func testSlice188ImSubImDivLift() {
+        let e = imEngine()
+        // Vô hướng giữ nguyên hành vi cũ.
+        XCTAssertEqual(calc(e, "=IMSUB(\"13+4i\",\"5+3i\")"), .string("8+i"), "IMSUB vo huong")
+        XCTAssertEqual(calc(e, "=IMSUB(\"1\")"), .error("#VALUE!"), "IMSUB 1 doi so")
+        XCTAssertEqual(calc(e, "=IMSUB(\"1\",\"2\",\"3\")"), .error("#VALUE!"), "IMSUB 3 doi so")
+        XCTAssertEqual(calc(e, "=IMSUB(TRUE,\"1\")"), .string("0"), "IMSUB TRUE truc tiep (cx)")
+        XCTAssertEqual(calc(e, "=IMDIV(\"10+10i\",\"2\")"), .string("5+5i"), "IMDIV vo huong")
+        XCTAssertEqual(calc(e, "=IMDIV(\"1\",\"0\")"), .error("#NUM!"), "IMDIV chia 0")
+        XCTAssertEqual(calc(e, "=IMDIV(\"1\")"), .error("#VALUE!"), "IMDIV 1 doi so")
+        // Hằng mảng ngang → tràn ngang.
+        e.setFormula("=IMSUB({\"13+4i\",\"5+3i\"},\"5+3i\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("8+i"), "IMSUB mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .string("0"), "IMSUB mang [2]")
+        e.setFormula("=IMSUB(\"13+4i\",{\"5+3i\",\"1+i\"})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("8+i"), "IMSUB doi so 2 mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .string("12+3i"), "IMSUB doi so 2 mang [2]")
+        // Vùng → tràn dọc; tràn → tràn.
+        e.setFormula("=IMSUB(F1:F2,\"1+i\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("12+3i"), "IMSUB vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .string("4+2i"), "IMSUB vung [2]")
+        e.setFormula("=IMSUB(M1#,\"1+i\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("4+2i"), "IMSUB tran [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .string("1"), "IMSUB tran [2]")
+        // Mảng 2D → tràn 2x2; phát broadcast (cột × hàng).
+        e.setFormula("=IMSUB({\"13+4i\",\"5+3i\";\"1+i\",\"2+2i\"},\"1\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("12+4i"), "IMSUB 2x2 [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .string("4+3i"), "IMSUB 2x2 [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .string("i"), "IMSUB 2x2 [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA2"), .string("1+2i"), "IMSUB 2x2 [2,2]")
+        e.setFormula("=IMSUB({\"13+4i\";\"5+3i\"},{\"1+i\",\"2+2i\"})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("12+3i"), "IMSUB phat [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .string("11+2i"), "IMSUB phat [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .string("4+2i"), "IMSUB phat [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA2"), .string("3+i"), "IMSUB phat [2,2]")
+        // Lệch hình → #VALUE! toàn bộ; lỗi chỉ ở phần tử đó.
+        e.setFormula("=IMSUB({\"13+4i\",\"5+3i\"},{\"1+i\",\"2+2i\",\"3+3i\"})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .error("#VALUE!"), "IMSUB lech hinh")
+        e.setFormula("=IMSUB({\"13+4i\",\"x\"},\"1+i\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("12+3i"), "IMSUB loi phan tu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .error("#NUM!"), "IMSUB loi phan tu [2]")
+        // IMDIV — nâng tương tự.
+        e.setFormula("=IMDIV({\"10+10i\",\"6+8i\"},\"2\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("5+5i"), "IMDIV mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .string("3+4i"), "IMDIV mang [2]")
+        e.setFormula("=IMDIV(F1:F2,\"2\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("6.5+2i"), "IMDIV vung [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .string("2.5+1.5i"), "IMDIV vung [2]")
+        e.setFormula("=IMDIV({\"4\",\"6\"},{\"2\",\"0\"})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("2"), "IMDIV chia 0 phan tu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .error("#NUM!"), "IMDIV chia 0 phan tu [2]")
+        e.setFormula("=IMDIV(M1#,\"1+i\")", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .string("4-i"), "IMDIV tran [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .string("1.5-0.5i"), "IMDIV tran [2]")
+        // Trong CSE vẫn ánh xạ theo ô (đường cũ, như các hàm nâng khác).
+        XCTAssertEqual(cse(e, "=IMSUB({\"13+4i\",\"5+3i\"},\"5+3i\")", "AA1:AB1"),
+                       [.string("8+i"), .string("0")],
+                       "IMSUB mang trong CSE: moi o mot phan tu")
+        XCTAssertEqual(cse(e, "=IMDIV({\"10+10i\",\"6+8i\"},\"2\")", "AA1:AB1"),
+                       [.string("5+5i"), .string("3+4i")],
+                       "IMDIV mang trong CSE: moi o mot phan tu")
+    }
+
+    // MARK: M7 lát 189 — FORECAST.ETS / FORECAST.ETS.CONFINT: target_date
+    // (đối số 1) là hằng mảng/vùng/tràn nhiều ô thì nâng theo từng phần tử
+    // (Excel 365 tràn) qua liftValueArgs [0] (mẫu lát 187/188); values/
+    // timeline giữ nguyên là khối — ETS fit tính lại cho mỗi mục tiêu
+    // (tối ưu tất định nên khớp vô hướng từng phần tử). SEASONALITY/STAT
+    // không có target_date nên không nâng ở lát này. Kết quả rà soát
+    // (probe_lat189, 31 ca: LO khớp 3 ca tuyến tính, lệch đã giải thích
+    // 28 — LO tối ưu ETS khác engine (quý +1: LO 163,9255 vs engine
+    // 163,8333, lệch tương đối 5,6e-4 như lát 82; CONFINT LO 1,0502 vs
+    // engine 1,5234 do RMSE khác; LO không tràn ETS, không có #):
+    // - Engine cũ: target mảng → đường vô hướng lấy góc trên-trái
+    //   (FORECAST.ETS({4,5},...) = 8,0...), target vùng → #VALUE!,
+    //   target tràn G1# → góc trên-trái.
+    // - Lỗi chỉ ở phần tử đó: target = điểm cuối timeline → #NUM!
+    //   (h = 0); ô lỗi trong vùng target → lỗi đó (#DIV/0!).
+    // - Hằng mảng trong tệp chỉ chứa chữ số (theo ngữ pháp Excel):
+    //   {44927+16*90,...} (biểu thức trong {}) → #NAME! khi nạp từ
+    //   tệp — không thuộc phạm vi lát này.
+
+    /// Engine dùng chung cho nhóm ETS lát 189: A1:A16 timeline quý
+    /// (44927 + (i-1)*90), B1:B16 giá trị quý; D1:D3 = 1,2,3,
+    /// E1:E3 = 2,4,6 (tuyến tính); G1 neo tràn SEQUENCE(2,1,46367,90)
+    /// → G1:G2 = 46367, 46457; H1:H2 = 46367, 46457 (vùng mục tiêu);
+    /// J1 = 46367, J2 = 1/0 (ô lỗi).
+    private func etsEngine() -> FormulaEngine {
+        let e = engine()
+        let q: [Double] = [120, 135, 150, 140, 130, 148, 162, 151, 141, 160, 175, 163, 152, 172, 188, 175]
+        for (i, v) in q.enumerated() {
+            e.setValue(.number(44927 + Double(i) * 90), sheet: "Data", at: "A\(i + 1)")
+            e.setValue(.number(v), sheet: "Data", at: "B\(i + 1)")
+        }
+        e.setValue(.number(1), sheet: "Data", at: "D1")
+        e.setValue(.number(2), sheet: "Data", at: "D2")
+        e.setValue(.number(3), sheet: "Data", at: "D3")
+        e.setValue(.number(2), sheet: "Data", at: "E1")
+        e.setValue(.number(4), sheet: "Data", at: "E2")
+        e.setValue(.number(6), sheet: "Data", at: "E3")
+        e.setFormula("=SEQUENCE(2,1,46367,90)", sheet: "Data", at: "G1")
+        e.setValue(.number(46367), sheet: "Data", at: "H1")
+        e.setValue(.number(46457), sheet: "Data", at: "H2")
+        e.setValue(.number(46367), sheet: "Data", at: "J1")
+        e.setFormula("=1/0", sheet: "Data", at: "J2")
+        return e
+    }
+
+    func testSlice189ForecastETSTargetDateArray() {
+        let e = etsEngine()
+        // Vô hướng giữ nguyên (khóa vàng lát 82 + probe_lat189).
+        XCTAssertEqual(calc(e, "=FORECAST.ETS(46367,B1:B16,A1:A16,4)"), .number(163.83333335697844), "ETS vo huong +1 quy")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS(46457,B1:B16,A1:A16,4)"), .number(183.83333335697856), "ETS vo huong +2 quy")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS(4,E1:E3,D1:D3)"), .number(8.0000000011757706), "ETS tuyen tinh h=1")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS(46277,B1:B16,A1:A16,4)"), .error("#NUM!"), "ETS target = diem cuoi timeline")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.CONFINT(46367,B1:B16,A1:A16,0.95,4)"), .number(1.5234439178507255), "CONFINT vo huong")
+        // Hằng mảng ngang → tràn ngang.
+        e.setFormula("=FORECAST.ETS({46367,46457},B1:B16,A1:A16,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(163.83333335697844), "ETS mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(183.83333335697856), "ETS mang [2]")
+        // Hằng mảng dọc → tràn dọc.
+        e.setFormula("=FORECAST.ETS({46367;46457},B1:B16,A1:A16,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(163.83333335697844), "ETS mang doc [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(183.83333335697856), "ETS mang doc [2]")
+        // Tuyến tính: {4,5} → {8,0..., 10,0...}; 2x2 → 4 dự báo.
+        e.setFormula("=FORECAST.ETS({4,5},E1:E3,D1:D3)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(8.0000000011757706), "ETS tuyen tinh mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(10.000000003208498), "ETS tuyen tinh mang [2]")
+        e.setFormula("=FORECAST.ETS({4,5;6,7},E1:E3,D1:D3)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(8.0000000011757706), "ETS 2x2 [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(10.000000003208498), "ETS 2x2 [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(12.000000005241223), "ETS 2x2 [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA2"), .number(14.00000000727395), "ETS 2x2 [2,2]")
+        // Target mảng + values/timeline là khối mảng: phần tử target bằng
+        // điểm cuối timeline → #NUM! chỉ ở phần tử đó.
+        e.setFormula("=FORECAST.ETS({4,5},{2,4,6,8},{1,2,3,4})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .error("#NUM!"), "ETS khoi mang target = cuoi timeline [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(10.000000001672245), "ETS khoi mang [2]")
+        // Mùa 0 (không mùa vụ) cũng nâng theo target.
+        e.setFormula("=FORECAST.ETS({46367,46457},B1:B16,A1:A16,0)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(181.55000013835115), "ETS mua 0 mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(184.80588251255563), "ETS mua 0 mang [2]")
+        // Vùng mục tiêu → tràn dọc; tràn dọc (SEQUENCE 2x1) → tràn dọc.
+        e.setFormula("=FORECAST.ETS(H1:H2,B1:B16,A1:A16,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(163.83333335697844), "ETS vung muc tieu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(183.83333335697856), "ETS vung muc tieu [2]")
+        e.setFormula("=FORECAST.ETS(G1#,B1:B16,A1:A16,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(163.83333335697844), "ETS tran muc tieu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(183.83333335697856), "ETS tran muc tieu [2]")
+        // Lỗi chỉ ở phần tử đó: ô lỗi trong vùng; target trước cuối timeline.
+        e.setFormula("=FORECAST.ETS(J1:J2,B1:B16,A1:A16,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(163.83333335697844), "ETS vung co o loi [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .error("#DIV/0!"), "ETS vung co o loi [2]")
+        e.setFormula("=FORECAST.ETS({46367,46277},B1:B16,A1:A16,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(163.83333335697844), "ETS mang co target som [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .error("#NUM!"), "ETS mang co target som [2]")
+        // 1x1 → đường vô hướng cũ.
+        XCTAssertEqual(calc(e, "=FORECAST.ETS({46367},B1:B16,A1:A16,4)"), .number(163.83333335697844), "ETS mang 1x1")
+        // CONFINT — nâng target_date tương tự.
+        e.setFormula("=FORECAST.ETS.CONFINT({46367,46457},B1:B16,A1:A16,0.95,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(1.5234439178507255), "CONFINT mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(1.5234439178507255), "CONFINT mang [2]")
+        e.setFormula("=FORECAST.ETS.CONFINT(H1:H2,B1:B16,A1:A16)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(1.5234439178507255), "CONFINT vung mac dinh [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(1.5234439178507255), "CONFINT vung mac dinh [2]")
+        e.setFormula("=FORECAST.ETS.CONFINT({4,5},E1:E3,D1:D3)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(7.2325721449655648e-09), "CONFINT tuyen tinh mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(7.3876670885528496e-09), "CONFINT tuyen tinh mang [2]")
+        e.setFormula("=FORECAST.ETS.CONFINT(G1#,B1:B16,A1:A16,0.95,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(1.5234439178507255), "CONFINT tran [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(1.5234439178507255), "CONFINT tran [2]")
+        e.setFormula("=FORECAST.ETS.CONFINT({46367,46277},B1:B16,A1:A16,0.95,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(1.5234439178507255), "CONFINT mang co target som [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .error("#NUM!"), "CONFINT mang co target som [2]")
+        // Trong CSE vẫn ánh xạ theo ô (đường cũ, như các hàm nâng khác).
+        XCTAssertEqual(cse(e, "=FORECAST.ETS({4,5},E1:E3,D1:D3)", "AA1:AB1"),
+                       [.number(8.0000000011757706), .number(10.000000003208498)],
+                       "ETS mang trong CSE: moi o mot phan tu")
+    }
+
+    // MARK: M7 lát 190 — FORECAST.ETS.STAT: statistic_type (đối số 3)
+    // là hằng mảng/vùng/tràn nhiều ô thì nâng theo từng phần tử
+    // (Excel 365 tràn) qua liftValueArgs [2] (mẫu lát 187/189);
+    // values/timeline giữ nguyên là khối — ETS fit tính lại cho mỗi
+    // loại thống kê (tối ưu tất định nên khớp vô hướng từng phần tử);
+    // seasonality/data_completion/aggregation giữ nguyên vô hướng.
+    // Đối chứng (probe_lat190, 30 ca): LO có FORECAST.ETS.STAT nhưng
+    // tối ưu ETS khác engine (alpha LO 0,0371 vs engine ~0; beta LO 1
+    // vs engine 0,0005; MASE LO 0,0368 vs engine 0,0458 — lệch đã biết
+    // từ lát 82/189); step khớp tuyệt đối (90 / 1); LO không tràn
+    // STAT với statistic_type mảng (ô đơn chỉ lấy phần tử đầu), không
+    // có toán tử # — phần tràn khóa bằng test đọc lưới trực tiếp.
+    // - Engine cũ: statistic_type mảng → đường vô hướng lấy góc trên-
+    //   trái (STAT(...,{1,2,3},4) = alpha), vùng → #VALUE!, tràn M1#
+    //   → góc trên-trái; {1.5,2} → #VALUE! cả lần gọi.
+    // - Lỗi chỉ ở phần tử đó: loại ngoài 1...8 / không nguyên / chữ
+    //   → #VALUE! tại phần tử đó.
+    // - SEASONALITY không có statistic_type nên không nâng ở lát này.
+
+    /// Bổ sung cho etsEngine() lát 189: K1:K3 = 1,2,3 (vùng loại),
+    /// L1:L2 = 1,9 (vùng có loại lỗi), M1 neo tràn SEQUENCE(1,3,1,1)
+    /// → M1:O1 = 1,2,3.
+    private func statTypeEngine() -> FormulaEngine {
+        let e = etsEngine()
+        e.setValue(.number(1), sheet: "Data", at: "K1")
+        e.setValue(.number(2), sheet: "Data", at: "K2")
+        e.setValue(.number(3), sheet: "Data", at: "K3")
+        e.setValue(.number(1), sheet: "Data", at: "L1")
+        e.setValue(.number(9), sheet: "Data", at: "L2")
+        e.setFormula("=SEQUENCE(1,3,1,1)", sheet: "Data", at: "M1")
+        return e
+    }
+
+    func testSlice190ForecastETSStatTypeArray() {
+        let e = statTypeEngine()
+        // Vô hướng giữ nguyên (khóa vàng lát 82 + probe_lat190).
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,1,4)"), .number(2.7074198835862181e-13), "STAT vo huong alpha")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,2,4)"), .number(0.00050929605700989606), "STAT vo huong beta")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,3,4)"), .number(0.99999999999990652), "STAT vo huong gamma")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,4,4)"), .number(0.045774649665490615), "STAT vo huong MASE")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,5,4)"), .number(0.003544531731462791), "STAT vo huong SMAPE")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,6,4)"), .number(0.54166668770830562), "STAT vo huong MAE")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,7,4)"), .number(0.77728158775745726), "STAT vo huong RMSE")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,8,4)"), .number(90), "STAT vo huong step")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT({2,4,6},{1,2,3},1)"), .number(0.10666250338164955), "STAT tuyen tinh alpha")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT({2,4,6},{1,2,3},7)"), .number(3.6901556365398402e-09), "STAT tuyen tinh RMSE")
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT({2,4,6},{1,2,3},8)"), .number(1), "STAT tuyen tinh step")
+        // Hằng mảng ngang → tràn ngang.
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{1,2,3},4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT mang [1] alpha")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(0.00050929605700989606), "STAT mang [2] beta")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AB1"), .number(0.99999999999990652), "STAT mang [3] gamma")
+        // Hằng mảng dọc → tràn dọc.
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{1;2;3},4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT mang doc [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(0.00050929605700989606), "STAT mang doc [2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z3"), .number(0.99999999999990652), "STAT mang doc [3]")
+        // Cả 8 loại → tràn ngang 8 ô.
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{1,2,3,4,5,6,7,8},4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT 8 loai [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(0.00050929605700989606), "STAT 8 loai [2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AB1"), .number(0.99999999999990652), "STAT 8 loai [3]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AC1"), .number(0.045774649665490615), "STAT 8 loai [4]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AD1"), .number(0.003544531731462791), "STAT 8 loai [5]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AE1"), .number(0.54166668770830562), "STAT 8 loai [6]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AF1"), .number(0.77728158775745726), "STAT 8 loai [7]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AG1"), .number(90), "STAT 8 loai [8]")
+        // Tuyến tính: {1,7,8} → {alpha, RMSE, step}.
+        e.setFormula("=FORECAST.ETS.STAT({2,4,6},{1,2,3},{1,7,8})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(0.10666250338164955), "STAT tuyen tinh mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(3.6901556365398402e-09), "STAT tuyen tinh mang [2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AB1"), .number(1), "STAT tuyen tinh mang [3]")
+        // Lỗi chỉ ở phần tử đó: loại ngoài 1...8 / không nguyên / chữ.
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{1,9},4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT mang co loai 9 [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .error("#VALUE!"), "STAT mang co loai 9 [2]")
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{0,1},4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .error("#VALUE!"), "STAT mang co loai 0 [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(2.7074198835862181e-13), "STAT mang co loai 0 [2]")
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{1.5,2},4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .error("#VALUE!"), "STAT mang loai khong nguyen [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(0.00050929605700989606), "STAT mang loai khong nguyen [2]")
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{\"a\",1},4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .error("#VALUE!"), "STAT mang loai chu [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(2.7074198835862181e-13), "STAT mang loai chu [2]")
+        // Mùa 0 và mùa mặc định cũng nâng theo loại.
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{1,2},0)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(9.3576229688392989e-14), "STAT mua 0 mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(6.8581261117203354e-06), "STAT mua 0 mang [2]")
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{1,2})", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT mac dinh mua mang [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(0.00050929605700989606), "STAT mac dinh mua mang [2]")
+        // Vùng loại (dọc K1:K3) → tràn dọc; tràn loại ngang (M1#) → tràn ngang.
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,K1:K3,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT vung loai [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(0.00050929605700989606), "STAT vung loai [2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z3"), .number(0.99999999999990652), "STAT vung loai [3]")
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,M1#,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT tran loai [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(0.00050929605700989606), "STAT tran loai [2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AB1"), .number(0.99999999999990652), "STAT tran loai [3]")
+        // Vùng dọc có loại lỗi → lỗi chỉ ở phần tử đó (tràn dọc).
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,L1:L2,4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT vung co loai loi [1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .error("#VALUE!"), "STAT vung co loai loi [2]")
+        // 1x1 → đường vô hướng cũ; 2x2 → lưới 2x2.
+        XCTAssertEqual(calc(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,{1},4)"), .number(2.7074198835862181e-13), "STAT mang 1x1")
+        e.setFormula("=FORECAST.ETS.STAT(B1:B16,A1:A16,{1,2;3,4},4)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z1"), .number(2.7074198835862181e-13), "STAT 2x2 [1,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA1"), .number(0.00050929605700989606), "STAT 2x2 [1,2]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z2"), .number(0.99999999999990652), "STAT 2x2 [2,1]")
+        XCTAssertEqual(e.value(sheet: "Data", at: "AA2"), .number(0.045774649665490615), "STAT 2x2 [2,2]")
+        // Trong CSE vẫn ánh xạ theo ô (đường cũ, như các hàm nâng khác).
+        XCTAssertEqual(cse(e, "=FORECAST.ETS.STAT(B1:B16,A1:A16,{1,2,3},4)", "AA1:AC1"),
+                       [.number(2.7074198835862181e-13), .number(0.00050929605700989606), .number(0.99999999999990652)],
+                       "STAT mang trong CSE: moi o mot phan tu")
+    }
+
+    // MARK: M7 lát 191 — TREND / GROWTH: new_x, known_y, known_x là
+    // tham chiếu tràn (D1#) hoặc kết quả hàm trả mảng (SEQUENCE).
+    // Excel 365: tham chiếu tràn LÀ một tham chiếu vùng — TREND/GROWTH
+    // tính trên toàn bộ lưới tràn; ô chữ/rỗng trong known_y/known_x
+    // dạng vùng bị bỏ cùng quan sát (như vùng thường, lát 71); new_x
+    // có chữ → #VALUE! cả lần gọi (như vùng thường).
+    // Đối chứng: LO 24.2 không có toán tử # nên new_x/known_* dạng
+    // tràn chỉ khóa bằng test đọc lưới trực tiếp (probe_lat191: LO
+    // tính TREND/GROWTH trên vùng thường tương đương để đối chiếu
+    // giá trị — xem probe_lat191.py).
+    // - Engine cũ: new_x tràn đã chạy (predictionRows materialize
+    //   lưới .array); known_y/known_x tràn số cũng chạy; NHƯNG
+    //   known_y/known_x tràn có chữ → #VALUE! cả lần gọi vì
+    //   regressionData chỉ coi .ref là vùng (yIsRef/xIsRef=false
+    //   với .array từ spillValue) — khác Excel, cần sửa.
+    // - LINEST/LOGEST dùng chung regressionData nên cũng được khóa.
+
+    /// Bổ sung cho engine() lát 191: A1:A5 = 1..5, B1:B5 = 2,4,5,4,5
+    /// (slope 0.6, chặn 2.2); C1:C5 = 1..5, D1:D5 = 2,4,8,16,32 (2^x);
+    /// E1:E5 = 1..5, F1:F5 = 1,3,2,5,4, G1:G5 = 6,14,13,24,23
+    /// (y = 2x1 + 3x2 + 1); M1 = SEQUENCE(3,1,6,1) → 6,7,8 dọc;
+    /// N1 = SEQUENCE(1,3,6,1) → 6,7,8 ngang; R1 = SEQUENCE(5,1,2,1)
+    /// → 2..6 dọc (known_y tràn: slope 1, chặn 1); S1 = SEQUENCE(5,1,1,1)
+    /// → 1..5 dọc (known_x tràn); T1 = SEQUENCE(2,2,1,1) → [[1,2],[3,4]]
+    /// (new_x 2 biến); AA1 = {2;4;8;16;32} → known_y GROWTH tràn;
+    /// AB1 = {"6";"x";8} → new_x tràn có chữ; AC1 = {2;4;"t";4;5} →
+    /// known_y tràn có chữ; AD1 = SEQUENCE(1,1,6,1) → new_x tràn 1 ô;
+    /// AE1 = B1:B5 → known_y tràn trỏ vùng; AF1 = {1;2;"t";4;5} →
+    /// known_x tràn có chữ.
+    private func trendSpillEngine() -> FormulaEngine {
+        let e = engine()
+        for (k, v) in ["A1": 1.0, "A2": 2.0, "A3": 3.0, "A4": 4.0, "A5": 5.0,
+                       "B1": 2.0, "B2": 4.0, "B3": 5.0, "B4": 4.0, "B5": 5.0,
+                       "C1": 1.0, "C2": 2.0, "C3": 3.0, "C4": 4.0, "C5": 5.0,
+                       "D1": 2.0, "D2": 4.0, "D3": 8.0, "D4": 16.0, "D5": 32.0,
+                       "E1": 1.0, "E2": 2.0, "E3": 3.0, "E4": 4.0, "E5": 5.0,
+                       "F1": 1.0, "F2": 3.0, "F3": 2.0, "F4": 5.0, "F5": 4.0,
+                       "G1": 6.0, "G2": 14.0, "G3": 13.0, "G4": 24.0, "G5": 23.0] {
+            e.setValue(.number(v), sheet: "Data", at: k)
+        }
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "M1")
+        e.setFormula("=SEQUENCE(1,3,6,1)", sheet: "Data", at: "N1")
+        e.setFormula("=SEQUENCE(5,1,2,1)", sheet: "Data", at: "R1")
+        e.setFormula("=SEQUENCE(5,1,1,1)", sheet: "Data", at: "S1")
+        e.setFormula("=SEQUENCE(2,2,1,1)", sheet: "Data", at: "T1")
+        e.setFormula("={2;4;8;16;32}", sheet: "Data", at: "AA1")
+        e.setFormula("={\"6\";\"x\";8}", sheet: "Data", at: "AB1")
+        e.setFormula("={2;4;\"t\";4;5}", sheet: "Data", at: "AC1")
+        e.setFormula("=SEQUENCE(1,1,6,1)", sheet: "Data", at: "AD1")
+        e.setFormula("=B1:B5", sheet: "Data", at: "AE1")
+        e.setFormula("={1;2;\"t\";4;5}", sheet: "Data", at: "AF1")
+        return e
+    }
+
+    func testSlice191TrendGrowthSpillRefs() {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        // new_x tràn dọc → tràn dọc; tràn ngang → tràn ngang.
+        e.setFormula("=TREND(B1:B5,A1:A5,M1#)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        near(e.value(sheet: "Data", at: "Z1"), 5.8, "TREND new_x tran doc [1]")
+        near(e.value(sheet: "Data", at: "Z2"), 6.4, "TREND new_x tran doc [2]")
+        near(e.value(sheet: "Data", at: "Z3"), 7.0, "TREND new_x tran doc [3]")
+        // new_x tràn ngang → tràn ngang (neo Z10: AA1/AB1 đã có neo tràn).
+        e.setFormula("=TREND(B1:B5,A1:A5,N1#)", sheet: "Data", at: "Z10")
+        e.recalculate()
+        near(e.value(sheet: "Data", at: "Z10"), 5.8, "TREND new_x tran ngang [1]")
+        near(e.value(sheet: "Data", at: "AA10"), 6.4, "TREND new_x tran ngang [2]")
+        near(e.value(sheet: "Data", at: "AB10"), 7.0, "TREND new_x tran ngang [3]")
+        // new_x là kết quả hàm trực tiếp.
+        e.setFormula("=TREND(B1:B5,A1:A5,SEQUENCE(3,1,6,1))", sheet: "Data", at: "Z1")
+        e.recalculate()
+        near(e.value(sheet: "Data", at: "Z1"), 5.8, "TREND new_x SEQUENCE [1]")
+        near(e.value(sheet: "Data", at: "Z2"), 6.4, "TREND new_x SEQUENCE [2]")
+        near(e.value(sheet: "Data", at: "Z3"), 7.0, "TREND new_x SEQUENCE [3]")
+        // GROWTH new_x tràn dọc/ngang.
+        e.setFormula("=GROWTH(D1:D5,C1:C5,M1#)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        near(e.value(sheet: "Data", at: "Z1"), 64, "GROWTH new_x tran doc [1]")
+        near(e.value(sheet: "Data", at: "Z2"), 128, "GROWTH new_x tran doc [2]")
+        near(e.value(sheet: "Data", at: "Z3"), 256, "GROWTH new_x tran doc [3]")
+        e.setFormula("=GROWTH(D1:D5,C1:C5,N1#)", sheet: "Data", at: "Z10")
+        e.recalculate()
+        near(e.value(sheet: "Data", at: "Z10"), 64, "GROWTH new_x tran ngang [1]")
+        near(e.value(sheet: "Data", at: "AA10"), 128, "GROWTH new_x tran ngang [2]")
+        near(e.value(sheet: "Data", at: "AB10"), 256, "GROWTH new_x tran ngang [3]")
+        // known_y / known_x tràn (số): khớp đường vùng thường.
+        checkNums(cse(e, "=TREND(R1#,A1:A5)", "H1:H5"), [2, 3, 4, 5, 6],
+                  "TREND known_y tran: y = x + 1")
+        checkNums(cse(e, "=TREND(B1:B5,S1#)", "H1:H5"), [2.8, 3.4, 4, 4.6, 5.2],
+                  "TREND known_x tran")
+        checkNums(cse(e, "=TREND(R1#,S1#)", "H1:H5"), [2, 3, 4, 5, 6],
+                  "TREND ca hai tran")
+        // new_x tràn 2 biến: 2*1+3*2+1 = 9; 2*3+3*4+1 = 19.
+        e.setFormula("=TREND(G1:G5,E1:F5,T1#)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        near(e.value(sheet: "Data", at: "Z1"), 9, "TREND new_x tran 2 bien [1]")
+        near(e.value(sheet: "Data", at: "Z2"), 19, "TREND new_x tran 2 bien [2]")
+        // known_y tràn cho GROWTH + LINEST/LOGEST dùng chung regressionData.
+        e.setFormula("=GROWTH(AA1#,C1:C5,M1#)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        near(e.value(sheet: "Data", at: "Z1"), 64, "GROWTH known_y tran [1]")
+        near(e.value(sheet: "Data", at: "Z2"), 128, "GROWTH known_y tran [2]")
+        near(e.value(sheet: "Data", at: "Z3"), 256, "GROWTH known_y tran [3]")
+        checkNums(cse(e, "=LINEST(R1#,A1:A5)", "H1:I1"), [1, 1],
+                  "LINEST known_y tran: slope, chan")
+        checkNums(cse(e, "=LOGEST(AA1#,C1:C5)", "H1:I1"), [2, 1],
+                  "LOGEST known_y tran: m, b")
+        // new_x tràn 1 ô → 1 giá trị.
+        near(calc(e, "=TREND(B1:B5,A1:A5,AD1#)"), 5.8, "TREND new_x tran 1 o")
+        // known_y tràn trỏ vùng (=B1:B5): như vùng thường.
+        checkNums(cse(e, "=TREND(AE1#,A1:A5)", "H1:H5"), [2.8, 3.4, 4, 4.6, 5.2],
+                  "TREND known_y tran tro vung")
+        // new_x tràn có chữ → #VALUE! cả lần gọi (như vùng thường).
+        XCTAssertEqual(calc(e, "=TREND(B1:B5,A1:A5,AB1#)"), .error("#VALUE!"),
+                       "TREND new_x tran co chu")
+        // known_y / known_x tràn có chữ → bỏ cặp như vùng thường
+        // (bỏ (5,3): slope 0.6, chặn 1.95 → 2.55, 3.15, 4.35, 4.95).
+        checkNums(cse(e, "=TREND(AC1#,A1:A5)", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND known_y tran co chu: bo cap nhu vung")
+        checkNums(cse(e, "=TREND(B1:B5,AF1#)", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND known_x tran co chu: bo cap nhu vung")
+        // Trong CSE vẫn ánh xạ theo ô (đường cũ, như các hàm nâng khác).
+        checkNums(cse(e, "=TREND(B1:B5,A1:A5,M1#)", "H1:H3"), [5.8, 6.4, 7.0],
+                  "TREND new_x tran trong CSE")
+    }
+
+    // MARK: M7 lát 192 — SLOPE / INTERCEPT / RSQ / CORREL / STEYX /
+    // COVARIANCE / FORECAST / PROB: known_y / known_x là tham chiếu tràn
+    // (D1#) hoặc tên LET giữ neo tràn.
+    // Excel 365: tham chiếu tràn LÀ một tham chiếu vùng — ô chữ/rỗng
+    // trong lưới tràn bị bỏ cùng cặp (như vùng thường, lát 71); hằng
+    // mảng trực tiếp vẫn ép sang số (chữ → #VALUE!). Engine cũ:
+    // pairedNumbers chỉ coi .ref là vùng (yg.sheet != nil) nên tràn
+    // có chữ → #VALUE! cả lần gọi — cùng khoảng trống lát 191 đã sửa
+    // ở regressionData (TREND/GROWTH/LINEST/LOGEST). Lát này sửa chung
+    // một chỗ pairedNumbers nên cả họ dùng chung (SLOPE/INTERCEPT/RSQ/
+    // CORREL/STEYX/COVARIANCE/FORECAST/PROB/T.TEST) đều được khóa.
+    // Đối chứng: LO 24.2 không có toán tử # nên tràn chỉ khóa bằng
+    // test đọc lưới trực tiếp (probe_lat192: LO tính trên vùng thường
+    // tương đương để đối chiếu giá trị — xem probe_lat192.py).
+    // Dữ liệu (từ trendSpillEngine lát 191): A1:A5 = 1..5,
+    // B1:B5 = 2,4,5,4,5 (slope 0.6, chặn 2.2); R1 = SEQUENCE(5,1,2,1)
+    // → 2..6 (slope 1, chặn 1); AC1 = {2;4;"t";4;5} → bỏ cặp (5,3):
+    // slope 0.6, chặn 1.95; AF1 = {1;2;"t";4;5} → known_x tràn có chữ.
+    func testSlice192SlopeInterceptForecastSpillRefs() {
+        let e = trendSpillEngine()
+        e.setFormula("={0;1;\"t\";2}", sheet: "Data", at: "AG1")
+        e.setFormula("={0.2;0.3;0.4;0.5}", sheet: "Data", at: "AH1")
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        // Đối chứng vùng thường (đường cũ, không đổi).
+        near(calc(e, "=SLOPE(B1:B5,A1:A5)"), 0.6, "SLOPE vung thuong")
+        near(calc(e, "=INTERCEPT(B1:B5,A1:A5)"), 2.2, "INTERCEPT vung thuong")
+        // known_y / known_x tràn số: khớp đường vùng thường.
+        near(calc(e, "=SLOPE(R1#,A1:A5)"), 1.0, "SLOPE known_y tran so")
+        near(calc(e, "=INTERCEPT(R1#,A1:A5)"), 1.0, "INTERCEPT known_y tran so")
+        near(calc(e, "=SLOPE(B1:B5,S1#)"), 0.6, "SLOPE known_x tran so")
+        near(calc(e, "=INTERCEPT(B1:B5,S1#)"), 2.2, "INTERCEPT known_x tran so")
+        // known_y / known_x tràn có chữ → bỏ cặp như vùng thường
+        // (slope 0.6, chặn 1.95 — cùng đáp số lát 191).
+        near(calc(e, "=SLOPE(AC1#,A1:A5)"), 0.6, "SLOPE known_y tran co chu")
+        near(calc(e, "=INTERCEPT(AC1#,A1:A5)"), 1.95, "INTERCEPT known_y tran co chu")
+        near(calc(e, "=SLOPE(B1:B5,AF1#)"), 0.6, "SLOPE known_x tran co chu")
+        near(calc(e, "=INTERCEPT(B1:B5,AF1#)"), 1.95, "INTERCEPT known_x tran co chu")
+        near(calc(e, "=SLOPE(AC1#,AF1#)"), 0.6, "SLOPE ca hai tran co chu")
+        // Cả họ dùng chung pairedNumbers.
+        near(calc(e, "=RSQ(AC1#,A1:A5)"), 0.7578947368421053, "RSQ known_y tran co chu")
+        near(calc(e, "=CORREL(AC1#,A1:A5)"), 0.870571500132014, "CORREL known_y tran co chu")
+        near(calc(e, "=FORECAST(6,AC1#,A1:A5)"), 5.55, "FORECAST known_y tran co chu")
+        near(calc(e, "=FORECAST(6,B1:B5,AF1#)"), 5.55, "FORECAST known_x tran co chu")
+        near(calc(e, "=STEYX(AC1#,A1:A5)"), 0.7582875444051552, "STEYX known_y tran co chu")
+        near(calc(e, "=COVARIANCE.P(AC1#,A1:A5)"), 1.5, "COVARIANCE.P known_y tran co chu")
+        near(calc(e, "=COVARIANCE.S(AC1#,A1:A5)"), 2.0, "COVARIANCE.S known_y tran co chu")
+        near(calc(e, "=PROB(AG1#,AH1#,1)"), 0.3, "PROB x/prob tran co chu: bo cap roi tong = 1")
+        // Tên LET giữ neo tràn → cũng là tham chiếu vùng.
+        near(calc(e, "=LET(v,AC1#,SLOPE(v,A1:A5))"), 0.6, "SLOPE LET giu neo tran co chu")
+        near(calc(e, "=LET(v,AF1#,INTERCEPT(B1:B5,v))"), 1.95, "INTERCEPT LET giu neo tran co chu")
+        // known_y tràn trỏ vùng (=B1:B5): như vùng thường.
+        near(calc(e, "=SLOPE(AE1#,A1:A5)"), 0.6, "SLOPE known_y tran tro vung")
+        // Hằng mảng trực tiếp KHÔNG đổi: chữ vẫn ép → #VALUE!;
+        // số vẫn tính (đối chứng SLOPE({2;4;4;5},A1:A4) = 0.9).
+        XCTAssertEqual(calc(e, "=SLOPE({2;4;\"t\";4;5},A1:A5)"), .error("#VALUE!"),
+                       "SLOPE hang mang truc tiep co chu")
+        near(calc(e, "=SLOPE({2;4;4;5},A1:A4)"), 0.9, "SLOPE hang mang truc tiep so")
+        XCTAssertEqual(calc(e, "=FORECAST(6,{2;4;\"t\";4;5},A1:A5)"), .error("#VALUE!"),
+                       "FORECAST hang mang truc tiep co chu")
+    }
+
+    // MARK: M7 lát 193 — T.TEST với tham chiếu tràn (D1#): loại 1 (cặp,
+    // qua pairedNumbers đã sửa lát 192), loại 2/3 (qua orderStatsNumbers
+    // → flatten: phần tử tràn là .array nên direct=false, chữ bị bỏ
+    // như vùng thường). Excel 365: tham chiếu tràn LÀ một tham chiếu
+    // vùng. Kỳ vọng lấy từ scipy 1.11.4 (ttest_rel / ttest_ind) và từ
+    // các giá trị đã khóa ở FormulaInferenceTests (lát 68) cho vùng
+    // thường tương đương. Dữ liệu: trendSpillEngine — A1:A5 = 1..5,
+    // B1:B5 = 2,4,5,4,5; AA1# = {2;4;8;16;32} (= D1:D5);
+    // AC1# = {2;4;"t";4;5} → bỏ cặp (5,3) còn {2,4,4,5}/{1,2,4,5};
+    // AF1# = {1;2;"t";4;5}; AE1# = B1:B5; M1# = {6;7;8}; R1# = 2..6,
+    // S1# = 1..5 (hiệu hằng 1 → sd = 0).
+    func testSlice193TTestSpillRefs() {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        // Đối chứng vùng thường (lát 68, không đổi): B1:B5 ở đây =
+        // 2,4,5,4,5 — tức D của lát 68 — nên đối chứng là
+        // T.TEST(D1:D5,C1:C5,...) của lát 68, KHÔNG phải B/A ở đó
+        // (B ở lát 68 là 3,5,7,9,11).
+        near(calc(e, "=T.TEST(B1:B5,A1:A5,2,1)"), 0.08900934250008564, "T.TEST loai 1 vung thuong")
+        near(calc(e, "=T.TEST(B1:B5,A1:A5,2,2)"), 0.2959993049157026, "T.TEST loai 2 vung thuong")
+        near(calc(e, "=T.TEST(B1:B5,A1:A5,2,3)"), 0.29795168786685805, "T.TEST loai 3 vung thuong")
+        // Loại 1 — cặp: tràn số khớp vùng thường tương đương (D1:D5).
+        near(calc(e, "=T.TEST(AA1#,A1:A5,2,1)"), 0.12190588293401196, "T.TEST loai 1 tran so")
+        near(calc(e, "=T.TEST(AA1#,A1:A5,1,1)"), 0.06095294146700598, "T.TEST loai 1 tran so 1 phia")
+        // Loại 1 — tràn có chữ → bỏ cặp như vùng thường.
+        near(calc(e, "=T.TEST(AC1#,A1:A5,2,1)"), 0.21516994256954994, "T.TEST loai 1 tran co chu")
+        near(calc(e, "=T.TEST(AC1#,A1:A5,1,1)"), 0.10758497128477497, "T.TEST loai 1 tran co chu 1 phia")
+        near(calc(e, "=T.TEST(B1:B5,AF1#,2,1)"), 0.21516994256954994, "T.TEST loai 1 known_x tran co chu")
+        near(calc(e, "=T.TEST(AC1#,AF1#,2,1)"), 0.21516994256954994, "T.TEST loai 1 ca hai tran co chu")
+        // Tên LET giữ neo tràn → cũng là tham chiếu vùng.
+        near(calc(e, "=LET(v,AC1#,T.TEST(v,A1:A5,2,1))"), 0.21516994256954994, "T.TEST loai 1 LET giu neo tran")
+        // Tràn trỏ vùng (=B1:B5): như vùng thường (0.0890093...).
+        near(calc(e, "=T.TEST(AE1#,A1:A5,2,1)"), 0.08900934250008564, "T.TEST loai 1 tran tro vung")
+        // Lỗi: hiệu hằng → sd = 0; khác cỡ → #N/A; hằng mảng trực tiếp
+        // có chữ → #VALUE! (pairedNumbers ép trực tiếp, như SLOPE lát 192).
+        XCTAssertEqual(calc(e, "=T.TEST(R1#,S1#,2,1)"), .error("#DIV/0!"), "T.TEST loai 1 hieu hang")
+        XCTAssertEqual(calc(e, "=T.TEST(M1#,A1:A5,2,1)"), .error("#N/A"), "T.TEST loai 1 khac co")
+        XCTAssertEqual(calc(e, "=T.TEST({2;4;\"t\";4;5},A1:A5,2,1)"), .error("#VALUE!"),
+                       "T.TEST loai 1 hang mang truc tiep co chu")
+        // Loại 2 — hai mẫu, phương sai bằng: tràn số + tràn có chữ (bỏ chữ).
+        near(calc(e, "=T.TEST(AA1#,A1:A5,2,2)"), 0.12586282946183208, "T.TEST loai 2 tran so")
+        near(calc(e, "=T.TEST(AC1#,A1:A5,2,2)"), 0.4663698700541665, "T.TEST loai 2 tran co chu")
+        near(calc(e, "=T.TEST(B1:B5,AF1#,2,2)"), 0.35697375730657804, "T.TEST loai 2 known_x tran co chu")
+        near(calc(e, "=T.TEST(AC1#,AF1#,2,2)"), 0.5239419527681133, "T.TEST loai 2 ca hai tran co chu")
+        near(calc(e, "=LET(v,AC1#,T.TEST(v,A1:A5,2,2))"), 0.4663698700541665, "T.TEST loai 2 LET giu neo tran")
+        // Loại 3 — Welch: cùng các cặp tràn như loại 2.
+        near(calc(e, "=T.TEST(AA1#,A1:A5,2,3)"), 0.16033731749367217, "T.TEST loai 3 tran so")
+        near(calc(e, "=T.TEST(AC1#,A1:A5,2,3)"), 0.454154719116585, "T.TEST loai 3 tran co chu")
+        near(calc(e, "=T.TEST(B1:B5,AF1#,2,3)"), 0.39022177591620394, "T.TEST loai 3 known_x tran co chu")
+        near(calc(e, "=T.TEST(AC1#,AF1#,2,3)"), 0.527002104249867, "T.TEST loai 3 ca hai tran co chu")
+        // LƯU Ý (không đổi lát này): hằng mảng trực tiếp qua loại 2/3
+        // đi flatten → phần tử mảng direct=false nên chữ bị BỎ
+        // (0.4663...), khác loại 1 (#VALUE!) — hai helper chung
+        // (pairedNumbers vs orderStatsNumbers) chưa thống nhất; cần
+        // Excel thật (#11) chốt trước khi đổi quy ước.
+        near(calc(e, "=T.TEST({2;4;\"t\";4;5},A1:A5,2,2)"), 0.4663698700541665,
+             "T.TEST loai 2 hang mang truc tiep co chu: bo chu")
+    }
+
+    // MARK: M7 lát 194 — F.TEST / Z.TEST / CHISQ.TEST với tham chiếu tràn (D1#).
+    // F.TEST và Z.TEST qua orderStatsNumbers → flatten (đã sửa lát 192/193:
+    // phần tử tràn là .array nên direct=false, chữ bị bỏ như vùng thường).
+    // CHISQ.TEST qua grid() → eval(D1#) trả .array nên lưới tràn đi thẳng
+    // vào nhánh .array. Kỳ vọng lấy từ scipy 1.11.4 (stats.f/norm/chi2) và
+    // đối chứng vùng thường tương đương. Dữ liệu: trendSpillEngine —
+    // A1:A5 = 1..5, B1:B5 = 2,4,5,4,5; AA1# = {2;4;8;16;32} (= D1:D5);
+    // AC1# = {2;4;"t";4;5} → {2,4,4,5}; AF1# = {1;2;"t";4;5} → {1,2,4,5};
+    // AE1# = B1:B5; M1# = {6;7;8}; R1# = 2..6, S1# = 1..5; AD1# = {6};
+    // T1# = SEQUENCE(2,2,1,1) = [[1,2],[3,4]]. Neo phụ đặt trong test:
+    // H1# = SEQUENCE(2,2,10,5) = [[10,15],[20,25]];
+    // J1# = {15,15;15,"t"} (chữ bị bỏ khi tính); AG1# = {0,15;20,25};
+    // đối chứng vùng thường G11:H12 = [[1,2],[3,4]], I11:J12 = [[10,15],[20,25]].
+    func testSlice194FZChisqTestSpillRefs() {
+        let e = trendSpillEngine()
+        e.setFormula("=SEQUENCE(2,2,10,5)", sheet: "Data", at: "H1")
+        e.setFormula("={15,15;15,\"t\"}", sheet: "Data", at: "J1")
+        e.setFormula("={0,15;20,25}", sheet: "Data", at: "AG1")
+        for (k, v) in ["G11": 1.0, "H11": 2.0, "G12": 3.0, "H12": 4.0,
+                       "I11": 10.0, "J11": 15.0, "I12": 20.0, "J12": 25.0] {
+            e.setValue(.number(v), sheet: "Data", at: k)
+        }
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        // F.TEST — tràn số khớp vùng thường tương đương (D1:D5).
+        near(calc(e, "=F.TEST(AA1#,A1:A5)"), 0.0016201037763945436, "F.TEST tran so")
+        near(calc(e, "=F.TEST(D1:D5,A1:A5)"), 0.0016201037763945436, "F.TEST vung thuong doi chung")
+        // F.TEST — tràn có chữ → bỏ chữ như vùng thường.
+        near(calc(e, "=F.TEST(AC1#,A1:A5)"), 0.7371864252086695, "F.TEST tran co chu")
+        near(calc(e, "=F.TEST(B1:B5,AF1#)"), 0.45591911124590867, "F.TEST doi so 2 tran co chu")
+        near(calc(e, "=F.TEST(AA1#,AC1#)"), 0.0035056604235819133, "F.TEST ca hai tran")
+        // Tràn trỏ vùng (=B1:B5): như vùng thường (0.6328125 = F.TEST(D,C) lát 68).
+        near(calc(e, "=F.TEST(AE1#,A1:A5)"), 0.6328125, "F.TEST tran tro vung")
+        near(calc(e, "=F.TEST(R1#,S1#)"), 1.0, "F.TEST phuong sai bang nhau")
+        near(calc(e, "=LET(v,AC1#,F.TEST(v,A1:A5))"), 0.7371864252086695, "F.TEST LET giu neo tran")
+        XCTAssertEqual(calc(e, "=F.TEST(AD1#,A1:A5)"), .error("#DIV/0!"), "F.TEST 1 diem")
+        // Hằng mảng trực tiếp có chữ qua orderStatsNumbers → bỏ chữ như loại 2/3
+        // của T.TEST (lát 193), KHÔNG #VALUE! như pairedNumbers loại 1.
+        near(calc(e, "=F.TEST({2;4;\"t\";4;5},A1:A5)"), 0.7371864252086695,
+             "F.TEST hang mang truc tiep co chu: bo chu")
+        // Z.TEST — tràn số: trung bình = x → 0.5; sigma cho trước.
+        near(calc(e, "=Z.TEST(AA1#,12.4)"), 0.5, "Z.TEST tran so, x = trung binh")
+        near(calc(e, "=Z.TEST(AA1#,4)"), 0.061805201184117586, "Z.TEST tran so")
+        near(calc(e, "=Z.TEST(AA1#,4,5)"), 8.612072669378357e-05, "Z.TEST tran so, sigma cho truoc")
+        near(calc(e, "=Z.TEST(AC1#,4)"), 0.6544488880775786, "Z.TEST tran co chu")
+        near(calc(e, "=Z.TEST(AE1#,4)"), 0.5, "Z.TEST tran tro vung")
+        near(calc(e, "=Z.TEST(M1#,7)"), 0.5, "Z.TEST tran 3 diem, x = trung binh")
+        near(calc(e, "=LET(v,AC1#,Z.TEST(v,4))"), 0.6544488880775786, "Z.TEST LET giu neo tran")
+        XCTAssertEqual(calc(e, "=Z.TEST(AD1#,1)"), .error("#DIV/0!"), "Z.TEST 1 diem, khong sigma")
+        near(calc(e, "=Z.TEST(AD1#,6,2)"), 0.5, "Z.TEST 1 diem, co sigma")
+        // CHISQ.TEST — tràn 2 chiều qua grid(): T1# vs H1#.
+        near(calc(e, "=CHISQ.TEST(T1#,H1#)"), 7.319500324302134e-13, "CHISQ.TEST tran 2 chieu")
+        near(calc(e, "=CHISQ.TEST(G11:H12,I11:J12)"), 7.319500324302134e-13,
+             "CHISQ.TEST vung thuong doi chung")
+        near(calc(e, "=CHISQ.TEST(T1#,J1#)"), 5.70331537701557e-09, "CHISQ.TEST tran ky vong co chu")
+        near(calc(e, "=LET(v,T1#,CHISQ.TEST(v,H1#))"), 7.319500324302134e-13,
+             "CHISQ.TEST LET giu neo tran")
+        near(calc(e, "=CHISQ.TEST(T1#,T1#)"), 1.0, "CHISQ.TEST thuc te = ky vong")
+        near(calc(e, "=CHISQ.TEST(T1#, {10,15;20,25})"), 7.319500324302134e-13,
+             "CHISQ.TEST hang mang truc tiep")
+        XCTAssertEqual(calc(e, "=CHISQ.TEST(T1#,AG1#)"), .error("#DIV/0!"), "CHISQ.TEST ky vong = 0")
+        XCTAssertEqual(calc(e, "=CHISQ.TEST(AC1#,A1:A5)"), .error("#NUM!"), "CHISQ.TEST 1 hang, df = 0")
+        XCTAssertEqual(calc(e, "=CHISQ.TEST(M1#,A1:A5)"), .error("#N/A"), "CHISQ.TEST khac co")
+    }
+
+    // MARK: M7 lát 195 — CONFIDENCE.NORM / CONFIDENCE.T với đối số mảng:
+    // tham chiếu tràn (D1#) ở alpha, sd hoặc size; tên LET giữ neo tràn;
+    // tràn trỏ vùng (=B1:B5); tràn 1 ô làm vô hướng; tràn ngang; hằng mảng
+    // trực tiếp. CONFIDENCE.NORM/T đi qua liftScalar (lát 95) nên nâng
+    // theo từng phần tử — lát này khóa hành vi tràn + lỗi từng phần tử.
+    // Kỳ vọng lấy từ scipy 1.11.4 (stats.norm/t.ppf) và đối chứng vùng
+    // thường tương đương. Dữ liệu: trendSpillEngine — A1:A5 = 1..5,
+    // B1:B5 = 2,4,5,4,5; AE1# = B1:B5; AD1# = {6}. Neo phụ đặt trong test:
+    // AH1# = {0.05;0.1;0.01} (alpha); AI1# = {100;25;16} (size);
+    // AJ1# = {2;1.5;5} (sd); AK1# = {0.05;"t";0.1} (alpha có chữ);
+    // AP1# = {0.05,0.1} (alpha ngang); AN1# = {0;0.05;2} (alpha ngoài
+    // miền); AO1# = {1;25;16} (size, phần tử đầu < 2 cho CONFIDENCE.T).
+    func testSlice195ConfidenceSpillArgs() {
+        let e = trendSpillEngine()
+        e.setFormula("={0.05;0.1;0.01}", sheet: "Data", at: "AH1")
+        e.setFormula("={100;25;16}", sheet: "Data", at: "AI1")
+        e.setFormula("={2;1.5;5}", sheet: "Data", at: "AJ1")
+        e.setFormula("={0.05;\"t\";0.1}", sheet: "Data", at: "AK1")
+        e.setFormula("={0.05,0.1}", sheet: "Data", at: "AP1")
+        e.setFormula("={0;0.05;2}", sheet: "Data", at: "AN1")
+        e.setFormula("={1;25;16}", sheet: "Data", at: "AO1")
+        func spill(_ formula: String, at anchor: String = "Z1", _ cells: [String]) -> [CellValue] {
+            e.setFormula(formula, sheet: "Data", at: anchor)
+            e.recalculate()
+            return cells.map { e.value(sheet: "Data", at: $0) }
+        }
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkCells(_ got: [CellValue], _ want: [CellValue], _ msg: String) {            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                switch (g, w) {
+                case (.number(let d), .number(let x)):
+                    XCTAssertEqual(d, x, accuracy: 1e-9, msg)
+                default:
+                    XCTAssertEqual(g, w, msg)
+                }
+            }
+        }
+        // CONFIDENCE.NORM — alpha tràn.
+        checkCells(spill("=CONFIDENCE.NORM(AH1#,1,100)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.1959963984540054), .number(0.1644853626951472),
+                    .number(0.25758293035489005)], "NORM alpha tran")
+        // CONFIDENCE.NORM — sd tràn / size tràn.
+        checkCells(spill("=CONFIDENCE.NORM(0.05,AJ1#,100)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.3919927969080108), .number(0.2939945976810081),
+                    .number(0.9799819922700269)], "NORM sd tran")
+        checkCells(spill("=CONFIDENCE.NORM(0.05,1,AI1#)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.1959963984540054), .number(0.3919927969080108),
+                    .number(0.4899909961350135)], "NORM size tran")
+        // CONFIDENCE.NORM — cả ba đối số tràn, tính theo từng phần tử.
+        checkCells(spill("=CONFIDENCE.NORM(AH1#,AJ1#,AI1#)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.3919927969080108), .number(0.4934560880854416),
+                    .number(3.2197866294361255)], "NORM ca ba tran")
+        // CONFIDENCE.T — alpha / size / cả ba tràn.
+        checkCells(spill("=CONFIDENCE.T(AH1#,1,100)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.19842169515086827), .number(0.16603911559963896),
+                    .number(0.2626405456385186)], "T alpha tran")
+        checkCells(spill("=CONFIDENCE.T(0.05,1,AI1#)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.19842169515086827), .number(0.4127797123256041),
+                    .number(0.5328623863898307)], "T size tran")
+        checkCells(spill("=CONFIDENCE.T(AH1#,AJ1#,AI1#)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.39684339030173654), .number(0.5132646239728282),
+                    .number(3.6833911041732685)], "T ca ba tran")
+        // LET giữ neo tràn.
+        checkCells(spill("=LET(v,AH1#,CONFIDENCE.NORM(v,1,100))", ["Z1", "Z2", "Z3"]),
+                   [.number(0.1959963984540054), .number(0.1644853626951472),
+                    .number(0.25758293035489005)], "NORM LET giu neo tran")
+        checkCells(spill("=LET(v,AI1#,CONFIDENCE.T(0.05,1,v))", ["Z1", "Z2", "Z3"]),
+                   [.number(0.19842169515086827), .number(0.4127797123256041),
+                    .number(0.5328623863898307)], "T LET giu neo tran size")
+        // Tràn trỏ vùng (=B1:B5) làm sd: như vùng thường.
+        checkCells(spill("=CONFIDENCE.NORM(0.05,AE1#,100)",
+                         ["Z1", "Z2", "Z3", "Z4", "Z5"]),
+                   [.number(0.3919927969080108), .number(0.7839855938160216),
+                    .number(0.9799819922700269), .number(0.7839855938160216),
+                    .number(0.9799819922700269)], "NORM sd tran tro vung")
+        // Tràn 1 ô làm vô hướng (size = 6).
+        near(calc(e, "=CONFIDENCE.NORM(0.05,2,AD1#)"), 1.6003038921184367,
+             "NORM size tran 1 o")
+        near(calc(e, "=CONFIDENCE.T(0.05,2,AD1#)"), 2.0988712805908496,
+             "T size tran 1 o")
+        // Tràn ngang (neo Z10: AA1 đã có neo tràn ở hàng 1).
+        checkCells(spill("=CONFIDENCE.NORM(AP1#,1,100)", at: "Z10", ["Z10", "AA10"]),
+                   [.number(0.1959963984540054), .number(0.1644853626951472)],
+                   "NORM alpha tran ngang")
+        // Bí danh cũ CONFIDENCE với alpha tràn.
+        checkCells(spill("=CONFIDENCE(AH1#,1,100)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.1959963984540054), .number(0.1644853626951472),
+                    .number(0.25758293035489005)], "CONFIDENCE cu alpha tran")
+        // Chữ trong alpha tràn → #VALUE! chỉ ở phần tử đó.
+        checkCells(spill("=CONFIDENCE.NORM(AK1#,1,100)", ["Z1", "Z2", "Z3"]),
+                   [.number(0.1959963984540054), .error("#VALUE!"),
+                    .number(0.1644853626951472)], "NORM alpha tran co chu")
+        // Alpha ngoài miền → #NUM! chỉ ở phần tử đó.
+        checkCells(spill("=CONFIDENCE.NORM(AN1#,1,100)", ["Z1", "Z2", "Z3"]),
+                   [.error("#NUM!"), .number(0.1959963984540054), .error("#NUM!")],
+                   "NORM alpha tran ngoai mien")
+        // CONFIDENCE.T size < 2 → #NUM! chỉ ở phần tử đó.
+        checkCells(spill("=CONFIDENCE.T(0.05,1,AO1#)", ["Z1", "Z2", "Z3"]),
+                   [.error("#NUM!"), .number(0.4127797123256041),
+                    .number(0.5328623863898307)], "T size tran < 2")
+        // Lệch kích thước giữa hai tràn → #VALUE! cả lần gọi.
+        XCTAssertEqual(calc(e, "=CONFIDENCE.NORM(AH1#,AA1#,100)"), .error("#VALUE!"),
+                       "NORM hai tran lech kich thuoc")
+        // Hằng mảng trực tiếp.
+        checkCells(spill("=CONFIDENCE.NORM({0.05;0.1},1,100)", ["Z1", "Z2"]),
+                   [.number(0.1959963984540054), .number(0.1644853626951472)],
+                   "NORM hang mang truc tiep")
+        checkCells(spill("=CONFIDENCE.T({0.05;0.1},1,100)", ["Z1", "Z2"]),
+                   [.number(0.19842169515086827), .number(0.16603911559963896)],
+                   "T hang mang truc tiep")
+        // Trong CSE vẫn ánh xạ theo ô (đường cũ, như các hàm nâng khác).
+        checkCells(cse(e, "=CONFIDENCE.NORM(AH1#,1,100)", "H1:H3"),
+                   [.number(0.1959963984540054), .number(0.1644853626951472),
+                    .number(0.25758293035489005)], "NORM alpha tran trong CSE")
+    }
+
+    // MARK: M7 lát 196 — Rà soát nhóm hàm còn lại trong callArray chưa nâng:
+    // khóa bí danh cũ + PEARSON/COVAR/COVARIANCE với tham chiếu tràn (D1#).
+    // Rà soát (trích case của callArray/callScalar/dispatch, lát 196):
+    // 96 tên chỉ có ở đường vô hướng (không qua callArray) — phân loại:
+    // (a) gộp trên vùng, đúng là không nâng: SUM/AVERAGE/COUNT/MAX/MIN/
+    // PRODUCT/MEDIAN/MODE/STDEV/VAR/SKEW/KURT/GEOMEAN/HARMEAN/TRIMMEAN/
+    // AVEDEV/DEVSQ/SUMSQ/SUMPRODUCT/SUMX*/GCD/LCM/MULTINOMIAL/AGGREGATE/
+    // SUBTOTAL/CONCAT/IMSUM/IMPRODUCT/NPV/IRR/MIRR/XNPV/XIRR/FVSCHEDULE/
+    // FORECAST.ETS.SEASONALITY (53 tên);
+    // (b) lười rẽ nhánh: IF/IFS/SWITCH/IFERROR/IFNA;
+    // (c) gộp logic: AND/OR/XOR;
+    // (d) biến động/0 đối số: RAND/RANDBETWEEN/TODAY/NOW/PI/NA/TRUE/FALSE;
+    // (e) dựa trên tham chiếu: ROWS/COLUMNS/AREAS/FORMULATEXT/COUNTBLANK/
+    // TYPE/SHEETS/ISOMITTED/TRIMRANGE;
+    // (f) đã nâng trong dispatch (không qua callArray) và đã khóa ở các
+    // lát 192–195: SLOPE/INTERCEPT/RSQ/CORREL/STEYX/COVARIANCE.P/.S,
+    // T.TEST/F.TEST/Z.TEST/CHISQ.TEST (11 tên).
+    // Chỉ còn 7 bí danh chung implementation với nhóm (f) mà chưa có test
+    // tràn: TTEST/FTEST/ZTEST/CHITEST (→ tTest/fTest/zTest/chisqTest,
+    // lát 193/194), PEARSON (→ correl, lát 192), COVAR/COVARIANCE
+    // (→ covariance(sample:false), lát 192). Lát này KHÔNG sửa engine,
+    // chỉ khóa: bí danh phải cho cùng đáp số với tên có dấu chấm trên
+    // cùng tham chiếu tràn. Kỳ vọng lấy từ các lát 192–194 đã khóa
+    // (scipy 1.11.4) + tính tay cho vùng thường. Dữ liệu: trendSpillEngine
+    // — A1:A5 = 1..5, B1:B5 = 2,4,5,4,5; AA1# = {2;4;8;16;32};
+    // AC1# = {2;4;"t";4;5} → {2,4,4,5}; AF1# = {1;2;"t";4;5};
+    // AE1# = B1:B5; M1# = {6;7;8}; AD1# = {6};
+    // T1# = SEQUENCE(2,2,1,1) = [[1,2],[3,4]]. Neo phụ đặt trong test:
+    // H1# = SEQUENCE(2,2,10,5) = [[10,15],[20,25]];
+    // J1# = {15,15;15,"t"}; đối chứng vùng thường G11:H12 = [[1,2],[3,4]],
+    // I11:J12 = [[10,15],[20,25]].
+    func testSlice196LegacyAliasSpillRefs() {
+        let e = trendSpillEngine()
+        e.setFormula("=SEQUENCE(2,2,10,5)", sheet: "Data", at: "H1")
+        e.setFormula("={15,15;15,\"t\"}", sheet: "Data", at: "J1")
+        for (k, v) in ["G11": 1.0, "H11": 2.0, "G12": 3.0, "H12": 4.0,
+                       "I11": 10.0, "J11": 15.0, "I12": 20.0, "J12": 25.0] {
+            e.setValue(.number(v), sheet: "Data", at: k)
+        }
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        // PEARSON — cùng correl() với CORREL (lát 192).
+        near(calc(e, "=PEARSON(B1:B5,A1:A5)"), 0.7745966692414834, "PEARSON vung thuong")
+        near(calc(e, "=PEARSON(AC1#,A1:A5)"), 0.870571500132014, "PEARSON tran co chu")
+        near(calc(e, "=PEARSON(B1:B5,AF1#)"), 0.870571500132014, "PEARSON doi so 2 tran co chu")
+        near(calc(e, "=LET(v,AC1#,PEARSON(v,A1:A5))"), 0.870571500132014, "PEARSON LET giu neo tran")
+        near(calc(e, "=PEARSON(AE1#,A1:A5)"), 0.7745966692414834, "PEARSON tran tro vung")
+        XCTAssertEqual(calc(e, "=PEARSON({2;4;\"t\";4;5},A1:A5)"), .error("#VALUE!"),
+                       "PEARSON hang mang truc tiep co chu")
+        // COVAR / COVARIANCE — cùng covariance(sample:false) với COVARIANCE.P.
+        near(calc(e, "=COVAR(B1:B5,A1:A5)"), 1.2, "COVAR vung thuong")
+        near(calc(e, "=COVAR(AC1#,A1:A5)"), 1.5, "COVAR tran co chu")
+        near(calc(e, "=COVARIANCE(B1:B5,A1:A5)"), 1.2, "COVARIANCE vung thuong")
+        near(calc(e, "=COVARIANCE(AC1#,A1:A5)"), 1.5, "COVARIANCE tran co chu")
+        near(calc(e, "=COVARIANCE(B1:B5,AF1#)"), 1.5, "COVARIANCE doi so 2 tran co chu")
+        near(calc(e, "=LET(v,AC1#,COVAR(v,A1:A5))"), 1.5, "COVAR LET giu neo tran")
+        near(calc(e, "=COVAR(AE1#,A1:A5)"), 1.2, "COVAR tran tro vung")
+        XCTAssertEqual(calc(e, "=COVAR({2;4;\"t\";4;5},A1:A5)"), .error("#VALUE!"),
+                       "COVAR hang mang truc tiep co chu")
+        // TTEST — cùng tTest() với T.TEST (lát 193): loại 1/2/3.
+        near(calc(e, "=TTEST(B1:B5,A1:A5,2,1)"), 0.08900934250008564, "TTEST loai 1 vung thuong")
+        near(calc(e, "=TTEST(AA1#,A1:A5,2,1)"), 0.12190588293401196, "TTEST loai 1 tran so")
+        near(calc(e, "=TTEST(AC1#,A1:A5,2,1)"), 0.21516994256954994, "TTEST loai 1 tran co chu")
+        near(calc(e, "=TTEST(B1:B5,AF1#,2,1)"), 0.21516994256954994, "TTEST loai 1 known_x tran co chu")
+        near(calc(e, "=LET(v,AC1#,TTEST(v,A1:A5,2,1))"), 0.21516994256954994, "TTEST loai 1 LET giu neo tran")
+        near(calc(e, "=TTEST(AE1#,A1:A5,2,1)"), 0.08900934250008564, "TTEST loai 1 tran tro vung")
+        near(calc(e, "=TTEST(AA1#,A1:A5,2,2)"), 0.12586282946183208, "TTEST loai 2 tran so")
+        near(calc(e, "=TTEST(AC1#,A1:A5,2,2)"), 0.4663698700541665, "TTEST loai 2 tran co chu")
+        near(calc(e, "=TTEST(AA1#,A1:A5,2,3)"), 0.16033731749367217, "TTEST loai 3 tran so")
+        near(calc(e, "=TTEST(AC1#,A1:A5,2,3)"), 0.454154719116585, "TTEST loai 3 tran co chu")
+        XCTAssertEqual(calc(e, "=TTEST(M1#,A1:A5,2,1)"), .error("#N/A"), "TTEST khac co")
+        XCTAssertEqual(calc(e, "=TTEST({2;4;\"t\";4;5},A1:A5,2,1)"), .error("#VALUE!"),
+                       "TTEST loai 1 hang mang truc tiep co chu")
+        near(calc(e, "=TTEST({2;4;\"t\";4;5},A1:A5,2,2)"), 0.4663698700541665,
+             "TTEST loai 2 hang mang truc tiep co chu: bo chu")
+        // FTEST — cùng fTest() với F.TEST (lát 194).
+        near(calc(e, "=FTEST(AA1#,A1:A5)"), 0.0016201037763945436, "FTEST tran so")
+        near(calc(e, "=FTEST(AC1#,A1:A5)"), 0.7371864252086695, "FTEST tran co chu")
+        near(calc(e, "=FTEST(B1:B5,AF1#)"), 0.45591911124590867, "FTEST doi so 2 tran co chu")
+        near(calc(e, "=FTEST(AE1#,A1:A5)"), 0.6328125, "FTEST tran tro vung")
+        near(calc(e, "=LET(v,AC1#,FTEST(v,A1:A5))"), 0.7371864252086695, "FTEST LET giu neo tran")
+        XCTAssertEqual(calc(e, "=FTEST(AD1#,A1:A5)"), .error("#DIV/0!"), "FTEST 1 diem")
+        near(calc(e, "=FTEST({2;4;\"t\";4;5},A1:A5)"), 0.7371864252086695,
+             "FTEST hang mang truc tiep co chu: bo chu")
+        // ZTEST — cùng zTest() với Z.TEST (lát 194).
+        near(calc(e, "=ZTEST(AA1#,12.4)"), 0.5, "ZTEST tran so, x = trung binh")
+        near(calc(e, "=ZTEST(AA1#,4)"), 0.061805201184117586, "ZTEST tran so")
+        near(calc(e, "=ZTEST(AA1#,4,5)"), 8.612072669378357e-05, "ZTEST tran so, sigma cho truoc")
+        near(calc(e, "=ZTEST(AC1#,4)"), 0.6544488880775786, "ZTEST tran co chu")
+        near(calc(e, "=ZTEST(AE1#,4)"), 0.5, "ZTEST tran tro vung")
+        near(calc(e, "=LET(v,AC1#,ZTEST(v,4))"), 0.6544488880775786, "ZTEST LET giu neo tran")
+        XCTAssertEqual(calc(e, "=ZTEST(AD1#,1)"), .error("#DIV/0!"), "ZTEST 1 diem, khong sigma")
+        // CHITEST — cùng chisqTest() với CHISQ.TEST (lát 194): tràn 2 chiều.
+        near(calc(e, "=CHITEST(T1#,H1#)"), 7.319500324302134e-13, "CHITEST tran 2 chieu")
+        near(calc(e, "=CHITEST(G11:H12,I11:J12)"), 7.319500324302134e-13,
+             "CHITEST vung thuong doi chung")
+        near(calc(e, "=CHITEST(T1#,J1#)"), 5.70331537701557e-09, "CHITEST tran ky vong co chu")
+        near(calc(e, "=LET(v,T1#,CHITEST(v,H1#))"), 7.319500324302134e-13, "CHITEST LET giu neo tran")
+        near(calc(e, "=CHITEST(T1#,T1#)"), 1.0, "CHITEST thuc te = ky vong")
+        XCTAssertEqual(calc(e, "=CHITEST(M1#,A1:A5)"), .error("#N/A"), "CHITEST khac co")
+    }
+
+    // MARK: M7 lát 197 — INDIRECT("D1#") làm known_y/known_x có chữ trong
+    // họ hồi quy: TREND/GROWTH/LINEST/LOGEST (regressionData) và
+    // SLOPE/INTERCEPT/RSQ/CORREL/STEYX/COVARIANCE/FORECAST/T.TEST loại 1
+    // (pairedNumbers). Excel 365: INDIRECT("D1#") LÀ một tham chiếu vùng
+    // nên ô chữ/rỗng trong lưới tràn bị bỏ cùng cặp như D1# trực tiếp
+    // (lát 191/192); engine cũ: eval(INDIRECT) trả .array (không phải
+    // .ref) và spillAnchor(of:) không nhận .call INDIRECT nên
+    // yIsRef/xIsRef = false → chữ ép trực tiếp → #VALUE! cả lần gọi.
+    // Lát này nhận INDIRECT("...#") là tham chiếu tràn ở hai nơi đọc dữ
+    // liệu (qua indirectSpillInner — tự kiểm chứng neo thật sự tràn như
+    // lát 112/185); không đổi spillAnchor(of:) để không chạm
+    // OFFSET/ROW/SHEET/... (mỗi họ có đường INDIRECT riêng). Kỳ vọng =
+    // đáp số đã khóa ở lát 191/192/193/196 cho cùng lưới tràn trực tiếp.
+    // Dữ liệu: trendSpillEngine — A1:A5 = 1..5, B1:B5 = 2,4,5,4,5;
+    // R1# = 2..6; AC1# = {2;4;"t";4;5} → bỏ cặp (5,3) còn
+    // {2,4,4,5}/{1,2,4,5}; AF1# = {1;2;"t";4;5}; AA1# = {2;4;8;16;32};
+    // AE1# = B1:B5; M1# = {6;7;8}; A1 là ô thường, không tràn.
+    func testSlice197IndirectSpillRefsInRegression() {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        // TREND — known_y / known_x qua INDIRECT, có chữ → bỏ cặp
+        // như tràn trực tiếp (lát 191: [2.55, 3.15, 4.35, 4.95]).
+        checkNums(cse(e, "=TREND(INDIRECT(\"AC1#\"),A1:A5)", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND known_y INDIRECT co chu")
+        checkNums(cse(e, "=TREND(B1:B5,INDIRECT(\"AF1#\"))", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND known_x INDIRECT co chu")
+        checkNums(cse(e, "=TREND(INDIRECT(\"R1#\"),A1:A5)", "H1:H5"), [2, 3, 4, 5, 6],
+                  "TREND known_y INDIRECT so")
+        checkNums(cse(e, "=TREND(INDIRECT(\"AC1#\"),INDIRECT(\"AF1#\"))", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND ca hai INDIRECT co chu")
+        // GROWTH / LINEST / LOGEST — cùng regressionData.
+        e.setFormula("=GROWTH(INDIRECT(\"AA1#\"),C1:C5,M1#)", sheet: "Data", at: "Z1")
+        e.recalculate()
+        near(e.value(sheet: "Data", at: "Z1"), 64, "GROWTH known_y INDIRECT [1]")
+        near(e.value(sheet: "Data", at: "Z2"), 128, "GROWTH known_y INDIRECT [2]")
+        near(e.value(sheet: "Data", at: "Z3"), 256, "GROWTH known_y INDIRECT [3]")
+        checkNums(cse(e, "=LINEST(INDIRECT(\"R1#\"),A1:A5)", "H1:I1"), [1, 1],
+                  "LINEST known_y INDIRECT")
+        checkNums(cse(e, "=LOGEST(INDIRECT(\"AA1#\"),C1:C5)", "H1:I1"), [2, 1],
+                  "LOGEST known_y INDIRECT")
+        // Họ pairedNumbers — cùng đáp số lát 192/196 cho tràn trực tiếp.
+        near(calc(e, "=SLOPE(INDIRECT(\"AC1#\"),A1:A5)"), 0.6, "SLOPE known_y INDIRECT co chu")
+        near(calc(e, "=INTERCEPT(INDIRECT(\"AC1#\"),A1:A5)"), 1.95, "INTERCEPT known_y INDIRECT co chu")
+        near(calc(e, "=SLOPE(B1:B5,INDIRECT(\"AF1#\"))"), 0.6, "SLOPE known_x INDIRECT co chu")
+        near(calc(e, "=INTERCEPT(B1:B5,INDIRECT(\"AF1#\"))"), 1.95, "INTERCEPT known_x INDIRECT co chu")
+        near(calc(e, "=SLOPE(INDIRECT(\"R1#\"),A1:A5)"), 1.0, "SLOPE known_y INDIRECT so")
+        near(calc(e, "=RSQ(INDIRECT(\"AC1#\"),A1:A5)"), 0.7578947368421053, "RSQ known_y INDIRECT co chu")
+        near(calc(e, "=CORREL(INDIRECT(\"AC1#\"),A1:A5)"), 0.870571500132014, "CORREL known_y INDIRECT co chu")
+        near(calc(e, "=FORECAST(6,INDIRECT(\"AC1#\"),A1:A5)"), 5.55, "FORECAST known_y INDIRECT co chu")
+        near(calc(e, "=STEYX(INDIRECT(\"AC1#\"),A1:A5)"), 0.7582875444051552, "STEYX known_y INDIRECT co chu")
+        near(calc(e, "=COVARIANCE.P(INDIRECT(\"AC1#\"),A1:A5)"), 1.5, "COVARIANCE.P known_y INDIRECT co chu")
+        near(calc(e, "=COVARIANCE.S(INDIRECT(\"AC1#\"),A1:A5)"), 2.0, "COVARIANCE.S known_y INDIRECT co chu")
+        near(calc(e, "=T.TEST(INDIRECT(\"AC1#\"),A1:A5,2,1)"), 0.21516994256954994, "T.TEST loai 1 INDIRECT co chu")
+        near(calc(e, "=T.TEST(INDIRECT(\"AC1#\"),A1:A5,2,2)"), 0.4663698700541665, "T.TEST loai 2 INDIRECT co chu")
+        near(calc(e, "=T.TEST(INDIRECT(\"AC1#\"),A1:A5,2,3)"), 0.454154719116585, "T.TEST loai 3 INDIRECT co chu")
+        near(calc(e, "=FTEST(INDIRECT(\"AC1#\"),A1:A5)"), 0.7371864252086695, "FTEST INDIRECT co chu")
+        near(calc(e, "=ZTEST(INDIRECT(\"AC1#\"),4)"), 0.6544488880775786, "ZTEST INDIRECT co chu")
+        // Kiểu R1C1 và tiền tố sheet — cùng đường indirectSpillInner.
+        near(calc(e, "=SLOPE(INDIRECT(\"R1C18#\",FALSE),A1:A5)"), 1.0, "SLOPE INDIRECT R1C18 tran so (R1 = cot 18)")
+        near(calc(e, "=SLOPE(INDIRECT(\"Data!AC1#\"),A1:A5)"), 0.6, "SLOPE INDIRECT co sheet, co chu")
+        // Lỗi: neo không tràn → #REF! (hợp đồng INDIRECT, lát 112);
+        // lệch cỡ → #REF! ở TREND, #N/A ở T.TEST (như tràn trực tiếp).
+        XCTAssertEqual(calc(e, "=TREND(INDIRECT(\"A1#\"),A1:A5)"), .error("#REF!"),
+                       "TREND INDIRECT neo khong tran")
+        XCTAssertEqual(calc(e, "=SLOPE(INDIRECT(\"A1#\"),A1:A5)"), .error("#REF!"),
+                       "SLOPE INDIRECT neo khong tran")
+        XCTAssertEqual(calc(e, "=TREND(INDIRECT(\"M1#\"),A1:A5)"), .error("#REF!"),
+                       "TREND INDIRECT lech co")
+        XCTAssertEqual(calc(e, "=T.TEST(INDIRECT(\"M1#\"),A1:A5,2,1)"), .error("#N/A"),
+                       "T.TEST INDIRECT lech co")
+        // Neo bị chặn tràn → #SPILL! lan qua (như D1# trực tiếp, lát 111).
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SLOPE(INDIRECT(\"AH1#\"),A1:A5)"), .error("#SPILL!"),
+                       "SLOPE INDIRECT neo bi chan")
+    }
+
+    // MARK: M7 lát 198 — LET(v, INDIRECT("D1#"), ...) giữ neo tràn: Excel
+    // 365: INDIRECT("D1#") LÀ một tham chiếu vùng nên biến LET ràng buộc nó
+    // phải giữ neo tràn như LET(v, D1#, ...) trực tiếp (lát 114) — biến
+    // sau đó là tham chiếu vùng cho họ hồi quy (bỏ cặp có chữ/rỗng như
+    // vùng thường, lát 191/192/197) và cho OFFSET (dịch trên lưới tràn,
+    // lát 113). Engine cũ: letCall chỉ ghi neo qua spillAnchor(of:) —
+    // không nhận .call INDIRECT — nên v chỉ là mảng: chữ ép trực tiếp →
+    // #VALUE! cả lần gọi, OFFSET(v,...) cũng #VALUE!.
+    // Lát này ghi neo cho INDIRECT("...#") trong letCall (qua
+    // indirectSpillInner — tự kiểm chứng neo thật sự tràn như lát
+    // 112/116/197); không đổi spillAnchor(of:) để không chạm
+    // OFFSET/ROW/SHEET/... (mỗi họ có đường INDIRECT riêng).
+    // Kỳ vọng = đáp số đã khóa ở lát 191/192/193/196/197 cho cùng lưới
+    // tràn trực tiếp. Dữ liệu: trendSpillEngine — A1:A5 = 1..5,
+    // B1:B5 = 2,4,5,4,5; R1# = 2..6; AC1# = {2;4;"t";4;5} → bỏ cặp
+    // (5,3) còn {2,4,4,5}/{1,2,4,5}; AF1# = {1;2;"t";4;5};
+    // M1# = {6;7;8}; A1 là ô thường, không tràn.
+    func testSlice198LetKeepsIndirectSpillAnchor() {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        // Đối chứng: LET với tràn trực tiếp đã giữ neo từ lát 114.
+        near(calc(e, "=LET(v,R1#,SLOPE(v,A1:A5))"), 1.0, "doi chung LET tran truc tiep")
+        near(calc(e, "=LET(v,INDIRECT(\"AC1#\"),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET INDIRECT known_y co chu")
+        near(calc(e, "=LET(v,INDIRECT(\"AC1#\"),INTERCEPT(v,A1:A5))"), 1.95, "INTERCEPT LET INDIRECT co chu")
+        near(calc(e, "=LET(v,INDIRECT(\"AF1#\"),SLOPE(B1:B5,v))"), 0.6, "SLOPE LET INDIRECT known_x co chu")
+        near(calc(e, "=LET(v,INDIRECT(\"AC1#\"),RSQ(v,A1:A5))"), 0.7578947368421053, "RSQ LET INDIRECT co chu")
+        near(calc(e, "=LET(v,INDIRECT(\"R1#\"),SLOPE(v,A1:A5))"), 1.0, "SLOPE LET INDIRECT so")
+        checkNums(cse(e, "=LET(y,INDIRECT(\"AC1#\"),TREND(y,A1:A5))", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND LET INDIRECT co chu")
+        // OFFSET trên biến LET giữ neo: dịch trên lưới tràn như OFFSET(D1#,...).
+        checkNums(cse(e, "=LET(v,INDIRECT(\"R1#\"),OFFSET(v,1,0))", "H1:H4"), [3, 4, 5, 6],
+                  "OFFSET LET INDIRECT dich 1 hang")
+        // LET lồng nhau: biến trong kế thừa neo qua nhánh .name.
+        near(calc(e, "=LET(v,INDIRECT(\"AC1#\"),LET(w,v,SLOPE(w,A1:A5)))"), 0.6,
+             "SLOPE LET long nhau ke thua neo")
+        // Kiểu R1C1 và tiền tố sheet — cùng đường indirectSpillInner.
+        near(calc(e, "=LET(v,INDIRECT(\"R1C18#\",FALSE),SLOPE(v,A1:A5))"), 1.0,
+             "SLOPE LET INDIRECT R1C18 tran so (R1 = cot 18)")
+        near(calc(e, "=LET(v,INDIRECT(\"Data!AC1#\"),SLOPE(v,A1:A5))"), 0.6,
+             "SLOPE LET INDIRECT co sheet, co chu")
+        // Gán lại bằng hằng mảng có chữ → xóa neo cũ: chữ ép trực tiếp → #VALUE!.
+        XCTAssertEqual(calc(e, "=LET(v,INDIRECT(\"AC1#\"),LET(v,{2;4;\"t\";4;5},SLOPE(v,A1:A5)))"),
+                       .error("#VALUE!"), "gan lai hang mang xoa neo")
+        // Lỗi: neo không tràn → #REF! (hợp đồng INDIRECT, lát 112);
+        // lệch cỡ → #N/A (như tràn trực tiếp, lát 197).
+        XCTAssertEqual(calc(e, "=LET(v,INDIRECT(\"A1#\"),SLOPE(v,A1:A5))"), .error("#REF!"),
+                       "LET INDIRECT neo khong tran")
+        XCTAssertEqual(calc(e, "=LET(v,INDIRECT(\"M1#\"),SLOPE(v,A1:A5))"), .error("#N/A"),
+                       "LET INDIRECT lech co")
+        XCTAssertEqual(calc(e, "=LET(v,INDIRECT(\"M1#\"),T.TEST(v,A1:A5,2,1))"), .error("#N/A"),
+                       "T.TEST LET INDIRECT lech co")
+        // Neo bị chặn tràn → #SPILL! lan qua (như D1# trực tiếp, lát 111).
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=LET(v,INDIRECT(\"AH1#\"),SLOPE(v,A1:A5))"), .error("#SPILL!"),
+                       "LET INDIRECT neo bi chan")
+    }
+
+    // MARK: M7 lát 199 — LAMBDA(v, ...)(INDIRECT("D1#")) giữ neo tràn:
+    // Excel 365: INDIRECT("D1#") LÀ một tham chiếu vùng nên tham số
+    // LAMBDA ràng buộc nó phải giữ neo tràn như LAMBDA(v, ...)(D1#)
+    // trực tiếp (lát 114) và như LET ở lát 198 — tham số sau đó là
+    // tham chiếu vùng cho họ hồi quy (bỏ cặp có chữ/rỗng như vùng
+    // thường, lát 191/192/197) và cho OFFSET (dịch trên lưới tràn,
+    // lát 113). Engine cũ: applyLambdaValue chỉ ghi neo qua
+    // spillAnchor(of:) — không nhận .call INDIRECT — nên v chỉ là
+    // mảng: chữ ép trực tiếp → #VALUE! cả lần gọi, OFFSET(v,...)
+    // cũng #VALUE!.
+    // Lát này ghi neo cho INDIRECT("...#") trong applyLambdaValue
+    // (qua indirectSpillAnchor, đúng mẫu lát 198); không đổi
+    // spillAnchor(of:) để không chạm OFFSET/ROW/SHEET/... (mỗi họ
+    // có đường INDIRECT riêng). Tràn 3D vẫn đi nhánh
+    // threeDSpillAnchor sau.
+    // Kỳ vọng = đáp số đã khóa ở lát 191/192/193/196/197/198 cho
+    // cùng lưới tràn trực tiếp và LET. Dữ liệu: trendSpillEngine —
+    // A1:A5 = 1..5, B1:B5 = 2,4,5,4,5; R1# = 2..6;
+    // AC1# = {2;4;"t";4;5} → bỏ cặp (5,3) còn {2,4,4,5}/{1,2,4,5};
+    // AF1# = {1;2;"t";4;5}; M1# = {6;7;8}; A1 là ô thường, không tràn.
+    func testSlice199LambdaKeepsIndirectSpillAnchor() {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        // Đối chứng: LAMBDA với tràn trực tiếp đã giữ neo từ lát 114.
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(R1#)"), 1.0, "doi chung LAMBDA tran truc tiep")
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(INDIRECT(\"AC1#\"))"), 0.6, "SLOPE LAMBDA INDIRECT known_y co chu")
+        near(calc(e, "=LAMBDA(v,INTERCEPT(v,A1:A5))(INDIRECT(\"AC1#\"))"), 1.95, "INTERCEPT LAMBDA INDIRECT co chu")
+        near(calc(e, "=LAMBDA(v,SLOPE(B1:B5,v))(INDIRECT(\"AF1#\"))"), 0.6, "SLOPE LAMBDA INDIRECT known_x co chu")
+        near(calc(e, "=LAMBDA(v,RSQ(v,A1:A5))(INDIRECT(\"AC1#\"))"), 0.7578947368421053, "RSQ LAMBDA INDIRECT co chu")
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(INDIRECT(\"R1#\"))"), 1.0, "SLOPE LAMBDA INDIRECT so")
+        // Hai tham số: một INDIRECT tràn, một vùng thường.
+        near(calc(e, "=LAMBDA(y,x,SLOPE(y,x))(INDIRECT(\"AC1#\"),A1:A5)"), 0.6, "SLOPE LAMBDA 2 tham so INDIRECT + vung")
+        checkNums(cse(e, "=LAMBDA(y,TREND(y,A1:A5))(INDIRECT(\"AC1#\"))", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND LAMBDA INDIRECT co chu")
+        // OFFSET trên tham số LAMBDA giữ neo: dịch trên lưới tràn như OFFSET(D1#,...).
+        checkNums(cse(e, "=LAMBDA(v,OFFSET(v,1,0))(INDIRECT(\"R1#\"))", "H1:H4"), [3, 4, 5, 6],
+                  "OFFSET LAMBDA INDIRECT dich 1 hang")
+        // LAMBDA lồng nhau: tham số trong kế thừa neo qua nhánh .name.
+        near(calc(e, "=LAMBDA(v,LAMBDA(w,SLOPE(w,A1:A5))(v))(INDIRECT(\"AC1#\"))"), 0.6,
+             "SLOPE LAMBDA long nhau ke thua neo")
+        // LAMBDA gắn qua LET rồi gọi tên: đi đường call → applyLambdaValue.
+        near(calc(e, "=LET(f,LAMBDA(v,SLOPE(v,A1:A5)),f(INDIRECT(\"AC1#\")))"), 0.6,
+             "SLOPE LET-bound LAMBDA INDIRECT co chu")
+        // Kiểu R1C1 và tiền tố sheet — cùng đường indirectSpillInner.
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(INDIRECT(\"R1C18#\",FALSE))"), 1.0,
+             "SLOPE LAMBDA INDIRECT R1C18 tran so (R1 = cot 18)")
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(INDIRECT(\"Data!AC1#\"))"), 0.6,
+             "SLOPE LAMBDA INDIRECT co sheet, co chu")
+        // Gán lại bằng hằng mảng có chữ trong thân → xóa neo cũ: chữ ép trực tiếp → #VALUE!.
+        XCTAssertEqual(calc(e, "=LAMBDA(v,LET(v,{2;4;\"t\";4;5},SLOPE(v,A1:A5)))(INDIRECT(\"AC1#\"))"),
+                       .error("#VALUE!"), "gan lai hang mang xoa neo")
+        // Lỗi: neo không tràn → #REF! (hợp đồng INDIRECT, lát 112);
+        // lệch cỡ → #N/A (như tràn trực tiếp, lát 197).
+        XCTAssertEqual(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(INDIRECT(\"A1#\"))"), .error("#REF!"),
+                       "LAMBDA INDIRECT neo khong tran")
+        XCTAssertEqual(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(INDIRECT(\"M1#\"))"), .error("#N/A"),
+                       "LAMBDA INDIRECT lech co")
+        XCTAssertEqual(calc(e, "=LAMBDA(v,T.TEST(v,A1:A5,2,1))(INDIRECT(\"M1#\"))"), .error("#N/A"),
+                       "T.TEST LAMBDA INDIRECT lech co")
+        // Neo bị chặn tràn → #SPILL! lan qua (như D1# trực tiếp, lát 111).
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(INDIRECT(\"AH1#\"))"), .error("#SPILL!"),
+                       "LAMBDA INDIRECT neo bi chan")
+    }
+
+    // MARK: M7 lát 200 — LET/LAMBDA giữ neo tràn một sheet qua
+    // IF/IFS/SWITCH/CHOOSE chọn nhánh tràn:
+    // Excel 365: IF(TRUE, D1#, ...) / CHOOSE(1, D1#) / IFS(TRUE, D1#) /
+    // SWITCH(1, 1, D1#, ...) trả về chính tham chiếu tràn của nhánh được
+    // chọn, nên biến LET / tham số LAMBDA ràng buộc nó phải giữ neo tràn
+    // như gán trực tiếp D1# (lát 114), như INDIRECT("D1#") (lát 198/199).
+    // Engine cũ: letCall/applyLambdaValue chỉ ghi neo qua spillAnchor
+    // (tràn trực tiếp), indirectSpillAnchor (INDIRECT trực tiếp) và
+    // threeDSpillAnchor (tràn 3D, kể cả qua IF/CHOOSE — lát 150/153) nên
+    // nhánh IF/CHOOSE một sheet chỉ còn là mảng: chữ ép trực tiếp →
+    // #VALUE! cả lần gọi hồi quy, OFFSET(v,...) cũng #VALUE!.
+    // Lát này thêm branchSpillAnchor — chọn nhánh như threeDSpillAnchors
+    // (lát 153) rồi đệ quy vào neo một sheet của nhánh đó (tràn trực
+    // tiếp / INDIRECT / tên giữ tràn / lồng IF/CHOOSE); điều kiện/khóa
+    // lỗi, mảng/vùng, không có nhánh khớp → nil (giá trị đã tính xong
+    // trước khi ghi neo nên đường thường đã trả lỗi đúng hợp đồng).
+    // Không đổi spillAnchor(of:) để không chạm OFFSET/ROW/SHEET/...
+    // Giới hạn còn lại: đối số hồi quy trực tiếp qua IF/CHOOSE/OFFSET
+    // (vd. SLOPE(IF(TRUE,INDIRECT("AC1#"),0),...) hay
+    // SLOPE(OFFSET(AC1#,1,0),...)) vẫn #VALUE! — pairedNumbers /
+    // regressionData chưa nhận các dạng đó là tham chiếu (probe lat200
+    // ca 1/3/4/24/25, lat200-offset ca 1); đó là đường đọc dữ liệu hồi
+    // quy, khác đường ghi neo LET/LAMBDA ở đây — để lát sau.
+    // Kỳ vọng = đáp số đã khóa ở lát 191/192/193/196/197/198/199 cho
+    // cùng lưới tràn trực tiếp và LET/LAMBDA qua INDIRECT; đối chứng LO
+    // 24.2.7.2 cho nhánh chọn vùng thường: SLOPE(IF/IFS/SWITCH(...K1:K5...))
+    // = 0.6, CHOOSE = 0.6 (probe lat200). Dữ liệu: trendSpillEngine —
+    // A1:A5 = 1..5, B1:B5 = 2,4,5,4,5; R1# = 2..6;
+    // AC1# = {2;4;"t";4;5} → bỏ cặp (5,3) còn {2,4,4,5}/{1,2,4,5};
+    // AF1# = {1;2;"t";4;5}; M1# = {6;7;8}; A1 là ô thường, không tràn.
+    func testSlice200LetLambdaKeepBranchSpillAnchor() {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        // Đối chứng: nhánh chọn vùng thường đã đúng từ trước.
+        near(calc(e, "=SLOPE(IF(TRUE,B1:B5,A1:A5),A1:A5)"), 0.6, "doi chung IF vung thuong")
+        // LET qua IF/IFS/SWITCH/CHOOSE chọn INDIRECT tràn có chữ.
+        near(calc(e, "=LET(v,IF(TRUE,INDIRECT(\"AC1#\"),A1:A5),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET IF INDIRECT co chu")
+        near(calc(e, "=LET(v,IF(FALSE,A1:A5,INDIRECT(\"AC1#\")),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET IF nhanh else INDIRECT co chu")
+        near(calc(e, "=LET(v,CHOOSE(1,INDIRECT(\"AC1#\"),A1:A5),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET CHOOSE 1 INDIRECT co chu")
+        near(calc(e, "=LET(v,CHOOSE(2,A1:A5,INDIRECT(\"AC1#\")),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET CHOOSE 2 INDIRECT co chu")
+        near(calc(e, "=LET(v,IFS(TRUE,INDIRECT(\"AC1#\")),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET IFS INDIRECT co chu")
+        near(calc(e, "=LET(v,IFS(FALSE,0,TRUE,INDIRECT(\"AC1#\")),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET IFS nhanh 2 INDIRECT co chu")
+        near(calc(e, "=LET(v,SWITCH(1,1,INDIRECT(\"AC1#\"),A1:A5),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET SWITCH INDIRECT co chu")
+        near(calc(e, "=LET(v,SWITCH(2,1,A1:A5,INDIRECT(\"AC1#\")),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET SWITCH mac dinh INDIRECT co chu")
+        near(calc(e, "=LET(v,IF(TRUE,INDIRECT(\"AC1#\"),A1:A5),INTERCEPT(v,A1:A5))"), 1.95, "INTERCEPT LET IF INDIRECT co chu")
+        near(calc(e, "=LET(v,IF(TRUE,INDIRECT(\"AC1#\"),A1:A5),RSQ(v,A1:A5))"), 0.7578947368421053, "RSQ LET IF INDIRECT co chu")
+        near(calc(e, "=LET(v,IF(TRUE,INDIRECT(\"R1#\"),0),SLOPE(v,A1:A5))"), 1.0, "SLOPE LET IF INDIRECT so")
+        // Nhánh là tràn trực tiếp (không INDIRECT).
+        near(calc(e, "=LET(v,IF(TRUE,AC1#,A1:A5),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET IF tran truc tiep co chu")
+        near(calc(e, "=LET(v,CHOOSE(1,AC1#),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET CHOOSE tran truc tiep co chu")
+        near(calc(e, "=LET(v,IFS(TRUE,AC1#),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET IFS tran truc tiep co chu")
+        // Lồng nhau: IF chọn CHOOSE chọn INDIRECT tràn.
+        near(calc(e, "=LET(v,IF(TRUE,CHOOSE(1,INDIRECT(\"AC1#\")),0),SLOPE(v,A1:A5))"), 0.6, "SLOPE LET IF long CHOOSE INDIRECT")
+        // Nhánh không tràn được chọn: v là vùng thường → SLOPE = 1.0.
+        near(calc(e, "=LET(v,IF(FALSE,INDIRECT(\"AC1#\"),A1:A5),SLOPE(v,A1:A5))"), 1.0, "SLOPE LET IF chon vung thuong")
+        // OFFSET trên biến LET giữ neo qua nhánh IF: dịch trên lưới tràn
+        // như OFFSET(R1#,1,0) → {3;4;5;6} (đọc qua CSE như lát 199;
+        // SLOPE(OFFSET(tràn),...) là khoảng trống có sẵn khác — probe
+        // lat200-offset: cả OFFSET(AC1#,1,0) trực tiếp cũng #VALUE!,
+        // pairedNumbers chưa nhận OFFSET(tràn) là tham chiếu — để lát sau).
+        checkNums(cse(e, "=LET(v,IF(TRUE,INDIRECT(\"R1#\"),0),OFFSET(v,1,0))", "H1:H4"), [3, 4, 5, 6],
+                  "OFFSET LET IF INDIRECT dich 1 hang")
+        checkNums(cse(e, "=LET(v,IF(TRUE,INDIRECT(\"AC1#\"),0),TREND(v,A1:A5))", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND LET IF INDIRECT co chu")
+        // LAMBDA: đối số là IF/CHOOSE/IFS/SWITCH chọn INDIRECT tràn.
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(IF(TRUE,INDIRECT(\"AC1#\"),0))"), 0.6, "SLOPE LAMBDA IF INDIRECT co chu")
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(CHOOSE(1,INDIRECT(\"AC1#\")))"), 0.6, "SLOPE LAMBDA CHOOSE INDIRECT co chu")
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(IFS(TRUE,INDIRECT(\"AC1#\")))"), 0.6, "SLOPE LAMBDA IFS INDIRECT co chu")
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(SWITCH(1,1,INDIRECT(\"AC1#\")))"), 0.6, "SLOPE LAMBDA SWITCH INDIRECT co chu")
+        near(calc(e, "=LAMBDA(v,SLOPE(v,A1:A5))(IF(TRUE,AC1#,0))"), 0.6, "SLOPE LAMBDA IF tran truc tiep co chu")
+        checkNums(cse(e, "=LAMBDA(v,OFFSET(v,1,0))(IF(TRUE,INDIRECT(\"R1#\"),0))", "H1:H4"), [3, 4, 5, 6], "OFFSET LAMBDA IF INDIRECT dich 1 hang")
+        // LAMBDA lồng nhau qua IF: tham số trong kế thừa neo.
+        near(calc(e, "=LAMBDA(v,LAMBDA(w,SLOPE(w,A1:A5))(v))(IF(TRUE,INDIRECT(\"AC1#\"),0))"), 0.6,
+             "SLOPE LAMBDA long nhau ke thua neo qua IF")
+        // Lỗi: neo không tràn → #REF!; lệch cỡ → #N/A; điều kiện lỗi →
+        // lỗi lan ra; không nhánh nào khớp → #N/A; CHOOSE chỉ số 0 → #VALUE!.
+        XCTAssertEqual(calc(e, "=LET(v,IF(TRUE,INDIRECT(\"A1#\"),0),SLOPE(v,A1:A5))"), .error("#REF!"), "LET IF INDIRECT neo khong tran")
+        XCTAssertEqual(calc(e, "=LET(v,IF(TRUE,INDIRECT(\"M1#\"),0),SLOPE(v,A1:A5))"), .error("#N/A"), "LET IF INDIRECT lech co")
+        XCTAssertEqual(calc(e, "=LET(v,CHOOSE(1,INDIRECT(\"M1#\")),SLOPE(v,A1:A5))"), .error("#N/A"), "LET CHOOSE INDIRECT lech co")
+        XCTAssertEqual(calc(e, "=LET(v,IF(1/0,INDIRECT(\"AC1#\"),0),SLOPE(v,A1:A5))"), .error("#DIV/0!"), "LET IF dieu kien loi lan ra")
+        XCTAssertEqual(calc(e, "=LET(v,IFS(FALSE,INDIRECT(\"AC1#\")),SLOPE(v,A1:A5))"), .error("#N/A"), "LET IFS khong nhanh nao khop")
+        XCTAssertEqual(calc(e, "=LET(v,SWITCH(2,1,INDIRECT(\"AC1#\")),SLOPE(v,A1:A5))"), .error("#N/A"), "LET SWITCH khong khop khong mac dinh")
+        XCTAssertEqual(calc(e, "=LET(v,CHOOSE(0,INDIRECT(\"AC1#\")),SLOPE(v,A1:A5))"), .error("#VALUE!"), "LET CHOOSE chi so 0")
+        // Gán lại bằng hằng mảng có chữ trong thân → xóa neo cũ: chữ ép trực tiếp → #VALUE!.
+        XCTAssertEqual(calc(e, "=LET(v,IF(TRUE,INDIRECT(\"AC1#\"),0),LET(v,{2;4;\"t\";4;5},SLOPE(v,A1:A5)))"),
+                       .error("#VALUE!"), "gan lai hang mang xoa neo")
+        // Neo bị chặn tràn → #SPILL! lan qua (như D1# trực tiếp, lát 111).
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=LET(v,IF(TRUE,INDIRECT(\"AH1#\"),0),SLOPE(v,A1:A5))"), .error("#SPILL!"),
+                       "LET IF INDIRECT neo bi chan")
+    }
+
+    // MARK: M7 lát 201 — đối số hồi quy trực tiếp qua IF/IFS/SWITCH/
+    // CHOOSE chọn tràn và OFFSET trên tràn:
+    // Excel 365: IF(TRUE, D1#, ...)/CHOOSE(1, D1#)/IFS/SWITCH chọn nhánh
+    // tràn và OFFSET(D1#,1,0) trả về chính tham chiếu (cửa sổ) của lưới
+    // tràn, nên SLOPE/INTERCEPT/RSQ/CORREL/TREND/... nhận chúng như vùng
+    // thường: ô chữ/logic/rỗng trong lưới bị bỏ cùng cặp (lát 191/192)
+    // thay vì #VALUE!. Engine cũ: pairedNumbers/regressionData chỉ nhận
+    // vùng thường (grid.sheet), tràn trực tiếp / tên LET giữ neo /
+    // INDIRECT("D1#") (isSpillRefExpr, lát 191/197) nên các dạng này còn
+    // là mảng: chữ ép trực tiếp → #VALUE! (probe lat200 ca 1/3/4/24/25,
+    // lat200-offset ca 1). Lát này thêm isRegressionRefExpr — nhánh
+    // IF/IFS/SWITCH/CHOOSE chọn tràn (branchSpillAnchor, lát 200) và
+    // OFFSET trên tràn (offsetSpillEndpoint, lát 120/121; kể cả OFFSET
+    // trên nhánh IF chọn tràn) cũng là tham chiếu vùng; chỉ dùng ở hai
+    // nơi đọc dữ liệu hồi quy, không đổi spillAnchor(of:).
+    // OFFSET trên tràn (OFFSET giữ nguyên cỡ vùng: OFFSET(AC1#,1,0) là
+    // 5 hàng AC2:AC6 = {4;"t";4;5;∅}, ghép A1:A5 rồi bỏ cặp chữ/rỗng).
+    // Đối chứng LO 24.2.7.2 (probe_lat201): LO chưa hỗ trợ tràn kiểu
+    // Excel ở các dạng này (#VALUE!/#REF! hầu hết các ca) nên đáp số
+    // khóa theo ngữ nghĩa Excel đã khóa ở lát 191/192/193/196/197/198/
+    // 199/200 cho cùng lưới tràn trực tiếp + tính tay: OFFSET(AC1#,1,0)
+    // ghép A1:A5 → bỏ cặp (3,"t") và (5,∅) còn y={4,4,5}/x={1,3,4}
+    // → SLOPE 2/7, INTERCEPT 25/7; OFFSET(R1#,1,0) = {3;4;5;6;∅} → 1.0.
+    // Dữ liệu: trendSpillEngine — A1:A5 = 1..5; AC1# = {2;4;"t";4;5};
+    // AF1# = {1;2;"t";4;5}; R1# = 2..6; M1# = {6;7;8}.
+    // Giới hạn còn lại: OFFSET lồng trên nhánh IF qua tên định nghĩa
+    // (tên =OFFSET(IF(...))) và INDEX(...,0,...) trên tràn vẫn #VALUE!
+    // — spillRange chưa theo nhánh IF, để lát sau.
+    func testSlice201RegressionArgsViaBranchAndOffsetOnSpill() {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        // Nhánh chọn tràn qua INDIRECT/tràn trực tiếp, cả hai phía.
+        near(calc(e, "=SLOPE(IF(TRUE,INDIRECT(\"AC1#\"),0),A1:A5)"), 0.6, "SLOPE IF INDIRECT co chu truc tiep")
+        near(calc(e, "=SLOPE(IF(FALSE,A1:A5,INDIRECT(\"AC1#\")),A1:A5)"), 0.6, "SLOPE IF nhanh else INDIRECT co chu truc tiep")
+        near(calc(e, "=SLOPE(CHOOSE(1,AC1#),A1:A5)"), 0.6, "SLOPE CHOOSE tran truc tiep co chu")
+        near(calc(e, "=SLOPE(CHOOSE(2,A1:A5,AC1#),A1:A5)"), 0.6, "SLOPE CHOOSE 2 tran truc tiep co chu")
+        near(calc(e, "=SLOPE(IFS(TRUE,AC1#),A1:A5)"), 0.6, "SLOPE IFS tran truc tiep co chu")
+        near(calc(e, "=SLOPE(IFS(FALSE,0,TRUE,INDIRECT(\"AC1#\")),A1:A5)"), 0.6, "SLOPE IFS nhanh 2 INDIRECT co chu truc tiep")
+        near(calc(e, "=SLOPE(SWITCH(1,1,AC1#),A1:A5)"), 0.6, "SLOPE SWITCH tran truc tiep co chu")
+        near(calc(e, "=SLOPE(SWITCH(2,1,A1:A5,INDIRECT(\"AC1#\")),A1:A5)"), 0.6, "SLOPE SWITCH mac dinh INDIRECT co chu truc tiep")
+        near(calc(e, "=SLOPE(IF(TRUE,AC1#,0),A1:A5)"), 0.6, "SLOPE IF tran truc tiep co chu truc tiep")
+        near(calc(e, "=SLOPE(A1:A5,IF(TRUE,AF1#,0))"), 1.0, "SLOPE chu o phia known_x qua IF")
+        near(calc(e, "=INTERCEPT(IF(TRUE,INDIRECT(\"AC1#\"),0),A1:A5)"), 1.95, "INTERCEPT IF INDIRECT co chu truc tiep")
+        near(calc(e, "=RSQ(CHOOSE(1,AC1#),A1:A5)"), 0.7578947368421053, "RSQ CHOOSE tran truc tiep co chu")
+        near(calc(e, "=CORREL(IF(TRUE,INDIRECT(\"AC1#\"),0),A1:A5)"), 0.870571500132014, "CORREL IF INDIRECT co chu truc tiep")
+        // Nhánh chọn vùng thường vẫn đúng như trước (đối chứng).
+        near(calc(e, "=SLOPE(IF(TRUE,B1:B5,A1:A5),A1:A5)"), 0.6, "doi chung IF vung thuong")
+        // OFFSET trên tràn: dịch trên lưới tràn rồi ghép cặp, bỏ cặp có chữ.
+        near(calc(e, "=SLOPE(OFFSET(AC1#,1,0),A1:A5)"), 0.2857142857142857, "SLOPE OFFSET tran co chu dich 1 hang")
+        near(calc(e, "=SLOPE(OFFSET(R1#,1,0),A1:A5)"), 1.0, "SLOPE OFFSET tran so dich 1 hang")
+        near(calc(e, "=SLOPE(OFFSET(INDIRECT(\"AC1#\"),1,0),A1:A5)"), 0.2857142857142857, "SLOPE OFFSET INDIRECT tran co chu dich 1 hang")
+        near(calc(e, "=INTERCEPT(OFFSET(AC1#,1,0),A1:A5)"), 3.5714285714285716, "INTERCEPT OFFSET tran co chu dich 1 hang")
+        near(calc(e, "=SLOPE(OFFSET(IF(TRUE,AC1#,0),1,0),A1:A5)"), 0.2857142857142857, "SLOPE OFFSET tren nhanh IF chon tran")
+        near(calc(e, "=SLOPE(OFFSET(CHOOSE(1,AC1#),1,0),A1:A5)"), 0.2857142857142857, "SLOPE OFFSET tren nhanh CHOOSE chon tran")
+        // regressionData: TREND qua nhánh IF chọn tràn có chữ.
+        checkNums(cse(e, "=TREND(IF(TRUE,INDIRECT(\"AC1#\"),0),A1:A5)", "H1:H4"), [2.55, 3.15, 4.35, 4.95],
+                  "TREND IF INDIRECT co chu truc tiep")
+        checkNums(cse(e, "=TREND(OFFSET(AC1#,1,0),A1:A5)", "H1:H3"),
+                  [3.857142857142857, 4.428571428571429, 4.714285714285714],
+                  "TREND OFFSET tran co chu dich 1 hang")
+        // Lỗi: nhánh chọn là hằng mảng có chữ → vẫn #VALUE! (không phải tham chiếu).
+        XCTAssertEqual(calc(e, "=SLOPE(IF(TRUE,{2;4;\"t\";4;5},0),A1:A5)"), .error("#VALUE!"), "IF nhanh hang mang co chu van VALUE")
+        // Lệch cỡ qua nhánh/OFFSET → #N/A; điều kiện lỗi → lỗi lan ra;
+        // CHOOSE chỉ số 0 → #VALUE!; OFFSET ra khỏi bảng → #REF!.
+        XCTAssertEqual(calc(e, "=SLOPE(IF(TRUE,INDIRECT(\"M1#\"),0),A1:A5)"), .error("#N/A"), "IF INDIRECT lech co")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(AC1#,1,0),A1:A4)"), .error("#N/A"), "OFFSET tran lech co")
+        XCTAssertEqual(calc(e, "=SLOPE(IF(1/0,INDIRECT(\"AC1#\"),0),A1:A5)"), .error("#DIV/0!"), "IF dieu kien loi lan ra")
+        XCTAssertEqual(calc(e, "=SLOPE(CHOOSE(0,AC1#),A1:A5)"), .error("#VALUE!"), "CHOOSE chi so 0")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(AC1#,-1,0),A1:A5)"), .error("#REF!"), "OFFSET tran dich ra khoi bang")
+        // Neo bị chặn tràn → #SPILL! lan qua nhánh IF.
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SLOPE(IF(TRUE,INDIRECT(\"AH1#\"),0),A1:A5)"), .error("#SPILL!"),
+                       "IF INDIRECT neo bi chan")
+    }
+
+    // MARK: M7 lát 202 — tên định nghĩa có công thức là nhánh IF/IFS/
+    // SWITCH/CHOOSE trên tràn (qua OFFSET hoặc INDEX) làm đối số hồi quy,
+    // và INDEX(...,0,...) trực tiếp trên tràn:
+    // Excel 365: tên =OFFSET(IF(TRUE,AC1#,0),1,0) là vùng đã dịch của
+    // lưới tràn, tên =INDEX(IF(TRUE,AC1#,0),0,1) là cả cột của lưới tràn,
+    // INDEX(AC1#,0,1) là tham chiếu cả cột của tràn — nên SLOPE/... nhận
+    // chúng như vùng thường: ô chữ/rỗng trong lưới bị bỏ cùng cặp (lát
+    // 191/192) thay vì #VALUE!. Engine cũ: `spillRange` chỉ theo tràn
+    // trực tiếp / INDIRECT / CHOOSE (lát 119), chưa theo nhánh IF/IFS/
+    // SWITCH — nên OFFSET(IF(...)) qua tên (nameOffsetFormula →
+    // offsetSpillEndpoint → spillRange(IF...)) trả nil; và
+    // `isRegressionRefExpr` không nhận tên có công thức OFFSET/INDEX/
+    // nhánh, cũng không nhận INDEX(...,0,...) trên tràn (index() trả
+    // mảng, lát 91) — cả hai đều rơi đường mảng: chữ ép trực tiếp →
+    // #VALUE!. Lát này dạy `spillRange` theo nhánh IF/IFS/SWITCH qua
+    // `branchSpillAnchor` (lát 200), `isRegressionRefExpr` theo tên
+    // (spillRange của tên / INDEX qua tên / nhánh qua tên) và INDEX
+    // trực tiếp trên tràn (qua `rangeEndpoint`), `rangeEndpoint` theo
+    // tên INDEX để `:` lập được vùng qua tên. Dữ liệu: trendSpillEngine
+    // — A1:A5 = 1..5; AC1# = {2;4;"t";4;5}; AF1# = {1;2;"t";4;5};
+    // R1# = 2..6. Tính tay: OFFSET(IF,1,0) = {4;"t";4;5;∅} ghép A1:A5
+    // bỏ cặp ("t",3) và (∅,5) còn y={4,4,5}/x={1,3,4} → SLOPE 2/7,
+    // INTERCEPT 25/7; INDEX(IF,0,1) = {2;4;"t";4;5} → SLOPE 0.6,
+    // INTERCEPT 1.95; SUM(OffIF:OffIF) = 4+4+5 = 13;
+    // SUM(IdxIF:IdxIF) = 2+4+4+5 = 15.
+    // Giới hạn còn lại: nhánh IF mà nhánh được chọn là OFFSET trên tràn
+    // (IF(TRUE,OFFSET(D1#,1,0),0)) — `branchSpillAnchor` chỉ trả neo
+    // tràn, chưa gộp OFFSET trong nhánh; để lát sau.
+    func testSlice202NamesBranchSpillRegressionAndIndexZero() throws {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        e.defineNameExpression("OffIF", expr: try FormulaParser.parse("OFFSET(IF(TRUE,AC1#,0),1,0)"))
+        e.defineNameExpression("IdxIF", expr: try FormulaParser.parse("INDEX(IF(TRUE,AC1#,0),0,1)"))
+        e.defineNameExpression("BrIF", expr: try FormulaParser.parse("IF(TRUE,AC1#,0)"))
+        e.defineNameExpression("ChIF", expr: try FormulaParser.parse("CHOOSE(1,AC1#)"))
+        e.defineNameExpression("IfsIF", expr: try FormulaParser.parse("IFS(TRUE,AC1#)"))
+        e.defineNameExpression("SwIF", expr: try FormulaParser.parse("SWITCH(1,1,AC1#)"))
+        e.defineNameExpression("IdxAF", expr: try FormulaParser.parse("INDEX(IF(TRUE,AF1#,0),0,1)"))
+        e.defineNameExpression("OffNoSpill", expr: try FormulaParser.parse("OFFSET(IF(FALSE,AC1#,0),1,0)"))
+        e.defineNameExpression("IdxBad", expr: try FormulaParser.parse("INDEX(IF(TRUE,AC1#,0),9,1)"))
+        // Tên OFFSET(IF...) làm đối số hồi quy, cả hai phía qua TREND.
+        near(calc(e, "=SLOPE(OffIF,A1:A5)"), 0.2857142857142857, "SLOPE ten OFFSET(IF tran co chu)")
+        near(calc(e, "=INTERCEPT(OffIF,A1:A5)"), 3.5714285714285716, "INTERCEPT ten OFFSET(IF tran co chu)")
+        checkNums(cse(e, "=TREND(OffIF,A1:A5)", "H1:H3"),
+                  [3.857142857142857, 4.428571428571429, 4.714285714285714],
+                  "TREND ten OFFSET(IF tran co chu)")
+        // Tên INDEX(IF...,0,1) và tên là nhánh IF/CHOOSE/IFS/SWITCH.
+        near(calc(e, "=SLOPE(IdxIF,A1:A5)"), 0.6, "SLOPE ten INDEX(IF tran co chu,0,1)")
+        near(calc(e, "=INTERCEPT(IdxIF,A1:A5)"), 1.95, "INTERCEPT ten INDEX(IF tran co chu,0,1)")
+        near(calc(e, "=SLOPE(BrIF,A1:A5)"), 0.6, "SLOPE ten la nhanh IF chon tran")
+        near(calc(e, "=SLOPE(ChIF,A1:A5)"), 0.6, "SLOPE ten la CHOOSE chon tran")
+        near(calc(e, "=SLOPE(IfsIF,A1:A5)"), 0.6, "SLOPE ten la IFS chon tran")
+        near(calc(e, "=SLOPE(SwIF,A1:A5)"), 0.6, "SLOPE ten la SWITCH chon tran")
+        near(calc(e, "=SLOPE(A1:A5,IdxAF)"), 1.0, "SLOPE chu o phia known_x qua ten INDEX(IF)")
+        // INDEX(...,0,...) trực tiếp trên tràn (không qua tên).
+        near(calc(e, "=SLOPE(INDEX(AC1#,0,1),A1:A5)"), 0.6, "SLOPE INDEX tran truc tiep 0,1")
+        near(calc(e, "=SLOPE(INDEX(AC1#,0),A1:A5)"), 0.6, "SLOPE INDEX tran truc tiep 0")
+        near(calc(e, "=SLOPE(INDEX(IF(TRUE,AC1#,0),0,1),A1:A5)"), 0.6, "SLOPE INDEX tren nhanh IF 0,1")
+        near(calc(e, "=SLOPE(INDEX(R1#,0,1),A1:A5)"), 1.0, "SLOPE INDEX tran so 0,1")
+        near(calc(e, "=RSQ(IdxIF,A1:A5)"), 0.7578947368421053, "RSQ ten INDEX(IF tran co chu)")
+        // Đầu mút `:` qua tên OFFSET/INDEX trên nhánh IF.
+        XCTAssertEqual(calc(e, "=SUM(OffIF:OffIF)"), .number(13), "SUM OffIF:OffIF")
+        XCTAssertEqual(calc(e, "=SUM(IdxIF:IdxIF)"), .number(15), "SUM IdxIF:IdxIF")
+        // Lỗi: nhánh chọn không phải tràn → #VALUE!; INDEX vượt → #REF!.
+        XCTAssertEqual(calc(e, "=SLOPE(OffNoSpill,A1:A5)"), .error("#VALUE!"), "ten OFFSET nhanh khong tran")
+        XCTAssertEqual(calc(e, "=SLOPE(IdxBad,A1:A5)"), .error("#REF!"), "ten INDEX vuot tran")
+        // Neo bị chặn tràn → #SPILL! lan qua tên OFFSET(IF(INDIRECT...)).
+        e.defineNameExpression("OffBlk", expr: try FormulaParser.parse("OFFSET(IF(TRUE,INDIRECT(\"AH1#\"),0),1,0)"))
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SLOPE(OffBlk,A1:A5)"), .error("#SPILL!"),
+                       "ten OFFSET(IF INDIRECT neo bi chan)")
+    }
+    // MARK: M7 lát 203 — OFFSET nằm TRONG nhánh được chọn của IF/IFS/
+    // SWITCH/CHOOSE làm đối số hồi quy/vùng: Excel 365: IF(TRUE,
+    // OFFSET(D1#,1,0),0) là vùng đã dịch của lưới tràn, nên SLOPE/...
+    // nhận nó như vùng thường: ô chữ/rỗng trong lưới bị bỏ cùng cặp
+    // (lát 191/192) thay vì #VALUE!. Engine cũ: `branchSpillAnchor`
+    // (lát 200) đệ quy vào nhánh được chọn nhưng nhánh mặc định chỉ
+    // theo `spillAnchor`/`indirectSpillAnchor`, không theo OFFSET trên
+    // tràn — nên IF có nhánh OFFSET rơi đường mảng (chữ ép trực tiếp →
+    // #VALUE!); `spillRange` theo nhánh (lát 202) cũng bỏ lỡ nên đầu
+    // mút `:` qua nhánh OFFSET → #VALUE!; tên có công thức là IF với
+    // nhánh OFFSET và biến LET/LAMBDA giữ cửa sổ cũng vậy. Lát này
+    // dạy `spillRange`/`isRegressionRefExpr` theo cửa sổ OFFSET của
+    // nhánh được chọn (qua `offsetSpillEndpoint`, lát 113/120) và giữ
+    // cửa sổ đó cho biến LET/LAMBDA. Dữ liệu: trendSpillEngine —
+    // A1:A5 = 1..5; AC1# = {2;4;"t";4;5}; AJ1# = {2;4;"t";4;5} với
+    // AK1:AK5 = 10;20;"t";40;50 (ô thật kề tràn); AM5# = {2;4;6}.
+    // Tính tay: OFFSET(AC1#,1,0) = {4;"t";4;5;∅} (giữ cao 5 hàng)
+    // ghép A1:A5 bỏ cặp ("t",3) và (∅,5) còn (1,4),(3,4),(4,5) →
+    // SLOPE 2/7, INTERCEPT 25/7, RSQ 4/7, TREND = 27/7;31/7;33/7
+    // (3 giá trị vừa tại x = 1,3,4 như lát 202). OFFSET(AJ1#,0,1) =
+    // {10;20;"t";40;50} ghép A1:A5 bỏ ("t",3) → SLOPE 10,
+    // INTERCEPT 0. OFFSET(AC1#,0,0,2,2) = {2,6;4,∅} → SUM 12,
+    // COUNT 3, SLOPE vs A1:A4 = 1, INTERCEPT 2. OFFSET(AM5#,-1,0) =
+    // {∅;2;4} ghép A1:A3 bỏ (∅,1) → SLOPE 2, INTERCEPT -2.
+    // Lát 204 đã xử lý giới hạn này: OFFSET ngoài bọc nhánh OFFSET
+    // (OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),0,1)) nay gộp dịch ngoài
+    // vào cửa sổ nhánh như OFFSET lồng nhau (lát 121).
+    func testSlice203OffsetInSelectedBranch() throws {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        e.setFormula("={2;4;\"t\";4;5}", sheet: "Data", at: "AJ1")
+        for (k, v) in ["AK1": 10.0, "AK2": 20.0, "AK4": 40.0, "AK5": 50.0] {
+            e.setValue(.number(v), sheet: "Data", at: k)
+        }
+        e.setValue(.string("t"), sheet: "Data", at: "AK3")
+        e.setFormula("={2;4;6}", sheet: "Data", at: "AM5")
+        // Hồi quy trực tiếp qua IF/IFS/SWITCH/CHOOSE chọn nhánh OFFSET.
+        near(calc(e, "=SLOPE(IF(TRUE,OFFSET(AC1#,1,0),0),A1:A5)"), 0.2857142857142857,
+             "SLOPE IF TRUE nhanh OFFSET tran co chu")
+        near(calc(e, "=INTERCEPT(IF(TRUE,OFFSET(AC1#,1,0),0),A1:A5)"), 3.5714285714285716,
+             "INTERCEPT IF TRUE nhanh OFFSET tran co chu")
+        checkNums(cse(e, "=TREND(IF(TRUE,OFFSET(AC1#,1,0),0),A1:A5)", "H1:H3"),
+                  [3.857142857142857, 4.428571428571429, 4.714285714285714],
+                  "TREND IF TRUE nhanh OFFSET tran co chu")
+        near(calc(e, "=RSQ(IF(TRUE,OFFSET(AC1#,1,0),0),A1:A5)"), 0.5714285714285714,
+             "RSQ IF TRUE nhanh OFFSET tran co chu")
+        near(calc(e, "=SLOPE(IFS(TRUE,OFFSET(AC1#,1,0)),A1:A5)"), 0.2857142857142857,
+             "SLOPE IFS nhanh OFFSET tran co chu")
+        near(calc(e, "=SLOPE(SWITCH(1,1,OFFSET(AC1#,1,0)),A1:A5)"), 0.2857142857142857,
+             "SLOPE SWITCH nhanh OFFSET tran co chu")
+        near(calc(e, "=SLOPE(CHOOSE(2,0,OFFSET(AC1#,1,0)),A1:A5)"), 0.2857142857142857,
+             "SLOPE CHOOSE nhanh OFFSET tran co chu")
+        near(calc(e, "=SLOPE(IF(FALSE,0,OFFSET(AC1#,1,0)),A1:A5)"), 0.2857142857142857,
+             "SLOPE IF FALSE nhanh OFFSET tran co chu")
+        // INDEX(...,0,1) trên cửa sổ của nhánh OFFSET = cả cột cửa sổ.
+        near(calc(e, "=SLOPE(INDEX(IF(TRUE,OFFSET(AC1#,1,0),0),0,1),A1:A5)"), 0.2857142857142857,
+             "SLOPE INDEX 0,1 tren cua so nhanh OFFSET")
+        // Cửa sổ OFFSET nằm ở phía known_x.
+        near(calc(e, "=SLOPE(A1:A5,IF(TRUE,OFFSET(AC1#,1,0),0))"), 2.0,
+             "SLOPE nhanh OFFSET o phia known_x")
+        near(calc(e, "=INTERCEPT(A1:A5,IF(TRUE,OFFSET(AC1#,1,0),0))"), -6.0,
+             "INTERCEPT nhanh OFFSET o phia known_x")
+        // Dịch cột sang ô thật kề tràn, cửa sổ 2x2, dịch lùi.
+        near(calc(e, "=SLOPE(IF(TRUE,OFFSET(AJ1#,0,1),0),A1:A5)"), 10.0,
+             "SLOPE IF nhanh OFFSET dich cot sang o that")
+        near(calc(e, "=INTERCEPT(IF(TRUE,OFFSET(AJ1#,0,1),0),A1:A5)"), 0.0,
+             "INTERCEPT IF nhanh OFFSET dich cot sang o that")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(AC1#,0,0,2,2),0))"), .number(12),
+                       "SUM IF nhanh OFFSET cua so 2x2")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,OFFSET(AC1#,0,0,2,2),0))"), .number(3),
+                       "COUNT IF nhanh OFFSET cua so 2x2")
+        near(calc(e, "=SLOPE(IF(TRUE,OFFSET(AC1#,0,0,2,2),0),A1:A4)"), 1.0,
+             "SLOPE IF nhanh OFFSET cua so 2x2")
+        near(calc(e, "=INTERCEPT(IF(TRUE,OFFSET(AC1#,0,0,2,2),0),A1:A4)"), 2.0,
+             "INTERCEPT IF nhanh OFFSET cua so 2x2")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(AC1#,0,1),0))"), .number(6),
+                       "SUM IF nhanh OFFSET dich cot (AD1=6)")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,OFFSET(AC1#,0,1),0))"), .number(1),
+                       "COUNT IF nhanh OFFSET dich cot (AD1=6)")
+        near(calc(e, "=SLOPE(IF(TRUE,OFFSET(AM5#,-1,0),0),A1:A3)"), 2.0,
+             "SLOPE IF nhanh OFFSET lui hang")
+        near(calc(e, "=INTERCEPT(IF(TRUE,OFFSET(AM5#,-1,0),0),A1:A3)"), -2.0,
+             "INTERCEPT IF nhanh OFFSET lui hang")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(AM5#,-1,0),0))"), .number(6),
+                       "SUM IF nhanh OFFSET lui hang")
+        // Đầu mút `:` qua nhánh OFFSET.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(AC1#,1,0),0):IF(TRUE,OFFSET(AC1#,1,0),0))"),
+                       .number(13), "SUM nhanh OFFSET : nhanh OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(AC1#,1,0),0):AC5)"), .number(13),
+                       "SUM nhanh OFFSET : o tran")
+        // Qua biến LET/LAMBDA giữ cửa sổ.
+        near(calc(e, "=LET(x,IF(TRUE,OFFSET(AC1#,1,0),0),SLOPE(x,A1:A5))"), 0.2857142857142857,
+             "SLOPE LET giu nhanh OFFSET")
+        near(calc(e, "=LET(x,OFFSET(AC1#,1,0),SLOPE(x,A1:A5))"), 0.2857142857142857,
+             "SLOPE LET giu OFFSET truc tiep")
+        near(calc(e, "=LET(x,IF(FALSE,0,OFFSET(AC1#,1,0)),SLOPE(x,A1:A5))"), 0.2857142857142857,
+             "SLOPE LET giu nhanh FALSE OFFSET")
+        near(calc(e, "=LAMBDA(x,SLOPE(x,A1:A5))(IF(TRUE,OFFSET(AC1#,1,0),0))"), 0.2857142857142857,
+             "SLOPE LAMBDA nhan nhanh OFFSET")
+        // Đầu mút `:` và OFFSET tiếp trên biến giữ cửa sổ.
+        // (Tên biến `mywin` — `x:x` sẽ bị phân tích thành cột X:X.)
+        XCTAssertEqual(calc(e, "=LET(mywin,IF(TRUE,OFFSET(AC1#,1,0),0),SUM(mywin:mywin))"), .number(13),
+                       "SUM LET giu nhanh OFFSET : bien")
+        XCTAssertEqual(calc(e, "=LET(x,IF(TRUE,OFFSET(AC1#,0,0,2,2),0),SUM(OFFSET(x,0,1,1,1)))"), .number(6),
+                       "SUM OFFSET tren bien giu cua so 2x2 dich cot 1 o (AD1=6)")
+        // Qua tên định nghĩa có công thức là IF với nhánh OFFSET.
+        e.defineNameExpression("OffBrIF", expr: try FormulaParser.parse("IF(TRUE,OFFSET(AC1#,1,0),0)"))
+        e.defineNameExpression("IfsOffBr", expr: try FormulaParser.parse("IFS(TRUE,OFFSET(AC1#,1,0))"))
+        e.defineNameExpression("OffBrAK", expr: try FormulaParser.parse("IF(TRUE,OFFSET(AJ1#,0,1),0)"))
+        e.defineNameExpression("ChOffBr", expr: try FormulaParser.parse("CHOOSE(2,0,OFFSET(AC1#,1,0))"))
+        near(calc(e, "=SLOPE(OffBrIF,A1:A5)"), 0.2857142857142857, "SLOPE ten IF nhanh OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(OffBrIF:OffBrIF)"), .number(13), "SUM ten IF nhanh OFFSET : ten")
+        near(calc(e, "=SLOPE(IfsOffBr,A1:A5)"), 0.2857142857142857, "SLOPE ten IFS nhanh OFFSET")
+        near(calc(e, "=SLOPE(OffBrAK,A1:A5)"), 10.0, "SLOPE ten IF nhanh OFFSET dich cot")
+        near(calc(e, "=SLOPE(ChOffBr,A1:A5)"), 0.2857142857142857, "SLOPE ten CHOOSE nhanh OFFSET")
+        // Lỗi giữ đúng hợp đồng.
+        XCTAssertEqual(calc(e, "=SLOPE(IF(TRUE,OFFSET(D1#,1,0),0),A1:A5)"), .error("#VALUE!"),
+                       "neo khong tran qua nhanh OFFSET (nhu OFFSET(D1#,0,0) truc tiep, lat 113)")
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SLOPE(IF(TRUE,OFFSET(AH1#,1,0),0),A1:A3)"), .error("#SPILL!"),
+                       "neo bi chan qua nhanh OFFSET")
+        XCTAssertEqual(calc(e, "=SLOPE(IF(TRUE,OFFSET(AC1#,-1,0),0),A1:A4)"), .error("#REF!"),
+                       "OFFSET vuot bien qua nhanh")
+        XCTAssertEqual(calc(e, "=SLOPE(IF(1/0,OFFSET(AC1#,1,0),0),A1:A5)"), .error("#DIV/0!"),
+                       "dieu kien loi lan qua nhanh OFFSET")
+        XCTAssertEqual(calc(e, "=SLOPE(IF(\"x\",OFFSET(AC1#,1,0),0),A1:A5)"), .error("#VALUE!"),
+                       "dieu kien khong logic qua nhanh OFFSET")
+        XCTAssertEqual(calc(e, "=SLOPE(IFS(FALSE,OFFSET(AC1#,1,0)),A1:A5)"), .error("#N/A"),
+                       "IFS khong nhanh nao khop qua nhanh OFFSET")
+        XCTAssertEqual(calc(e, "=SLOPE(IF(TRUE,0,OFFSET(AC1#,1,0)),A1:A5)"), .error("#N/A"),
+                       "nhanh duoc chon la vo huong 0")
+    }
+    // MARK: M7 lát 204 — OFFSET NGOÀI bọc nhánh IF/IFS/SWITCH/CHOOSE mà
+    // nhánh được chọn là OFFSET trên tràn: Excel 365: OFFSET(IF(TRUE,
+    // OFFSET(AC1#,1,0),0),-1,0) là vùng AC1:AC5 đã dịch ngược của cửa sổ
+    // AC2:AC6, nên SLOPE/SUM/... nhận nó như vùng thường. Engine cũ:
+    // `offset()` chỉ gộp OFFSET lồng nhau trực tiếp (lát 121) và OFFSET
+    // trên nhánh tràn trực tiếp (lát 201); OFFSET ngoài bọc nhánh OFFSET
+    // rơi đường mảng (nhánh trả `.array`) → #VALUE!. Lát này dạy
+    // `offset()` gộp dịch ngoài vào cửa sổ đã dịch của nhánh được chọn
+    // (qua `branchOffsetWindow`, lát 203) rồi dịch như OFFSET trên cửa
+    // sổ LET (`offsetWindowValue`, lát 203). Dữ liệu: trendSpillEngine —
+    // A1:A5 = 1..5; AC1# = {2;4;"t";4;5}; AJ1# = {2;4;"t";4;5} với
+    // AK1:AK5 = 10;20;"t";40;50; AM5# = {2;4;6}; AD1 = 6.
+    // Tính tay: OFFSET(AC1#,1,0) = AC2:AC6 {4;"t";4;5;∅}; dịch -1 hàng
+    // → AC1:AC5 {2;4;"t";4;5} ghép A1:A5 bỏ ("t",3) còn (1,2),(2,4),
+    // (4,4),(5,5) → SLOPE 0.6, INTERCEPT 1.95, TREND tại x = 1,2,4,5 →
+    // 2.55;3.15;4.35;4.95, SUM 15, COUNT 4. OFFSET(AJ1#,0,1) = AK1:AK5
+    // {10;20;"t";40;50} → SLOPE 10, INTERCEPT 0, SUM 120, COUNT 4.
+    // Dịch cột +1 từ AC2:AC6 → AD2:AD6 toàn rỗng → SUM 0, COUNT 0.
+    // Cửa sổ 2x2 OFFSET(AC1#,0,0,2,2) = {2,6;4,∅} dịch +1 hàng →
+    // AC2:AD3 {4,∅;"t",∅} → SUM 4, COUNT 1; cao 2 rộng 1 từ AC2:AC6 →
+    // AC2:AC3 {4;"t"} → SUM 4, COUNT 1.
+    func testSlice204OuterOffsetAroundBranchOffset() throws {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        e.setFormula("={2;4;\"t\";4;5}", sheet: "Data", at: "AJ1")
+        for (k, v) in ["AK1": 10.0, "AK2": 20.0, "AK4": 40.0, "AK5": 50.0] {
+            e.setValue(.number(v), sheet: "Data", at: k)
+        }
+        e.setValue(.string("t"), sheet: "Data", at: "AK3")
+        e.setFormula("={2;4;6}", sheet: "Data", at: "AM5")
+        // Hồi quy + SUM/COUNT qua OFFSET ngoài bọc nhánh OFFSET.
+        near(calc(e, "=SLOPE(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc IF nhanh OFFSET dich lui")
+        near(calc(e, "=INTERCEPT(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0),A1:A5)"), 1.95,
+             "INTERCEPT OFFSET ngoai boc IF nhanh OFFSET dich lui")
+        checkNums(cse(e, "=TREND(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0),A1:A5)", "H1:H4"),
+                  [2.55, 3.15, 4.35, 4.95],
+                  "TREND OFFSET ngoai boc IF nhanh OFFSET dich lui")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0))"), .number(15),
+                       "SUM OFFSET ngoai boc IF nhanh OFFSET dich lui")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0))"), .number(4),
+                       "COUNT OFFSET ngoai boc IF nhanh OFFSET dich lui")
+        near(calc(e, "=SLOPE(OFFSET(IF(TRUE,OFFSET(AJ1#,0,1),0),0,0),A1:A5)"), 10.0,
+             "SLOPE OFFSET ngoai boc IF nhanh OFFSET dich cot sang o that")
+        near(calc(e, "=INTERCEPT(OFFSET(IF(TRUE,OFFSET(AJ1#,0,1),0),0,0),A1:A5)"), 0.0,
+             "INTERCEPT OFFSET ngoai boc IF nhanh OFFSET dich cot sang o that")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,OFFSET(AJ1#,0,1),0),0,0))"), .number(120),
+                       "SUM OFFSET ngoai boc IF nhanh OFFSET dich cot")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(IF(TRUE,OFFSET(AJ1#,0,1),0),0,0))"), .number(4),
+                       "COUNT OFFSET ngoai boc IF nhanh OFFSET dich cot")
+        // Dịch ra vùng toàn rỗng; cửa sổ 2x2; cao/rộng tường minh.
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),0,1))"), .number(0),
+                       "SUM OFFSET ngoai boc nhanh OFFSET dich cot toan rong")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),0,1))"), .number(0),
+                       "COUNT OFFSET ngoai boc nhanh OFFSET dich cot toan rong")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,OFFSET(AC1#,0,0,2,2),0),1,0))"), .number(4),
+                       "SUM OFFSET ngoai boc cua so 2x2 dich hang")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(IF(TRUE,OFFSET(AC1#,0,0,2,2),0),1,0))"), .number(1),
+                       "COUNT OFFSET ngoai boc cua so 2x2 dich hang")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),0,0,2,1))"), .number(4),
+                       "SUM OFFSET ngoai boc nhanh OFFSET cao 2 rong 1")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),0,0,2,1))"), .number(1),
+                       "COUNT OFFSET ngoai boc nhanh OFFSET cao 2 rong 1")
+        // IFS/SWITCH/CHOOSE, nhánh FALSE, nhánh IF lồng nhau.
+        near(calc(e, "=SLOPE(OFFSET(IFS(TRUE,OFFSET(AC1#,1,0)),-1,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc IFS nhanh OFFSET")
+        near(calc(e, "=SLOPE(OFFSET(SWITCH(1,1,OFFSET(AC1#,1,0)),-1,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc SWITCH nhanh OFFSET")
+        near(calc(e, "=SLOPE(OFFSET(CHOOSE(2,0,OFFSET(AC1#,1,0)),-1,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc CHOOSE nhanh OFFSET")
+        near(calc(e, "=SLOPE(OFFSET(IF(FALSE,0,OFFSET(AC1#,1,0)),-1,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc IF FALSE nhanh OFFSET")
+        near(calc(e, "=SLOPE(OFFSET(IF(TRUE,IF(TRUE,OFFSET(AC1#,1,0),0),0),-1,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc IF long nhau nhanh OFFSET")
+        // Đầu mút `:` qua OFFSET ngoài; LET giữ OFFSET ngoài; tên định nghĩa.
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0):OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0))"),
+                       .number(15), "SUM OFFSET ngoai boc nhanh OFFSET : OFFSET ngoai")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0):AC5)"),
+                       .number(15), "SUM OFFSET ngoai boc nhanh OFFSET : o tran")
+        near(calc(e, "=LET(x,OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0),SLOPE(x,A1:A5))"), 0.6,
+             "SLOPE LET giu OFFSET ngoai boc nhanh OFFSET")
+        checkNums(cse(e, "=OFFSET(IF(TRUE,OFFSET(AM5#,0,0),0),0,0)", "H1:H3"),
+                  [2, 4, 6], "CSE OFFSET ngoai boc IF nhanh OFFSET tran so")
+        e.defineNameExpression("OffBrOut", expr: try FormulaParser.parse("OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-1,0)"))
+        near(calc(e, "=SLOPE(OffBrOut,A1:A5)"), 0.6, "SLOPE ten OFFSET ngoai boc nhanh OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(OffBrOut:OffBrOut)"), .number(15), "SUM ten OFFSET ngoai : ten")
+        // Lỗi giữ đúng hợp đồng.
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(TRUE,OFFSET(AC1#,-1,0),0),0,0),A1:A4)"), .error("#REF!"),
+                       "OFFSET trong vuot bien qua nhanh OFFSET ngoai")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),-2,0),A1:A5)"), .error("#REF!"),
+                       "OFFSET ngoai dich vuot bien qua nhanh OFFSET")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(TRUE,OFFSET(D1#,1,0),0),0,0),A1:A5)"), .error("#VALUE!"),
+                       "neo khong tran qua nhanh OFFSET ngoai")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(TRUE,0,OFFSET(AC1#,1,0)),0,0),A1:A5)"), .error("#VALUE!"),
+                       "nhanh duoc chon la vo huong 0 qua OFFSET ngoai")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(1/0,OFFSET(AC1#,1,0),0),0,0),A1:A5)"), .error("#DIV/0!"),
+                       "dieu kien loi lan qua OFFSET ngoai boc nhanh")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(\"x\",OFFSET(AC1#,1,0),0),0,0),A1:A5)"), .error("#VALUE!"),
+                       "dieu kien khong logic qua OFFSET ngoai boc nhanh")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IFS(FALSE,OFFSET(AC1#,1,0)),0,0),A1:A5)"), .error("#N/A"),
+                       "IFS khong nhanh nao khop qua OFFSET ngoai boc nhanh")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,OFFSET(AC1#,1,0),0),0,0,0,1))"), .error("#VALUE!"),
+                       "OFFSET ngoai cao 0 qua nhanh OFFSET")
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(TRUE,OFFSET(AH1#,1,0),0),0,0),A1:A3)"), .error("#SPILL!"),
+                       "neo bi chan qua OFFSET ngoai boc nhanh")
+    }
+    // MARK: M7 lát 205 — OFFSET trên INDEX của tràn (trực tiếp, qua nhánh
+    // IF/IFS/SWITCH/CHOOSE được chọn, qua tên, qua biến LET): Excel 365:
+    // INDEX(tràn,0,1) là tham chiếu cả cột của lưới tràn (lát 202 khóa
+    // làm đối số hồi quy) nên OFFSET nhận nó như mọi tham chiếu khác.
+    // Engine cũ: `index()` trên tràn trả `.array` (lát 91) nên OFFSET
+    // trực tiếp chỉ thấy mảng → #VALUE!; qua nhánh IF thì
+    // `branchOffsetWindow` (lát 203/204) chỉ theo nhánh OFFSET, còn
+    // nhánh INDEX → nil, đường thường cho #VALUE!. Lát này dạy
+    // `offset()` dịch cửa sổ INDEX đã chọn (qua `branchIndexEndpoint` /
+    // `rangeEndpoint`, lát 119/202) rồi đọc lưới như OFFSET trên cửa sổ
+    // (`offsetWindowValue`, lát 203); `:` qua OFFSET(INDEX) theo
+    // `offsetSpillEndpoint`; biến LET/LAMBDA giữ INDEX qua `spillWindow`.
+    // Dữ liệu: trendSpillEngine — A1:A5 = 1..5; AC1# = {2;4;"t";4;5};
+    // AJ1# = {2;4;"t";4;5} với AK1:AK5 = 10;20;"t";40;50; AM5# = {2;4;6};
+    // T1# = SEQUENCE(2,2,1,1) = {1,2;3,4}; AD1 = 6.
+    // Tính tay: INDEX(AC1#,0,1) = AC1:AC5 → SLOPE 0.6, INTERCEPT 1.95,
+    // TREND 2.55;3.15;4.35;4.95, SUM 15, COUNT 4. Dịch +1 hàng →
+    // AC2:AC6 {4;"t";4;5;∅} → SLOPE 2/7, INTERCEPT 25/7. Dịch +1 cột →
+    // AD1:AD5 {6;∅;∅;∅;∅} → SUM 6, COUNT 1. Cửa sổ 2x2 → {2,6;4,∅} →
+    // SUM 12, COUNT 3; cao 2 rộng 1 → {2;4} → SUM 6, COUNT 2.
+    // INDEX(T1#,1,0) = T1:U1 {1,2} → SLOPE vs A1:A2 = 1, SUM 3; dịch
+    // xuống → {3,4} SUM 7; dịch cột → {2;∅} SUM 2. INDEX(T1#,0,2) =
+    // U1:U2 {2;4} → SLOPE vs A1:A2 = 2, SUM 6. INDEX(T1#,0,0) = cả
+    // lưới → SUM 10, COUNT 4.
+    func testSlice205OuterOffsetAroundBranchIndex() throws {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        func checkNums(_ got: [CellValue], _ want: [Double], _ msg: String) {
+            XCTAssertEqual(got.count, want.count, "số ô khác nhau: \(got) vs \(want) — \(msg)")
+            for (g, w) in zip(got, want) {
+                if case .number(let d) = g { XCTAssertEqual(d, w, accuracy: 1e-9, msg) }
+                else { XCTFail("mong số \(w), nhận \(g) — \(msg)") }
+            }
+        }
+        e.setFormula("={2;4;\"t\";4;5}", sheet: "Data", at: "AJ1")
+        for (k, v) in ["AK1": 10.0, "AK2": 20.0, "AK4": 40.0, "AK5": 50.0] {
+            e.setValue(.number(v), sheet: "Data", at: k)
+        }
+        e.setValue(.string("t"), sheet: "Data", at: "AK3")
+        e.setFormula("={2;4;6}", sheet: "Data", at: "AM5")
+        // OFFSET trực tiếp trên INDEX(...,0,1) của tràn.
+        near(calc(e, "=SLOPE(OFFSET(INDEX(AC1#,0,1),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET tren INDEX tran truc tiep 0,1")
+        near(calc(e, "=INTERCEPT(OFFSET(INDEX(AC1#,0,1),0,0),A1:A5)"), 1.95,
+             "INTERCEPT OFFSET tren INDEX tran truc tiep 0,1")
+        checkNums(cse(e, "=TREND(OFFSET(INDEX(AC1#,0,1),0,0),A1:A5)", "H1:H4"),
+                  [2.55, 3.15, 4.35, 4.95],
+                  "TREND OFFSET tren INDEX tran truc tiep 0,1")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),0,0))"), .number(15),
+                       "SUM OFFSET tren INDEX tran truc tiep 0,1")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(AC1#,0,1),0,0))"), .number(4),
+                       "COUNT OFFSET tren INDEX tran truc tiep 0,1")
+        near(calc(e, "=SLOPE(OFFSET(INDEX(AC1#,0,1),1,0),A1:A5)"), 0.2857142857142857,
+             "SLOPE OFFSET tren INDEX tran dich hang")
+        near(calc(e, "=INTERCEPT(OFFSET(INDEX(AC1#,0,1),1,0),A1:A5)"), 3.5714285714285716,
+             "INTERCEPT OFFSET tren INDEX tran dich hang")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),0,1))"), .number(6),
+                       "SUM OFFSET tren INDEX tran dich cot (AD1=6)")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(AC1#,0,1),0,1))"), .number(1),
+                       "COUNT OFFSET tren INDEX tran dich cot (AD1=6)")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),0,0,2,2))"), .number(12),
+                       "SUM OFFSET tren INDEX tran cua so 2x2")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(AC1#,0,1),0,0,2,2))"), .number(3),
+                       "COUNT OFFSET tren INDEX tran cua so 2x2")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),0,0,2,1))"), .number(6),
+                       "SUM OFFSET tren INDEX tran cao 2 rong 1")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(AC1#,0,1),0,0,2,1))"), .number(2),
+                       "COUNT OFFSET tren INDEX tran cao 2 rong 1")
+        near(calc(e, "=SLOPE(OFFSET(INDEX(AC1#,0,0),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET tren INDEX tran ca hai 0")
+        // INDEX chọn một ô / cả hàng / cả cột trên tràn 2x2.
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,2,1),0,0))"), .number(4),
+                       "SUM OFFSET tren INDEX tran 1 o")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(AC1#,2,1),0,0))"), .number(1),
+                       "COUNT OFFSET tren INDEX tran 1 o")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(INDEX(AC1#,2,1),0,0),A1:A5)"), .error("#N/A"),
+                       "SLOPE OFFSET tren INDEX tran 1 o lech co")
+        XCTAssertEqual(cse(e, "=OFFSET(INDEX(AC1#,2,1),0,0)", "H1"), [.number(4)],
+                       "CSE OFFSET tren INDEX tran 1 o")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,2,1),0,1))"), .number(0),
+                       "SUM OFFSET tren INDEX tran 1 o dich cot rong")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(AC1#,2,1),0,1))"), .number(0),
+                       "COUNT OFFSET tren INDEX tran 1 o dich cot rong")
+        XCTAssertEqual(cse(e, "=OFFSET(INDEX(AC1#,2,1),1,0)", "H1"), [.string("t")],
+                       "CSE OFFSET tren INDEX tran 1 o dich xuong o chu")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(AC1#,2,1),1,0))"), .number(0),
+                       "COUNT OFFSET tren INDEX tran 1 o dich xuong o chu")
+        near(calc(e, "=SLOPE(OFFSET(INDEX(T1#,1,0),0,0),A1:A2)"), 1.0,
+             "SLOPE OFFSET tren INDEX hang tran 2x2")
+        near(calc(e, "=INTERCEPT(OFFSET(INDEX(T1#,1,0),0,0),A1:A2)"), 0.0,
+             "INTERCEPT OFFSET tren INDEX hang tran 2x2")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(T1#,1,0),0,0))"), .number(3),
+                       "SUM OFFSET tren INDEX hang tran 2x2")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(T1#,1,0),1,0))"), .number(7),
+                       "SUM OFFSET tren INDEX hang tran dich xuong")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(T1#,1,0),0,1))"), .number(2),
+                       "SUM OFFSET tren INDEX hang tran dich cot")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(T1#,1,0),0,1))"), .number(1),
+                       "COUNT OFFSET tren INDEX hang tran dich cot")
+        near(calc(e, "=SLOPE(OFFSET(INDEX(T1#,0,2),0,0),A1:A2)"), 2.0,
+             "SLOPE OFFSET tren INDEX cot tran 2x2")
+        near(calc(e, "=INTERCEPT(OFFSET(INDEX(T1#,0,2),0,0),A1:A2)"), 0.0,
+             "INTERCEPT OFFSET tren INDEX cot tran 2x2")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(T1#,0,2),0,0))"), .number(6),
+                       "SUM OFFSET tren INDEX cot tran 2x2")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(T1#,0,0),0,0))"), .number(10),
+                       "SUM OFFSET tren INDEX ca luoi tran 2x2")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(INDEX(T1#,0,0),0,0))"), .number(4),
+                       "COUNT OFFSET tren INDEX ca luoi tran 2x2")
+        // INDEX lồng nhau; INDEX trên cửa sổ OFFSET.
+        near(calc(e, "=SLOPE(OFFSET(INDEX(INDEX(AC1#,0,1),0,1),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET tren INDEX long nhau")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(INDEX(T1#,0,2),2,1),0,0))"), .number(4),
+                       "SUM OFFSET tren INDEX long nhau 1 o")
+        near(calc(e, "=SLOPE(OFFSET(INDEX(OFFSET(AC1#,1,0),0,1),0,0),A1:A5)"), 0.2857142857142857,
+             "SLOPE OFFSET tren INDEX tren cua so OFFSET")
+        near(calc(e, "=SLOPE(OFFSET(INDEX(OFFSET(AC1#,1,0),0,1),-1,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET tren INDEX tren cua so OFFSET dich lui")
+        // OFFSET ngoài bọc nhánh IF/IFS/SWITCH/CHOOSE mà nhánh được chọn là INDEX.
+        near(calc(e, "=SLOPE(OFFSET(IF(TRUE,INDEX(AC1#,0,1),0),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc IF nhanh INDEX")
+        near(calc(e, "=INTERCEPT(OFFSET(IF(TRUE,INDEX(AC1#,0,1),0),0,0),A1:A5)"), 1.95,
+             "INTERCEPT OFFSET ngoai boc IF nhanh INDEX")
+        checkNums(cse(e, "=TREND(OFFSET(IF(TRUE,INDEX(AC1#,0,1),0),0,0),A1:A5)", "H1:H4"),
+                  [2.55, 3.15, 4.35, 4.95],
+                  "TREND OFFSET ngoai boc IF nhanh INDEX")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,INDEX(AC1#,0,1),0),0,0))"), .number(15),
+                       "SUM OFFSET ngoai boc IF nhanh INDEX")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(IF(TRUE,INDEX(AC1#,0,1),0),0,0))"), .number(4),
+                       "COUNT OFFSET ngoai boc IF nhanh INDEX")
+        near(calc(e, "=SLOPE(OFFSET(IFS(TRUE,INDEX(AC1#,0,1)),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc IFS nhanh INDEX")
+        near(calc(e, "=SLOPE(OFFSET(SWITCH(1,1,INDEX(AC1#,0,1)),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc SWITCH nhanh INDEX")
+        near(calc(e, "=SLOPE(OFFSET(CHOOSE(2,0,INDEX(AC1#,0,1)),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc CHOOSE nhanh INDEX")
+        near(calc(e, "=SLOPE(OFFSET(IF(FALSE,0,INDEX(AC1#,0,1)),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc IF FALSE nhanh INDEX")
+        near(calc(e, "=SLOPE(OFFSET(IF(TRUE,IF(TRUE,INDEX(AC1#,0,1),0),0),0,0),A1:A5)"), 0.6,
+             "SLOPE OFFSET ngoai boc IF long nhau nhanh INDEX")
+        near(calc(e, "=SLOPE(OFFSET(IF(TRUE,INDEX(AC1#,0,1),0),1,0),A1:A5)"), 0.2857142857142857,
+             "SLOPE OFFSET ngoai boc IF nhanh INDEX dich hang")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,INDEX(AC1#,0,1),0),0,1))"), .number(6),
+                       "SUM OFFSET ngoai boc IF nhanh INDEX dich cot")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,INDEX(T1#,1,0),0),1,0))"), .number(7),
+                       "SUM OFFSET ngoai boc IF nhanh INDEX hang dich xuong")
+        // Đầu mút `:` qua OFFSET(INDEX) và qua nhánh INDEX.
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),0,0):OFFSET(INDEX(AC1#,0,1),0,0))"),
+                       .number(15), "SUM OFFSET tren INDEX : OFFSET tren INDEX")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),0,0):AC5)"),
+                       .number(15), "SUM OFFSET tren INDEX : o tran")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IF(TRUE,INDEX(AC1#,0,1),0),0,0):AC5)"),
+                       .number(15), "SUM OFFSET ngoai boc IF nhanh INDEX : o tran")
+        XCTAssertEqual(calc(e, "=SUM(INDEX(AC1#,0,1):INDEX(AC1#,0,1))"),
+                       .number(15), "SUM INDEX tran : INDEX tran (doi chung)")
+        // Qua tên định nghĩa có công thức là INDEX / nhánh chọn INDEX.
+        e.defineNameExpression("IdxCol", expr: try FormulaParser.parse("INDEX(AC1#,0,1)"))
+        e.defineNameExpression("BrIdx", expr: try FormulaParser.parse("IF(TRUE,INDEX(AC1#,0,1),0)"))
+        near(calc(e, "=SLOPE(OFFSET(IdxCol,0,0),A1:A5)"), 0.6, "SLOPE OFFSET tren ten INDEX")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IdxCol,0,0))"), .number(15), "SUM OFFSET tren ten INDEX")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(IdxCol,0,0):AC5)"), .number(15),
+                       "SUM OFFSET tren ten INDEX : o tran")
+        near(calc(e, "=SLOPE(OFFSET(BrIdx,0,0),A1:A5)"), 0.6, "SLOPE OFFSET tren ten nhanh INDEX")
+        XCTAssertEqual(calc(e, "=SUM(IdxCol:IdxCol)"), .number(15), "SUM ten INDEX : ten INDEX")
+        // Qua biến LET/LAMBDA giữ cửa sổ INDEX.
+        near(calc(e, "=LET(x,INDEX(AC1#,0,1),SLOPE(OFFSET(x,0,0),A1:A5))"), 0.6,
+             "SLOPE OFFSET tren bien LET giu INDEX")
+        near(calc(e, "=LET(x,INDEX(AC1#,0,1),SLOPE(x,A1:A5))"), 0.6,
+             "SLOPE bien LET giu INDEX lam doi so hoi quy")
+        XCTAssertEqual(calc(e, "=LET(idxw,INDEX(AC1#,0,1),SUM(idxw:idxw))"), .number(15),
+                       "SUM bien LET giu INDEX : bien (ten x:x bi phan tich thanh cot X:X)")
+        near(calc(e, "=LET(x,IF(TRUE,INDEX(AC1#,0,1),0),SLOPE(OFFSET(x,0,0),A1:A5))"), 0.6,
+             "SLOPE OFFSET tren bien LET giu nhanh INDEX")
+        near(calc(e, "=LAMBDA(x,SLOPE(OFFSET(x,0,0),A1:A5))(INDEX(AC1#,0,1))"), 0.6,
+             "SLOPE OFFSET tren tham so LAMBDA giu INDEX")
+        // Lỗi giữ đúng hợp đồng.
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(INDEX(AC1#,9,1),0,0),A1:A5)"), .error("#REF!"),
+                       "INDEX vuot hang qua OFFSET tren INDEX")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(INDEX(AC1#,0,9),0,0),A1:A5)"), .error("#REF!"),
+                       "INDEX vuot cot qua OFFSET tren INDEX")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(INDEX(AC1#,0,1),-1,0),A1:A5)"), .error("#REF!"),
+                       "OFFSET tren INDEX dich vuot bien")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),0,0,0,1))"), .error("#VALUE!"),
+                       "OFFSET tren INDEX cao 0")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(INDEX(D1#,0,1),0,0),A1:A5)"), .error("#VALUE!"),
+                       "neo khong tran qua OFFSET tren INDEX")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(INDEX({1;2;3},0,1),0,0),A1:A3)"), .error("#VALUE!"),
+                       "INDEX tren mang truc tiep qua OFFSET")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(TRUE,0,INDEX(AC1#,0,1)),0,0),A1:A5)"), .error("#VALUE!"),
+                       "nhanh duoc chon la vo huong 0 qua OFFSET tren INDEX")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(1/0,INDEX(AC1#,0,1),0),0,0),A1:A5)"), .error("#DIV/0!"),
+                       "dieu kien loi lan qua OFFSET tren INDEX")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(\"x\",INDEX(AC1#,0,1),0),0,0),A1:A5)"), .error("#VALUE!"),
+                       "dieu kien khong logic qua OFFSET tren INDEX")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IFS(FALSE,INDEX(AC1#,0,1)),0,0),A1:A5)"), .error("#N/A"),
+                       "IFS khong nhanh nao khop qua OFFSET tren INDEX")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(TRUE,INDEX(AC1#,9,1),0),0,0),A1:A5)"), .error("#REF!"),
+                       "INDEX trong nhanh vuot luoi qua OFFSET ngoai")
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SLOPE(OFFSET(IF(TRUE,INDEX(AH1#,0,1),0),0,0),A1:A3)"), .error("#SPILL!"),
+                       "neo bi chan qua OFFSET ngoai boc nhanh INDEX")
+    }
+
+    // MARK: M7 lát 206 — OFFSET ngoài trên tên có công thức là
+    // OFFSET(INDEX(...)) trên tràn + OFFSET lồng nhau trực tiếp trên
+    // OFFSET(INDEX(...)). Excel 365: OFFSET nhận tham chiếu nên OFFSET
+    // ngoài dịch tiếp cửa sổ đã dịch như mọi tham chiếu khác.
+    // Engine cũ: `flattenNestedSpillOffset` (lát 121/123) không gộp
+    // được vì neo trong là INDEX (`spillOffsetAnchorExpr` không theo
+    // INDEX) nên OFFSET ngoài chỉ thấy mảng → #VALUE!; `:` qua
+    // OFFSET(tên) đã chạy từ trước nhờ `offsetSpillEndpoint` +
+    // `spillRange` theo tên (lát 120/123), giữ làm mốc hồi quy. Lát
+    // này dạy `offset` dịch cửa sổ đã dịch qua `offsetCallWindow` /
+    // `offsetWindowValue` (như OFFSET trên nhánh INDEX, lát 205):
+    // tên OFFSET(INDEX), tên có định rõ sheet, tên nối chuỗi, và
+    // OFFSET lồng trực tiếp; lỗi của OFFSET trong lan nguyên vẹn.
+    // Dữ liệu: trendSpillEngine — AC1# = {2;4;"t";4;5}; AD1 = 6;
+    // A1:A5 = 1..5; T1# = SEQUENCE(2,2,1,1) = {1,2;3,4}.
+    // Tính tay: OffIdx = OFFSET(INDEX(AC1#,0,1),0,0) = AC1:AC5 →
+    // SUM 15, COUNT 4; dịch +1 hàng → AC2:AC6 {4;"t";4;5;∅} → SUM 13,
+    // COUNT 3; dịch +1 cột → AD1:AD5 {6;∅;∅;∅;∅} → SUM 6, COUNT 1;
+    // cửa sổ 2x2 → {2,6;4,∅} → SUM 12, COUNT 3. SLOPE vs A1:A5 = 0.6,
+    // INTERCEPT 1.95. OffIdx:AD5 = AC1:AD5 → SUM 21, COUNT 5.
+    // OffRow = OFFSET(INDEX(T1#,1,0),0,0) = T1:U1 {1,2} → SUM 3;
+    // dịch xuống → T2:U2 {3,4} → SUM 7.
+    func testSlice206NameOffsetIndex() throws {
+        let e = trendSpillEngine()
+        func near(_ got: CellValue, _ want: Double, _ msg: String) {
+            if case .number(let d) = got {
+                XCTAssertEqual(d, want, accuracy: 1e-9, msg)
+            } else {
+                XCTFail("mong số \(want), nhận \(got) — \(msg)")
+            }
+        }
+        e.defineNameExpression("OffIdx", expr: try FormulaParser.parse("OFFSET(INDEX(AC1#,0,1),0,0)"))
+        e.defineNameExpression("OffRow", expr: try FormulaParser.parse("OFFSET(INDEX(T1#,1,0),0,0)"))
+        e.defineNameExpression("OffBad", expr: try FormulaParser.parse("OFFSET(INDEX(AC1#,9,1),0,0)"))
+        e.defineNameExpression("OffQ", localSheet: "Data", expr: try FormulaParser.parse("OFFSET(INDEX(AC1#,0,1),0,0)"))
+        // Tên OFFSET(INDEX) dùng trực tiếp.
+        XCTAssertEqual(calc(e, "=SUM(OffIdx)"), .number(15), "SUM ten OFFSET(INDEX) truc tiep")
+        XCTAssertEqual(calc(e, "=COUNT(OffIdx)"), .number(4), "COUNT ten OFFSET(INDEX) truc tiep")
+        // OFFSET ngoài trên tên OFFSET(INDEX).
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OffIdx,1,0))"), .number(13), "SUM OFFSET ten OFFSET(INDEX) dich hang")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(OffIdx,1,0))"), .number(3), "COUNT OFFSET ten OFFSET(INDEX) dich hang")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OffIdx,0,1))"), .number(6), "SUM OFFSET ten OFFSET(INDEX) dich cot")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(OffIdx,0,1))"), .number(1), "COUNT OFFSET ten OFFSET(INDEX) dich cot")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OffIdx,0,0,2,2))"), .number(12), "SUM OFFSET ten OFFSET(INDEX) cua so 2x2")
+        near(calc(e, "=SLOPE(OFFSET(OffIdx,0,0),A1:A5)"), 0.6, "SLOPE OFFSET ten OFFSET(INDEX)")
+        near(calc(e, "=INTERCEPT(OFFSET(OffIdx,0,0),A1:A5)"), 1.95, "INTERCEPT OFFSET ten OFFSET(INDEX)")
+        XCTAssertEqual(cse(e, "=OFFSET(OffIdx,0,0)", "H1:H5"), [.number(2), .number(4), .string("t"), .number(4), .number(5)],
+                       "CSE OFFSET ten OFFSET(INDEX)")
+        // `:` qua tên OFFSET(INDEX).
+        XCTAssertEqual(calc(e, "=SUM(OffIdx:AD5)"), .number(21), "SUM ten OFFSET(INDEX) dau mut trai cua :")
+        XCTAssertEqual(calc(e, "=COUNT(OffIdx:AD5)"), .number(5), "COUNT ten OFFSET(INDEX) dau mut trai cua :")
+        // OFFSET lồng nhau trực tiếp trên OFFSET(INDEX).
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OFFSET(INDEX(AC1#,0,1),0,0),1,0))"), .number(13),
+                       "SUM OFFSET long truc tiep tren OFFSET(INDEX) dich hang")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OFFSET(INDEX(AC1#,0,1),0,0),0,1))"), .number(6),
+                       "SUM OFFSET long truc tiep tren OFFSET(INDEX) dich cot")
+        // Tên OFFSET(INDEX) trên tràn 2x2 (chọn hàng).
+        XCTAssertEqual(calc(e, "=SUM(OffRow)"), .number(3), "SUM ten OFFSET(INDEX hang tran 2x2)")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OffRow,1,0))"), .number(7), "SUM OFFSET ten OFFSET(INDEX hang) dich xuong")
+        XCTAssertEqual(calc(e, "=SUM(OffRow:U2)"), .number(10), "SUM ten OFFSET(INDEX hang) dau mut trai cua :")
+        // Biến LET giữ tên OFFSET(INDEX).
+        XCTAssertEqual(calc(e, "=LET(x,OffIdx,SUM(OFFSET(x,1,0)))"), .number(13), "LET giu ten OFFSET(INDEX) roi OFFSET dich hang")
+        XCTAssertEqual(calc(e, "=LET(x,OffIdx,SUM(x))"), .number(15), "LET giu ten OFFSET(INDEX) SUM truc tiep")
+        // Tên có định rõ sheet.
+        XCTAssertEqual(calc(e, "=SUM(Data!OffQ)"), .number(15), "SUM ten dinh ro sheet OFFSET(INDEX)")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(Data!OffQ,1,0))"), .number(13), "SUM OFFSET ten dinh ro sheet OFFSET(INDEX) dich hang")
+        // Lỗi của INDEX trong tên lan nguyên vẹn.
+        XCTAssertEqual(calc(e, "=SUM(OffBad)"), .error("#REF!"), "SUM ten OFFSET(INDEX vuot luoi) #REF!")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OffIdx,-1,0))"), .error("#REF!"), "SUM OFFSET ten OFFSET(INDEX) dich ra khoi bang #REF!")
+        // `:` mà đầu mút trái là OFFSET trên tên OFFSET(INDEX)
+        // (hộp AC2:AD6: AC2:AC6 = 13, AD2:AD6 rỗng); mốc hồi quy cho
+        // `:` qua OFFSET(INDEX) trực tiếp và OFFSET tràn trực tiếp.
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OffIdx,1,0):AD6)"), .number(13), "SUM OFFSET ten OFFSET(INDEX) dau mut trai cua :")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(OffIdx,1,0):AD6)"), .number(3), "COUNT OFFSET ten OFFSET(INDEX) dau mut trai cua :")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),1,0):AD6)"), .number(13), "SUM : OFFSET(INDEX) truc tiep dich hang")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(INDEX(AC1#,0,1),0,0):AD5)"), .number(21), "SUM : OFFSET(INDEX) truc tiep khong dich")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(AC1#,1,0):AD6)"), .number(13), "SUM : OFFSET tran truc tiep dich hang (doi chieu)")
+        // Dịch ra rồi dịch về: cửa sổ gộp phải đọc lại đúng ô tràn gốc.
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OFFSET(INDEX(AC1#,0,1),9,0),-9,0))"), .number(15),
+                       "SUM OFFSET long OFFSET(INDEX) dich ra roi dich ve")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OFFSET(OffIdx,9,0),-9,0))"), .number(15),
+                       "SUM OFFSET long ten OFFSET(INDEX) dich ra roi dich ve")
+        // Tên nối chuỗi: OffA2 = OFFSET(OffIdx,1,0) = AC2:AC6.
+        e.defineNameExpression("OffA2", expr: try FormulaParser.parse("OFFSET(OffIdx,1,0)"))
+        XCTAssertEqual(calc(e, "=SUM(OffA2)"), .number(13), "SUM ten noi chuoi OFFSET(ten OFFSET(INDEX))")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(OffA2,1,0))"), .number(9), "SUM OFFSET ten noi chuoi dich hang")
+        XCTAssertEqual(calc(e, "=COUNT(OFFSET(OffA2,1,0))"), .number(2), "COUNT OFFSET ten noi chuoi dich hang")
+    }
+
+    // MARK: M7 lát 207 — `:` qua IF-nhanh-INDEX trực tiếp: đầu mút `:`
+    // là IF/IFS/SWITCH/CHOOSE mà nhánh được chọn là INDEX trên tràn
+    // (trực tiếp, lồng IF, hay qua tên có công thức INDEX).
+    // Excel 365: trong ngữ cảnh tham chiếu, IF trả nguyên tham chiếu của
+    // nhánh được chọn nên `:` lập được vùng như INDEX trần.
+    // Engine cũ: `ifScalarCond` (lát 117, "IF-nhanh") trải `.ref` của
+    // INDEX thành `.array` nên `rangeEndpoint` ở đường `eval` cuối
+    // không thấy tham chiếu → #VALUE!; `spillRange` cũng nil vì
+    // `branchSpillAnchor` không theo INDEX, `branchOffsetWindow` chỉ
+    // theo nhánh OFFSET. Lát này dạy `rangeEndpoint` theo đầu mút
+    // INDEX qua nhánh được chọn bằng `branchIndexEndpoint` (lát 205).
+    // Dữ liệu: trendSpillEngine — AC1# = {2;4;"t";4;5}; AD1 = 6;
+    // A1:A5 = 1..5; B1:B5 = {2;4;5;4;5}; T1# = SEQUENCE(2,2,1,1).
+    // Tính tay: IF(TRUE,INDEX(AC1#,0,1),0) = AC1:AC5 → hộp AC1:AD5
+    // SUM 21, COUNT 5; INDEX(AC1#,2,1) = AC2 → hộp AC2:AD5 SUM 13,
+    // COUNT 3; A1:IF(TRUE,INDEX(AC1#,2,1),0) = hộp A1:AC2 (hàng 1–2,
+    // cột A–AC: hàng 1 = 51, hàng 2 = 58) SUM 109, COUNT 31;
+    // INDEX(T1#,1,0) = T1:U1 {1,2} → hộp T1:V1 SUM 3;
+    // IF(TRUE,INDEX(A1:A5,2),0) = A2 → hộp A2:B2 SUM 6, COUNT 2;
+    // `:AD1#` vẫn lấy hộp bao cả đầu trái AC1:AC5 → AC1:AD5 SUM 21.
+    func testSlice207ColonThroughFastIfIndex() throws {
+        let e = trendSpillEngine()
+        e.defineNameExpression("IdxCol", expr: try FormulaParser.parse("INDEX(AC1#,0,1)"))
+        // Đầu mút trái là IF(TRUE, INDEX(tràn), 0).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,INDEX(AC1#,0,1),0):AD5)"), .number(21),
+                       "SUM : IF-nhanh INDEX tran dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,INDEX(AC1#,0,1),0):AD5)"), .number(5),
+                       "COUNT : IF-nhanh INDEX tran dau mut trai")
+        // Nhánh FALSE được chọn.
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,0,INDEX(AC1#,0,1)):AD5)"), .number(21),
+                       "SUM : IF-nhanh INDEX tran nhanh FALSE")
+        // IFS / SWITCH / CHOOSE chọn INDEX.
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,INDEX(AC1#,0,1)):AD5)"), .number(21),
+                       "SUM : IFS chon INDEX tran dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(SWITCH(1,1,INDEX(AC1#,0,1),0):AD5)"), .number(21),
+                       "SUM : SWITCH chon INDEX tran dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,INDEX(AC1#,0,1),0):AD5)"), .number(21),
+                       "SUM : CHOOSE chon INDEX tran dau mut trai")
+        // IF lồng nhau.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,IF(TRUE,INDEX(AC1#,0,1),0),0):AD5)"), .number(21),
+                       "SUM : IF long nhau chon INDEX tran")
+        // Nhánh là tên có công thức INDEX trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,IdxCol,0):AD5)"), .number(21),
+                       "SUM : IF-nhanh ten INDEX tran dau mut trai")
+        // INDEX chọn một ô / một hàng của tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,INDEX(AC1#,2,1),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh INDEX chon mot o cua tran")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,INDEX(AC1#,2,1),0):AD5)"), .number(3),
+                       "COUNT : IF-nhanh INDEX chon mot o cua tran")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,INDEX(T1#,1,0),0):V1)"), .number(3),
+                       "SUM : IF-nhanh INDEX chon hang tran 2x2")
+        // Đầu mút phải là IF-nhanh-INDEX (hộp A1:AC2: hàng 1 = 51,
+        // hàng 2 = 58; 17 + 14 số — N2 rỗng vì N1# chỉ có 1 hàng).
+        XCTAssertEqual(calc(e, "=SUM(A1:IF(TRUE,INDEX(AC1#,2,1),0))"), .number(109),
+                       "SUM : IF-nhanh INDEX tran dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(A1:IF(TRUE,INDEX(AC1#,2,1),0))"), .number(31),
+                       "COUNT : IF-nhanh INDEX tran dau mut phai")
+        // Đối chiếu: cùng hộp qua đầu mút viết thẳng phải cho cùng số.
+        XCTAssertEqual(calc(e, "=SUM(A1:AC2)"), .number(109), "SUM : doi chieu hop A1:AC2 viet thang")
+        XCTAssertEqual(calc(e, "=COUNT(A1:AC2)"), .number(31), "COUNT : doi chieu hop A1:AC2 viet thang")
+        // IF-nhanh-INDEX trên vùng thường (không tràn).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,INDEX(A1:A5,2),0):B2)"), .number(6),
+                       "SUM : IF-nhanh INDEX vung thuong dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,INDEX(A1:A5,2),0):B2)"), .number(2),
+                       "COUNT : IF-nhanh INDEX vung thuong dau mut trai")
+        // Đầu mút phải là tràn 1 ô (AD1# = {6}) — hộp bao vẫn lấy cả
+        // đầu trái AC1:AC5 nên hộp là AC1:AD5 (SUM 21), không phải AC1:AD1.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,INDEX(AC1#,0,1),0):AD1#)"), .number(21),
+                       "SUM : IF-nhanh INDEX tran den tran 1 o")
+        // CSE: hộp AC1:AD5 trải đúng giá trị tràn.
+        XCTAssertEqual(cse(e, "=IF(TRUE,INDEX(AC1#,0,1),0):AD5", "H1:I5"),
+                       [.number(2), .number(6), .number(4), .empty, .string("t"), .empty,
+                        .number(4), .empty, .number(5), .empty],
+                       "CSE : IF-nhanh INDEX tran")
+        // Lỗi lan nguyên vẹn: INDEX vượt lưới → #REF!; điều kiện lỗi →
+        // #DIV/0!; IF 2 đối số FALSE → FALSE, không phải tham chiếu → #VALUE!.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,INDEX(AC1#,9,1),0):AD5)"), .error("#REF!"),
+                       "SUM : IF-nhanh INDEX vuot luoi #REF!")
+        XCTAssertEqual(calc(e, "=SUM(IF(1/0,INDEX(AC1#,0,1),0):AD5)"), .error("#DIV/0!"),
+                       "SUM : IF-nhanh dieu kien loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,INDEX(AC1#,0,1)):AD5)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh khong nhanh FALSE #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,INDEX(AC1#,0,1),\"x\"):AD5)"), .number(21),
+                       "SUM : IF-nhanh nhanh kia khong duoc cham")
+    }
+
+    // MARK: M7 lát 208 — `:` qua IF-nhanh-OFFSET trực tiếp: đầu mút `:`
+    // là IF/IFS/SWITCH/CHOOSE mà nhánh được chọn là OFFSET trên vùng
+    // thường (trực tiếp, lồng IF, hay qua tên có công thức OFFSET /
+    // nhánh IF-OFFSET).
+    // Excel 365: trong ngữ cảnh tham chiếu, IF trả nguyên tham chiếu của
+    // nhánh được chọn nên `:` lập được vùng như OFFSET trần.
+    // Engine cũ: `ifScalarCond` (lát 117, "IF-nhanh") trải `.ref` của
+    // OFFSET thành `.array` nên `rangeEndpoint` ở đường `eval` cuối
+    // không thấy tham chiếu → #VALUE!; `spillRange` cũng nil vì
+    // `branchOffsetWindow` chỉ theo OFFSET trên tràn. Lát này dạy
+    // `rangeEndpoint` theo đầu mút OFFSET của nhánh được chọn qua
+    // `branchOffsetEndpoint` (mới): OFFSET trên vùng thường đi đường
+    // `eval` thường (trả `.ref`), OFFSET trên tràn đã bắt ở `spillRange`
+    // trên nên nhánh này chỉ chạy khi đường đó nil.
+    // Dữ liệu: trendSpillEngine — AC1# = {2;4;"t";4;5}; AD1 = 6;
+    // A1:A5 = 1..5; B1:B5 = {2;4;5;4;5}; C1:C5 = 1..5.
+    // Tính tay: OFFSET(A1:A5,1,0) = A2:A6 → hộp A2:B6 SUM 32, COUNT 8;
+    // OFFSET(A1:A5,1,0,1,1) = A2 → hộp A2:B2 SUM 6, COUNT 2;
+    // OFFSET(A1:A5,0,1,3,1) = B1:B3 → hộp B1:C3 SUM 17, COUNT 6;
+    // A1:OFFSET(A1:A5,1,0) = hộp A1:A6 SUM 15, COUNT 5;
+    // A1:OFFSET(B1:B5,1,0,2,1) = hộp A1:B3 SUM 17, COUNT 6;
+    // OFFSET(B2:B5,-1,0) = B1:B4 → hộp B1:C4 SUM 25, COUNT 8;
+    // OFFSET(AC1#,1,0) = AC2:AC5 → hộp AC2:AD5 SUM 13, COUNT 3.
+    func testSlice208ColonThroughFastIfOffset() throws {
+        let e = trendSpillEngine()
+        e.defineNameExpression("OffPlain", expr: try FormulaParser.parse("OFFSET(A1:A5,1,0)"))
+        e.defineNameExpression("OffIf", expr: try FormulaParser.parse("IF(TRUE,OFFSET(A1:A5,1,0),0)"))
+        // Đầu mút trái là IF(TRUE, OFFSET(vùng thường), 0).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(A1:A5,1,0),0):B2)"), .number(32),
+                       "SUM : IF-nhanh OFFSET vung thuong dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,OFFSET(A1:A5,1,0),0):B2)"), .number(8),
+                       "COUNT : IF-nhanh OFFSET vung thuong dau mut trai")
+        // Nhánh FALSE được chọn.
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,0,OFFSET(A1:A5,1,0)):B2)"), .number(32),
+                       "SUM : IF-nhanh OFFSET vung thuong nhanh FALSE")
+        // IFS / SWITCH / CHOOSE chọn OFFSET.
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,OFFSET(A1:A5,1,0)):B2)"), .number(32),
+                       "SUM : IFS chon OFFSET vung thuong dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(SWITCH(1,1,OFFSET(A1:A5,1,0),0):B2)"), .number(32),
+                       "SUM : SWITCH chon OFFSET vung thuong dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,OFFSET(A1:A5,1,0),0):B2)"), .number(32),
+                       "SUM : CHOOSE chon OFFSET vung thuong dau mut trai")
+        // IF lồng nhau.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,IF(TRUE,OFFSET(A1:A5,1,0),0),0):B2)"), .number(32),
+                       "SUM : IF long nhau chon OFFSET vung thuong")
+        // Nhánh là tên có công thức OFFSET trên vùng thường.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OffPlain,0):B2)"), .number(32),
+                       "SUM : IF-nhanh ten OFFSET vung thuong dau mut trai")
+        // Nhánh là tên có công thức là IF-nhanh-OFFSET.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OffIf,0):B2)"), .number(32),
+                       "SUM : IF-nhanh ten IF-OFFSET dau mut trai")
+        // Tên có công thức IF-nhanh-OFFSET làm đầu mút trần.
+        XCTAssertEqual(calc(e, "=SUM(OffIf:B2)"), .number(32),
+                       "SUM : ten IF-OFFSET lam dau mut trai")
+        // OFFSET chọn một ô / cửa sổ hẹp của vùng thường.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(A1:A5,1,0,1,1),0):B2)"), .number(6),
+                       "SUM : IF-nhanh OFFSET chon mot o vung thuong")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,OFFSET(A1:A5,1,0,1,1),0):B2)"), .number(2),
+                       "COUNT : IF-nhanh OFFSET chon mot o vung thuong")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(A1:A5,0,1,3,1),0):C3)"), .number(17),
+                       "SUM : IF-nhanh OFFSET cua so hep vung thuong")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,OFFSET(A1:A5,0,1,3,1),0):C3)"), .number(6),
+                       "COUNT : IF-nhanh OFFSET cua so hep vung thuong")
+        // Đầu mút phải là IF-nhanh-OFFSET.
+        XCTAssertEqual(calc(e, "=SUM(A1:IF(TRUE,OFFSET(A1:A5,1,0),0))"), .number(15),
+                       "SUM : IF-nhanh OFFSET vung thuong dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(A1:IF(TRUE,OFFSET(A1:A5,1,0),0))"), .number(5),
+                       "COUNT : IF-nhanh OFFSET vung thuong dau mut phai")
+        XCTAssertEqual(calc(e, "=SUM(A1:IF(TRUE,OFFSET(B1:B5,1,0,2,1),0))"), .number(17),
+                       "SUM : IF-nhanh OFFSET hep dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(A1:IF(TRUE,OFFSET(B1:B5,1,0,2,1),0))"), .number(6),
+                       "COUNT : IF-nhanh OFFSET hep dau mut phai")
+        // OFFSET dịch ngược (âm) trên vùng thường.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(B2:B5,-1,0),0):C2)"), .number(25),
+                       "SUM : IF-nhanh OFFSET dich am vung thuong")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,OFFSET(B2:B5,-1,0),0):C2)"), .number(8),
+                       "COUNT : IF-nhanh OFFSET dich am vung thuong")
+        // CSE: hộp A2:B6 trải đúng giá trị vùng thường.
+        XCTAssertEqual(cse(e, "=IF(TRUE,OFFSET(A1:A5,1,0),0):B2", "H1:I5"),
+                       [.number(2), .number(4), .number(3), .number(5), .number(4), .number(4),
+                        .number(5), .number(5), .empty, .empty],
+                       "CSE : IF-nhanh OFFSET vung thuong")
+        // Bảo vệ: OFFSET trên tràn qua nhánh IF vẫn đi đường spillRange
+        // cũ (lát 203) — hộp AC2:AD5 SUM 13, COUNT 3.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(AC1#,1,0),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh OFFSET tran bao ve duong cu")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,OFFSET(AC1#,1,0),0):AD5)"), .number(3),
+                       "COUNT : IF-nhanh OFFSET tran bao ve duong cu")
+        // Lỗi lan nguyên vẹn: OFFSET dịch ra khỏi bảng → #REF!; điều kiện
+        // lỗi → #DIV/0!; cao 0 → #VALUE!; IF 2 đối số FALSE → FALSE, không
+        // phải tham chiếu → #VALUE!; CHOOSE vượt chỉ số → #VALUE!.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(A1:A5,0,-1),0):B2)"), .error("#REF!"),
+                       "SUM : IF-nhanh OFFSET dich ra khoi bang #REF!")
+        XCTAssertEqual(calc(e, "=SUM(IF(1/0,OFFSET(A1:A5,1,0),0):B2)"), .error("#DIV/0!"),
+                       "SUM : IF-nhanh dieu kien loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(A1:A5,1,0,0,1),0):B2)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh OFFSET cao 0 #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,OFFSET(A1:A5,1,0)):B2)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh khong nhanh FALSE #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(3,OFFSET(A1:A5,1,0),0):B2)"), .error("#VALUE!"),
+                       "SUM : CHOOSE vuot chi so #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(A1:A5,1,0),1/0):B2)"), .number(32),
+                       "SUM : IF-nhanh nhanh kia khong duoc cham")
+    }
+
+    // MARK: M7 lát 209 — `:` qua IF-nhanh-VÙNG-TRỰC-TIẾP: đầu mút `:`
+    // là IF/IFS/SWITCH/CHOOSE mà nhánh được chọn là một vùng viết
+    // thẳng (A2:A6), một ô (A2), hay một tên/biến giữ tham chiếu
+    // (tên = vùng trần, tên = IF-nhánh-vùng, biến LET/LAMBDA giữ
+    // OFFSET/vùng trên vùng thường).
+    // Excel 365: trong ngữ cảnh tham chiếu, IF trả nguyên tham chiếu của
+    // nhánh được chọn nên `:` lập được vùng như vùng viết thẳng.
+    // Engine cũ: `ifScalarCond` (lát 117, "IF-nhanh") trải `.ref` của
+    // nhánh thành `.array` nên `rangeEndpoint` ở đường `eval` cuối
+    // không thấy tham chiếu → #VALUE!; `spillRange` cũng nil vì nhánh
+    // không phải tràn, `branchIndexEndpoint`/`branchOffsetEndpoint`
+    // cũng nil vì nhánh không phải INDEX/OFFSET. Lát này dạy
+    // `rangeEndpoint` theo đầu mút vùng của nhánh được chọn qua
+    // `branchRangeEndpoint` (mới): vùng/ô viết thẳng đi đường
+    // `rangeEndpoint` (đường `eval` cuối trả `.ref`); tên giữ vùng theo
+    // qua `context.definedNameExpr`; biến LET/LAMBDA giữ tham chiếu
+    // theo qua `env` (giá trị đã tính là `.ref`).
+    // Dữ liệu: trendSpillEngine — A1:A5 = 1..5; B1:B5 = {2;4;5;4;5};
+    // C1:C5 = 1..5; AC1# = {2;4;"t";4;5}; AD1 = 6.
+    // Tính tay: A2:A6 → hộp A2:B6 SUM 32, COUNT 8; A2 → hộp A2:B2
+    // SUM 6, COUNT 2; A1:A2:A6 = hộp A1:A6 SUM 15, COUNT 5.
+    func testSlice209ColonThroughFastIfRange() throws {
+        let e = trendSpillEngine()
+        e.defineNameExpression("Rng", expr: try FormulaParser.parse("A2:A6"))
+        e.defineNameExpression("RngIf", expr: try FormulaParser.parse("IF(TRUE,A2:A6,0)"))
+        e.defineNameExpression("RngLocal", localSheet: "Data", expr: try FormulaParser.parse("A2:A6"))
+        // Đầu mút trái là IF(TRUE, vùng viết thẳng, 0).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,A2:A6,0):B2)"), .number(32),
+                       "SUM : IF-nhanh vung thang dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,A2:A6,0):B2)"), .number(8),
+                       "COUNT : IF-nhanh vung thang dau mut trai")
+        // Nhánh FALSE được chọn.
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,0,A2:A6):B2)"), .number(32),
+                       "SUM : IF-nhanh vung thang nhanh FALSE")
+        // IFS / SWITCH / CHOOSE chọn vùng thẳng.
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,A2:A6):B2)"), .number(32),
+                       "SUM : IFS chon vung thang dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(SWITCH(1,1,A2:A6,0):B2)"), .number(32),
+                       "SUM : SWITCH chon vung thang dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,A2:A6,0):B2)"), .number(32),
+                       "SUM : CHOOSE chon vung thang dau mut trai")
+        // IF lồng nhau.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,IF(TRUE,A2:A6,0),0):B2)"), .number(32),
+                       "SUM : IF long nhau chon vung thang")
+        // Nhánh là tên có công thức là vùng trần / IF-nhánh-vùng.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,Rng,0):B2)"), .number(32),
+                       "SUM : IF-nhanh ten vung tran dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,RngIf,0):B2)"), .number(32),
+                       "SUM : IF-nhanh ten IF-vung dau mut trai")
+        // Tên có công thức IF-nhánh-vùng / vùng trần làm đầu mút trần.
+        XCTAssertEqual(calc(e, "=SUM(RngIf:B2)"), .number(32),
+                       "SUM : ten IF-vung lam dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(Rng:B2)"), .number(32),
+                       "SUM : ten vung tran lam dau mut trai")
+        // Tên có định rõ sheet giữ vùng trần.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,Data!RngLocal,0):B2)"), .number(32),
+                       "SUM : IF-nhanh ten sheet-vung dau mut trai")
+        // Nhánh là một ô.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,A2,0):B2)"), .number(6),
+                       "SUM : IF-nhanh mot o dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,A2,0):B2)"), .number(2),
+                       "COUNT : IF-nhanh mot o dau mut trai")
+        // Đầu mút phải là IF-nhanh-vùng / tên vùng.
+        XCTAssertEqual(calc(e, "=SUM(A1:IF(TRUE,A2:A6,0))"), .number(15),
+                       "SUM : IF-nhanh vung thang dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(A1:IF(TRUE,A2:A6,0))"), .number(5),
+                       "COUNT : IF-nhanh vung thang dau mut phai")
+        XCTAssertEqual(calc(e, "=SUM(A1:IF(TRUE,Rng,0))"), .number(15),
+                       "SUM : IF-nhanh ten vung dau mut phai")
+        // Biến LET giữ OFFSET / vùng trên vùng thường.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,OFFSET(A1:A5,1,0),IF(TRUE,v,0)):B2)"), .number(32),
+                       "SUM : LET giu OFFSET qua IF-nhanh")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,A2:A6,IF(TRUE,v,0)):B2)"), .number(32),
+                       "SUM : LET giu vung qua IF-nhanh")
+        // Tham số LAMBDA giữ vùng.
+        XCTAssertEqual(calc(e, "=SUM(LAMBDA(v,IF(TRUE,v,0):B2)(A2:A6))"), .number(32),
+                       "SUM : LAMBDA giu vung qua IF-nhanh")
+        // Bảo vệ: IFS/SWITCH/CHOOSE chọn OFFSET trên tràn vẫn đi đường
+        // spillRange cũ (lát 203) — hộp AC2:AD5 SUM 13, COUNT 3.
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,OFFSET(AC1#,1,0)):AD5)"), .number(13),
+                       "SUM : IFS chon OFFSET tran bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(SWITCH(1,1,OFFSET(AC1#,1,0),0):AD5)"), .number(13),
+                       "SUM : SWITCH chon OFFSET tran bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,OFFSET(AC1#,1,0),0):AD5)"), .number(13),
+                       "SUM : CHOOSE chon OFFSET tran bao ve duong cu")
+        // Hai đầu mút đều là IF-nhanh-OFFSET.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(A1:A5,1,0),0):IF(TRUE,OFFSET(B1:B5,1,0),0))"), .number(32),
+                       "SUM : hai dau mut IF-nhanh-OFFSET")
+        // CSE: hộp A2:B6 trải đúng giá trị vùng thường.
+        XCTAssertEqual(cse(e, "=IF(TRUE,A2:A6,0):B2", "H1:I5"),
+                       [.number(2), .number(4), .number(3), .number(5), .number(4), .number(4),
+                        .number(5), .number(5), .empty, .empty],
+                       "CSE : IF-nhanh vung thang")
+        // Lỗi lan nguyên vẹn: điều kiện lỗi → #DIV/0!; IF 2 đối số FALSE
+        // → FALSE, không phải tham chiếu → #VALUE!; CHOOSE vượt chỉ số →
+        // #VALUE!; nhánh được chọn là số → #VALUE!; nhánh kia không được
+        // chạm (dù lỗi).
+        XCTAssertEqual(calc(e, "=SUM(IF(1/0,A2:A6,0):B2)"), .error("#DIV/0!"),
+                       "SUM : IF-nhanh dieu kien loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,A2:A6):B2)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh khong nhanh FALSE #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(3,A2:A6,0):B2)"), .error("#VALUE!"),
+                       "SUM : CHOOSE vuot chi so #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,0,A2:A6):B2)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh nhanh duoc chon la so #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,A2:A6,1/0):B2)"), .number(32),
+                       "SUM : IF-nhanh nhanh kia khong duoc cham")
+    }
+
+    // MARK: M7 lát 210 — `:` mà đầu mút là biến LET/LAMBDA giữ vùng tràn:
+    // đầu mút `:` là LET mà biến giữ tràn (trực tiếp, qua IF/IFS/SWITCH/
+    // CHOOSE chọn nhánh tràn, qua INDIRECT("AC1#"), hay cửa sổ OFFSET/
+    // INDEX trên tràn), hoặc tham số LAMBDA giữ tràn dùng trong thân.
+    // Excel 365: biến giữ tham chiếu tràn thì `:` lập được vùng như tràn
+    // viết thẳng. Engine cũ: `letEndpoint` (lát 209) chỉ gán `sub.env`
+    // mà KHÔNG ghi neo tràn song song như `letCall` (lát 114/200/203)
+    // nên `spillRange` của biến trả nil, `eval` của biến trả `.array`
+    // chứ không phải `.ref` → #VALUE!. Lát này dạy `letEndpoint` ghi
+    // neo/cửa sổ của giá trị gán như `letCall` (spillAnchors,
+    // spillWindows, spillAnchors3D...), và dạy `rangeEndpoint` theo
+    // LAMBDA gọi trực tiếp làm đầu mút qua `lambdaEndpoint` (mới).
+    // Dữ liệu: trendSpillEngine — A1:A5 = 1..5; B1:B5 = {2;4;5;4;5};
+    // AC1# = {2;4;"t";4;5}; AD1# = {6} (1 ô); AE1# = =B1:B5.
+    // Tính tay: hộp AC1:AD5 SUM 21 (2+4+4+5+6, bỏ "t"), COUNT 5;
+    // hộp AC1:AD1 SUM 8, COUNT 2; hộp AC1:AC5 SUM 15, COUNT 4;
+    // cửa sổ OFFSET(AC1#,1,0) = AC2:AC5, hộp AC2:AD5 SUM 13, COUNT 3;
+    // hộp AE1:AD5 SUM 26, COUNT 6.
+    func testSlice210ColonThroughLetLambdaHoldingSpill() throws {
+        let e = trendSpillEngine()
+        // Đầu mút trái là LET mà biến giữ tràn trực tiếp.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,v):AD5)"), .number(21),
+                       "SUM : LET giu tran dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(LET(v,AC1#,v):AD5)"), .number(5),
+                       "COUNT : LET giu tran dau mut trai")
+        // Thân LET là IF/IFS/SWITCH/CHOOSE chọn biến giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,IF(TRUE,v,0)):AD5)"), .number(21),
+                       "SUM : LET giu tran qua IF-nhanh")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,IF(FALSE,0,v)):AD5)"), .number(21),
+                       "SUM : LET giu tran qua IF-nhanh FALSE")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,IFS(TRUE,v)):AD5)"), .number(21),
+                       "SUM : LET giu tran qua IFS")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,SWITCH(1,1,v,0)):AD5)"), .number(21),
+                       "SUM : LET giu tran qua SWITCH")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,CHOOSE(1,v,0)):AD5)"), .number(21),
+                       "SUM : LET giu tran qua CHOOSE")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,IF(TRUE,IF(TRUE,v,0),0)):AD5)"), .number(21),
+                       "SUM : LET giu tran qua IF long nhau")
+        // Đầu mút phải là LET giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(AC1:LET(v,AD1#,v))"), .number(8),
+                       "SUM : LET giu tran dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(AC1:LET(v,AD1#,v))"), .number(2),
+                       "COUNT : LET giu tran dau mut phai")
+        XCTAssertEqual(calc(e, "=SUM(AC1:LET(v,AC1#,v))"), .number(15),
+                       "SUM : LET giu tran cung neo dau mut phai")
+        // Hai đầu mút đều là LET giữ tràn — hộp bao của AC1:AC5 với AD1
+        // là AC1:AD5 (như AC1#:AD1) nên SUM 21, COUNT 5.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,v):LET(w,AD1#,w))"), .number(21),
+                       "SUM : hai dau mut LET giu tran")
+        XCTAssertEqual(calc(e, "=COUNT(LET(v,AC1#,v):LET(w,AD1#,w))"), .number(5),
+                       "COUNT : hai dau mut LET giu tran")
+        // LET giữ cửa sổ OFFSET / INDEX trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,OFFSET(AC1#,1,0),v):AD5)"), .number(13),
+                       "SUM : LET giu OFFSET tren tran")
+        XCTAssertEqual(calc(e, "=COUNT(LET(v,OFFSET(AC1#,1,0),v):AD5)"), .number(3),
+                       "COUNT : LET giu OFFSET tren tran")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,INDEX(AC1#,0,1),v):AD5)"), .number(21),
+                       "SUM : LET giu INDEX cot tran")
+        // Giá trị gán là nhánh IF chọn tràn / INDIRECT("AC1#").
+        XCTAssertEqual(calc(e, "=SUM(LET(v,IF(TRUE,AC1#,0),v):AD5)"), .number(21),
+                       "SUM : LET gan IF-nhanh tran")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,INDIRECT(\"AC1#\"),v):AD5)"), .number(21),
+                       "SUM : LET gan INDIRECT tran")
+        // Tràn trỏ vùng thường (=B1:B5) qua LET.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AE1#,v):AD5)"), .number(26),
+                       "SUM : LET giu tran tro vung")
+        // Tham số LAMBDA giữ tràn dùng trong thân.
+        XCTAssertEqual(calc(e, "=SUM(LAMBDA(v,v:AD5)(AC1#))"), .number(21),
+                       "SUM : LAMBDA giu tran trong than")
+        XCTAssertEqual(calc(e, "=SUM(LAMBDA(v,IF(TRUE,v,0):AD5)(AC1#))"), .number(21),
+                       "SUM : LAMBDA giu tran qua IF-nhanh")
+        // Lời gọi LAMBDA trả biến giữ tràn làm đầu mút phải.
+        XCTAssertEqual(calc(e, "=SUM(AC1:LAMBDA(v,v)(AD1#))"), .number(8),
+                       "SUM : LAMBDA tra tran dau mut phai")
+        // CSE: hộp AC1:AD5 trải đúng giá trị tràn (kể cả ô chữ "t").
+        XCTAssertEqual(cse(e, "=LET(v,AC1#,v):AD5", "H1:I5"),
+                       [.number(2), .number(6), .number(4), .empty, .string("t"), .empty,
+                        .number(4), .empty, .number(5), .empty],
+                       "CSE : LET giu tran")
+        // Lỗi lan nguyên vẹn: giá trị gán lỗi → #DIV/0!; điều kiện thân
+        // lỗi → #DIV/0!; nhánh được chọn của thân lỗi → #DIV/0!; biến
+        // giữ vô hướng → #VALUE!; LET sai số đối số → #VALUE!.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,1/0,v):AD5)"), .error("#DIV/0!"),
+                       "SUM : LET giu tran gia tri gan loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,IF(1/0,v,0)):AD5)"), .error("#DIV/0!"),
+                       "SUM : LET giu tran dieu kien than loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,IF(TRUE,1/0,0)):AD5)"), .error("#DIV/0!"),
+                       "SUM : LET giu tran nhanh than loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,5,v):AD5)"), .error("#VALUE!"),
+                       "SUM : LET giu vo huong #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#):AD5)"), .error("#VALUE!"),
+                       "SUM : LET sai so doi so #VALUE!")
+        // Bảo vệ: LET giữ vùng thường vẫn đi đường cũ (lát 209) —
+        // hộp A2:B6 SUM 32; tràn trực tiếp / IF-nhánh-tràn trực tiếp
+        // vẫn đi đường spillRange cũ (lát 119/202) — hộp AC1:AD5 SUM 21.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,A2:A6,v):B2)"), .number(32),
+                       "SUM : LET giu vung thuong bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(AC1#:AD5)"), .number(21),
+                       "SUM : tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,AC1#,0):AD5)"), .number(21),
+                       "SUM : IF-nhanh tran truc tiep bao ve duong cu")
+    }
+
+    // MARK: M7 lát 211 — `:` qua IF-nhanh-LET/LAMBDA giữ tham chiếu:
+    // đầu mút `:` là IF/IFS/SWITCH/CHOOSE mà nhánh được chọn là LET mà
+    // biến giữ tràn (trực tiếp, qua tên có công thức tràn, lồng LET,
+    // hay thân là nhánh chọn biến), hoặc lời gọi LAMBDA trả tràn; và
+    // đầu mút là LET mà giá trị gán là lời gọi LAMBDA trả tràn. Cùng
+    // họ: nhánh chọn LET/LAMBDA giữ vùng thường (A2:A6) cũng lập được
+    // vùng như vùng viết thẳng.
+    // Excel 365: trong ngữ cảnh tham chiếu, IF trả nguyên tham chiếu của
+    // nhánh được chọn nên `:` lập được vùng như tràn/vùng viết thẳng.
+    // Engine cũ: `branchSpillAnchor` (lát 200) chỉ theo nhánh là tràn
+    // trực tiếp / INDIRECT / tên giữ tràn (`spillAnchor` chỉ đọc
+    // `spillAnchors`, không theo tên có công thức tràn qua `spillExpr`,
+    // không theo LET hay lời gọi LAMBDA) nên `spillRange` của nhánh
+    // LET/LAMBDA trả nil, `ifScalarCond` (lát 117, "IF-nhanh") trải
+    // `.ref` thành `.array` → #VALUE!; `letEndpoint` (lát 210) gán
+    // biến bằng lời gọi LAMBDA cũng ghi neo nil vì cùng hàm; CHOOSE đi
+    // đường riêng `chooseSpillInner` (chỉ neo trực tiếp / tên /
+    // INDIRECT / CHOOSE lồng nhau) nên CHOOSE chọn LET cũng #VALUE!;
+    // `branchRangeEndpoint` (lát 209) cũng không theo LET/LAMBDA nên
+    // nhánh chọn LET giữ vùng thường cũng #VALUE!. Lát này dạy
+    // `branchSpillAnchor` theo LET (gán biến như `letEndpoint` rồi theo
+    // neo của thân) và lời gọi LAMBDA (ràng buộc tham số như
+    // `lambdaEndpoint` rồi theo neo của thân), theo tên có công thức
+    // tràn qua `spillExpr`/`spillAnchorCell`, và dạy `spillRange`
+    // (nhánh CHOOSE) thử neo của nhánh được chọn qua hàm này trước khi
+    // rơi xuống cửa sổ OFFSET; dạy `branchRangeEndpoint` theo LET/
+    // LAMBDA trả vùng thường theo cùng mẫu.
+    // Dữ liệu: trendSpillEngine — A1:A5 = 1..5; B1:B5 = {2;4;5;4;5};
+    // AC1# = {2;4;"t";4;5}; AD1# = {6} (1 ô); R1# = {2;3;4;5;6}.
+    // Tính tay: hộp AC1:AD5 SUM 21 (2+4+4+5+6, bỏ "t"), COUNT 5;
+    // hộp AC1:AD1 SUM 8, COUNT 2; hộp A2:B6 SUM 32, COUNT 8;
+    // FILTER(R1#,R1#>3) = {4;5;6} → hộp AG1:AH3 SUM 15.
+    // Giới hạn còn lại: nhánh chọn LET giữ CỬA SỔ OFFSET trên tràn
+    // (vd. IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):AD5 — Excel cho hộp
+    // AC2:AD5 SUM 13) vẫn #VALUE! — cửa sổ không có neo đơn nên
+    // `branchSpillAnchor` không theo được; để lát sau (đường
+    // `branchOffsetWindow` qua LET).
+    func testSlice211ColonThroughFastIfLetLambda() throws {
+        let e = trendSpillEngine()
+        // Đầu mút trái là IF(TRUE, LET giữ tràn, 0).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,AC1#,v),0):AD5)"), .number(21),
+                       "SUM : IF-nhanh LET giu tran dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,LET(v,AC1#,v),0):AD5)"), .number(5),
+                       "COUNT : IF-nhanh LET giu tran dau mut trai")
+        // Nhánh FALSE được chọn.
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,0,LET(v,AC1#,v)):AD5)"), .number(21),
+                       "SUM : IF-nhanh LET giu tran nhanh FALSE")
+        // IFS / SWITCH / CHOOSE chọn LET giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,LET(v,AC1#,v)):AD5)"), .number(21),
+                       "SUM : IFS chon LET giu tran dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(SWITCH(1,1,LET(v,AC1#,v),0):AD5)"), .number(21),
+                       "SUM : SWITCH chon LET giu tran dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,LET(v,AC1#,v),0):AD5)"), .number(21),
+                       "SUM : CHOOSE chon LET giu tran dau mut trai")
+        // Nhánh là lời gọi LAMBDA trả tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,v)(AC1#),0):AD5)"), .number(21),
+                       "SUM : IF-nhanh LAMBDA tra tran dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,LAMBDA(v,v)(AC1#)):AD5)"), .number(21),
+                       "SUM : IFS chon LAMBDA tra tran dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,LAMBDA(v,v)(AC1#),0):AD5)"), .number(21),
+                       "SUM : CHOOSE chon LAMBDA tra tran dau mut trai")
+        // IF lồng nhau chọn LET giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,IF(TRUE,LET(v,AC1#,v),0),0):AD5)"), .number(21),
+                       "SUM : IF long nhau chon LET giu tran")
+        // Thân LET là IF-nhánh chọn biến giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,AC1#,IF(TRUE,v,0)),0):AD5)"), .number(21),
+                       "SUM : LET than IF-nhanh qua IF-nhanh")
+        // Thân LAMBDA là IF-nhánh chọn tham số giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,IF(TRUE,v,0))(AC1#),0):AD5)"), .number(21),
+                       "SUM : LAMBDA than IF-nhanh qua IF-nhanh")
+        // LET lồng nhau: giá trị gán là LET giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,LET(w,AC1#,w),v),0):AD5)"), .number(21),
+                       "SUM : IF-nhanh LET long nhau giu tran")
+        // LET gán bằng lời gọi LAMBDA trả tràn (trực tiếp / thân IF-nhánh).
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(AC1#),v):AD5)"), .number(21),
+                       "SUM : LET gan LAMBDA tra tran dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(AC1#),IF(TRUE,v,0)):AD5)"), .number(21),
+                       "SUM : LET gan LAMBDA tra tran than IF-nhanh")
+        // LET gán bằng tên có công thức tràn (SpNm =AC1#).
+        e.defineNameExpression("SpNm", expr: try FormulaParser.parse("AC1#"))
+        XCTAssertEqual(calc(e, "=SUM(LET(v,SpNm,v):AD5)"), .number(21),
+                       "SUM : LET gan ten tran dau mut trai")
+        // Đầu mút phải là IF-nhanh-LET / CHOOSE-LET giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(AC1:IF(TRUE,LET(v,AD1#,v),0))"), .number(8),
+                       "SUM : IF-nhanh LET giu tran dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(AC1:IF(TRUE,LET(v,AD1#,v),0))"), .number(2),
+                       "COUNT : IF-nhanh LET giu tran dau mut phai")
+        XCTAssertEqual(calc(e, "=SUM(AC1:CHOOSE(1,LET(v,AD1#,v),0))"), .number(8),
+                       "SUM : CHOOSE LET giu tran dau mut phai")
+        XCTAssertEqual(calc(e, "=SUM(AC1:LET(v,LAMBDA(w,w)(AD1#),v))"), .number(8),
+                       "SUM : LET gan LAMBDA tra tran dau mut phai")
+        // Hai đầu mút đều là IF-nhanh-LET giữ tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,AC1#,v),0):IF(TRUE,LET(w,AD1#,w),0))"), .number(21),
+                       "SUM : hai dau mut IF-nhanh LET giu tran")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,LET(v,AC1#,v),0):IF(TRUE,LET(w,AD1#,w),0))"), .number(5),
+                       "COUNT : hai dau mut IF-nhanh LET giu tran")
+        // Nhánh chọn LET/LAMBDA giữ vùng thường.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,A2:A6,v),0):B2)"), .number(32),
+                       "SUM : IF-nhanh LET giu vung thuong dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,LET(v,A2:A6,v),0):B2)"), .number(8),
+                       "COUNT : IF-nhanh LET giu vung thuong dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,v)(A2:A6),0):B2)"), .number(32),
+                       "SUM : IF-nhanh LAMBDA tra vung thuong dau mut trai")
+        // CSE: hộp AC1:AD5 trải đúng giá trị tràn (kể cả ô chữ "t").
+        XCTAssertEqual(cse(e, "=IF(TRUE,LET(v,AC1#,v),0):AD5", "H1:I5"),
+                       [.number(2), .number(6), .number(4), .empty, .string("t"), .empty,
+                        .number(4), .empty, .number(5), .empty],
+                       "CSE : IF-nhanh LET giu tran")
+        // Lỗi lan nguyên vẹn: giá trị gán LET lỗi → #DIV/0!; điều kiện
+        // nhánh lỗi → #DIV/0!; biến giữ vô hướng → #VALUE!; đối số
+        // LAMBDA lỗi → #DIV/0!; LAMBDA thừa đối số → #VALUE!; IF 2 đối
+        // số FALSE → FALSE, không phải tham chiếu → #VALUE!; CHOOSE
+        // vượt chỉ số → #VALUE!; LET gán LAMBDA lỗi → #DIV/0!; neo bị
+        // chặn tràn → #SPILL!.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,1/0,v),0):AD5)"), .error("#DIV/0!"),
+                       "SUM : IF-nhanh LET gan loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(IF(1/0,LET(v,AC1#,v),0):AD5)"), .error("#DIV/0!"),
+                       "SUM : IF-nhanh dieu kien loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,5,v),0):AD5)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh LET giu vo huong #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,v)(1/0),0):AD5)"), .error("#DIV/0!"),
+                       "SUM : IF-nhanh LAMBDA doi so loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,v)(AC1#,AD1#),0):AD5)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh LAMBDA thua doi so #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,LET(v,AC1#,v)):AD5)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh khong nhanh FALSE #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(3,LET(v,AC1#,v),0):AD5)"), .error("#VALUE!"),
+                       "SUM : CHOOSE vuot chi so #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(1/0),v):AD5)"), .error("#DIV/0!"),
+                       "SUM : LET gan LAMBDA doi so loi #DIV/0!")
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,AH1#,v),0):AD5)"), .error("#SPILL!"),
+                       "SUM : IF-nhanh LET neo bi chan #SPILL!")
+        // Bảo vệ: IFS/SWITCH/CHOOSE chọn tràn trực tiếp vẫn đi đường cũ
+        // (lát 119/202) — hộp AC1:AD5 SUM 21; tràn trực tiếp / LET giữ
+        // tràn trực tiếp / IF-nhánh-tràn trực tiếp vẫn đúng (lát 210);
+        // hàm mảng động trần vẫn #VALUE! như Excel (không phải tham
+        // chiếu); neo tràn mà công thức là FILTER vẫn đúng qua neo ô.
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,AC1#):AD5)"), .number(21),
+                       "SUM : IFS chon tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,AC1#):AD5)"), .number(21),
+                       "SUM : CHOOSE chon tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(AC1#:AD5)"), .number(21),
+                       "SUM : tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,v):AD5)"), .number(21),
+                       "SUM : LET giu tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,AC1#,0):AD5)"), .number(21),
+                       "SUM : IF-nhanh tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(SEQUENCE(2,2,1,1):B2)"), .error("#VALUE!"),
+                       "SUM : ham mang dong tran #VALUE! nhu Excel")
+        e.setFormula("=FILTER(R1#,R1#>3)", sheet: "Data", at: "AI1")
+        XCTAssertEqual(calc(e, "=SUM(AI1#:AJ1)"), .number(15),
+                       "SUM : neo tran FILTER bao ve duong cu")
+    }
+
+    // MARK: M7 lát 212 — `:` qua IF-nhanh-LET/LAMBDA giữ cửa sổ OFFSET trên tràn.
+    // Lát 211 dạy `branchSpillAnchor`/`branchRangeEndpoint` theo qua LET/LAMBDA
+    // giữ THAM CHIẾU (tràn trực tiếp / vùng thường) — nhưng cửa sổ OFFSET trên
+    // tràn không có neo đơn nên `branchSpillAnchor` không theo được, còn
+    // `branchOffsetWindow` (lát 203) chỉ biết nhánh là OFFSET viết thẳng rồi rơi
+    // xuống `spillRange(nhánh)` — nhánh là LET/LAMBDA thì `spillRange` trả nil
+    // nên `:` cho #VALUE!. Vd. `IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):AD5`:
+    // Excel cho hộp AC2:AD5 SUM 13, engine cũ #VALUE!. Lát này dạy
+    // `branchOffsetWindow` theo qua LET (gán biến như `letEndpoint`/
+    // `branchSpillAnchor`, thêm đường `branchOffsetWindow` cho giá trị gán là
+    // LET/LAMBDA lồng nhau hay nhánh chọn LET/LAMBDA trả cửa sổ) và qua lời
+    // gọi LAMBDA (ràng buộc tham số như `lambdaEndpoint`/`branchSpillAnchor`),
+    // kể cả thân là IF-nhánh chọn biến hay OFFSET trên biến đã ràng buộc.
+    // Dữ liệu: trendSpillEngine — AC1# = {2;4;"t";4;5}; AD1# = {6} 1 ô;
+    // OFFSET(AC1#,1,0) = AC2:AC5 {4;"t";4;5} → hộp AC2:AD5 SUM 13 COUNT 3;
+    // OFFSET(AD1#,1,0) = AD2 (rỗng); OFFSET(AD1#,0,0) = AD1 {6}.
+    func testSlice212ColonThroughFastIfLetOffsetWindow() throws {
+        let e = trendSpillEngine()
+        // Đầu mút trái là IF(TRUE, LET giữ cửa sổ OFFSET trên tràn, 0).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LET giu cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):AD5)"), .number(3),
+                       "COUNT : IF-nhanh LET giu cua so OFFSET dau mut trai")
+        // Nhánh FALSE được chọn.
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,0,LET(v,OFFSET(AC1#,1,0),v)):AD5)"), .number(13),
+                       "SUM : IF-nhanh LET giu cua so OFFSET nhanh FALSE")
+        // IFS / SWITCH / CHOOSE chọn LET giữ cửa sổ OFFSET trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,LET(v,OFFSET(AC1#,1,0),v)):AD5)"), .number(13),
+                       "SUM : IFS chon LET giu cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(SWITCH(1,1,LET(v,OFFSET(AC1#,1,0),v),0):AD5)"), .number(13),
+                       "SUM : SWITCH chon LET giu cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,LET(v,OFFSET(AC1#,1,0),v),0):AD5)"), .number(13),
+                       "SUM : CHOOSE chon LET giu cua so OFFSET dau mut trai")
+        // Nhánh là lời gọi LAMBDA trả cửa sổ OFFSET trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,v)(OFFSET(AC1#,1,0)),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LAMBDA tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,LAMBDA(v,v)(OFFSET(AC1#,1,0))):AD5)"), .number(13),
+                       "SUM : IFS chon LAMBDA tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,LAMBDA(v,v)(OFFSET(AC1#,1,0)),0):AD5)"), .number(13),
+                       "SUM : CHOOSE chon LAMBDA tra cua so OFFSET dau mut trai")
+        // IF lồng nhau chọn LET giữ cửa sổ OFFSET trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0),0):AD5)"), .number(13),
+                       "SUM : IF long nhau chon LET giu cua so OFFSET")
+        // Thân LET là IF-nhánh chọn biến giữ cửa sổ OFFSET trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AC1#,1,0),IF(TRUE,v,0)),0):AD5)"), .number(13),
+                       "SUM : LET than IF-nhanh qua IF-nhanh")
+        // Thân LAMBDA là IF-nhánh chọn tham số giữ cửa sổ OFFSET trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,IF(TRUE,v,0))(OFFSET(AC1#,1,0)),0):AD5)"), .number(13),
+                       "SUM : LAMBDA than IF-nhanh qua IF-nhanh")
+        // LET lồng nhau: giá trị gán là LET giữ cửa sổ OFFSET trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,LET(w,OFFSET(AC1#,1,0),w),v),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LET long nhau giu cua so OFFSET")
+        // LET gán bằng lời gọi LAMBDA trả cửa sổ OFFSET trên tràn
+        // (trực tiếp / thân IF-nhánh).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LET gan LAMBDA tra cua so OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),IF(TRUE,v,0)),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LET gan LAMBDA tra cua so OFFSET than IF-nhanh")
+        // LET gán bằng tên có công thức OFFSET trên tràn (OffNm).
+        e.defineNameExpression("OffNm", expr: try FormulaParser.parse("OFFSET(AC1#,1,0)"))
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OffNm,v),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LET gan ten OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OffNm,0):AD5)"), .number(13),
+                       "SUM : IF-nhanh ten OFFSET dau mut trai bao ve duong cu")
+        // Thân LET/LAMBDA là OFFSET trên biến/tham số đã ràng buộc.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,AC1#,OFFSET(v,1,0)),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LET than OFFSET tren bien giu tran")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,OFFSET(v,1,0))(AC1#),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LAMBDA than OFFSET tren tham so giu tran")
+        // Đầu mút phải là IF-nhanh-LET giữ cửa sổ OFFSET trên tràn.
+        // OFFSET(AD1#,0,0) = AD1 {6}: hộp AC1:AD1 SUM 8 COUNT 2 (AC1 = 2
+        // nhờ phủ lưới tràn của neo trong hộp, như lát 211).
+        XCTAssertEqual(calc(e, "=SUM(AC1:IF(TRUE,LET(v,OFFSET(AD1#,0,0),v),0))"), .number(8),
+                       "SUM : IF-nhanh LET giu cua so OFFSET dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(AC1:IF(TRUE,LET(v,OFFSET(AD1#,0,0),v),0))"), .number(2),
+                       "COUNT : IF-nhanh LET giu cua so OFFSET dau mut phai")
+        // OFFSET(AD1#,1,0) = AD2 rỗng: hộp AC1:AD2 SUM 12 COUNT 3.
+        XCTAssertEqual(calc(e, "=SUM(AC1:IF(TRUE,LET(v,OFFSET(AD1#,1,0),v),0))"), .number(12),
+                       "SUM : IF-nhanh LET giu cua so OFFSET dich xuong dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(AC1:IF(TRUE,LET(v,OFFSET(AD1#,1,0),v),0))"), .number(3),
+                       "COUNT : IF-nhanh LET giu cua so OFFSET dich xuong dau mut phai")
+        XCTAssertEqual(calc(e, "=SUM(AC1:CHOOSE(1,LET(v,OFFSET(AD1#,1,0),v),0))"), .number(12),
+                       "SUM : CHOOSE LET giu cua so OFFSET dau mut phai")
+        XCTAssertEqual(calc(e, "=SUM(AC1:IF(TRUE,LET(v,LAMBDA(w,w)(OFFSET(AD1#,1,0)),v),0))"), .number(12),
+                       "SUM : IF-nhanh LET gan LAMBDA tra cua so OFFSET dau mut phai")
+        // Hai đầu mút đều là IF-nhanh-LET giữ cửa sổ OFFSET trên tràn.
+        // Trái AC2:AC5 + phải AD1: hộp AC1:AD5 SUM 21 COUNT 5 (AC1 = 2
+        // nhờ phủ lưới tràn của neo trong hộp, như lát 211).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):IF(TRUE,LET(w,OFFSET(AD1#,0,0),w),0))"), .number(21),
+                       "SUM : hai dau mut IF-nhanh LET giu cua so OFFSET")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):IF(TRUE,LET(w,OFFSET(AD1#,0,0),w),0))"), .number(5),
+                       "COUNT : hai dau mut IF-nhanh LET giu cua so OFFSET")
+        // Hai đầu mút cùng cửa sổ dịch xuống 1: hộp AC2:AD5 SUM 13 COUNT 3.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):IF(TRUE,LET(w,OFFSET(AD1#,1,0),w),0))"), .number(13),
+                       "SUM : hai dau mut IF-nhanh LET giu cua so OFFSET dich xuong")
+        XCTAssertEqual(calc(e, "=COUNT(IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):IF(TRUE,LET(w,OFFSET(AD1#,1,0),w),0))"), .number(3),
+                       "COUNT : hai dau mut IF-nhanh LET giu cua so OFFSET dich xuong")
+        // CSE: hộp AC2:AD5 trải đúng giá trị cửa sổ (kể cả ô chữ "t").
+        XCTAssertEqual(cse(e, "=IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),0):AD5", "H1:I4"),
+                       [.number(4), .empty, .string("t"), .empty,
+                        .number(4), .empty, .number(5), .empty],
+                       "CSE : IF-nhanh LET giu cua so OFFSET")
+        // Lỗi lan nguyên vẹn: OFFSET dịch ra khỏi bảng → #REF!; điều
+        // kiện nhánh lỗi → #DIV/0!; cao 0 → #VALUE!; biến giữ vô hướng
+        // → #VALUE!; LET sai số đối số → #VALUE!; OFFSET trong đối số
+        // LAMBDA lỗi → #REF!; CHOOSE vượt chỉ số → #VALUE!; IFS không
+        // nhánh nào khớp → #N/A; SWITCH về mặc định vô hướng → #VALUE!;
+        // neo bị chặn tràn → #SPILL!; nhánh kia không được chạm (1/0 ở
+        // nhánh không chọn không lan).
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AC1#,-1,0),v),0):AD5)"), .error("#REF!"),
+                       "SUM : IF-nhanh LET OFFSET vuot bien #REF!")
+        XCTAssertEqual(calc(e, "=SUM(IF(1/0,LET(v,OFFSET(AC1#,1,0),v),0):AD5)"), .error("#DIV/0!"),
+                       "SUM : IF-nhanh dieu kien loi #DIV/0!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AC1#,1,0,0),v),0):AD5)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh LET OFFSET cao 0 #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,5,v),0):AD5)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh LET giu vo huong #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AC1#,1,0)),0):AD5)"), .error("#VALUE!"),
+                       "SUM : IF-nhanh LET sai so doi so #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LAMBDA(v,v)(OFFSET(AC1#,-1,0)),0):AD5)"), .error("#REF!"),
+                       "SUM : IF-nhanh LAMBDA OFFSET vuot bien #REF!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,LAMBDA(w,w)(OFFSET(AC1#,-1,0)),v),0):AD5)"), .error("#REF!"),
+                       "SUM : IF-nhanh LET gan LAMBDA OFFSET vuot bien #REF!")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(3,LET(v,OFFSET(AC1#,1,0),v),0):AD5)"), .error("#VALUE!"),
+                       "SUM : CHOOSE vuot chi so #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IFS(FALSE,LET(v,OFFSET(AC1#,1,0),v)):AD5)"), .error("#N/A"),
+                       "SUM : IFS khong nhanh nao khop #N/A")
+        XCTAssertEqual(calc(e, "=SUM(SWITCH(2,1,LET(v,OFFSET(AC1#,1,0),v),0):AD5)"), .error("#VALUE!"),
+                       "SUM : SWITCH ve mac dinh vo huong #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AC1#,1,0),v),1/0):AD5)"), .number(13),
+                       "SUM : nhanh FALSE 1/0 khong duoc cham")
+        XCTAssertEqual(calc(e, "=SUM(IF(FALSE,1/0,LET(v,OFFSET(AC1#,1,0),v)):AD5)"), .number(13),
+                       "SUM : nhanh TRUE 1/0 khong duoc cham")
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,OFFSET(AH1#,1,0),v),0):AD5)"), .error("#SPILL!"),
+                       "SUM : IF-nhanh LET neo bi chan #SPILL!")
+        // Bảo vệ: LET giữ vùng thường (lát 209), tràn trực tiếp /
+        // IF-nhanh-tràn trực tiếp (lát 119/202), IF-nhanh-OFFSET trên
+        // tràn trực tiếp (lát 203), LET giữ cửa sổ OFFSET trực tiếp
+        // (không qua IF) vẫn đúng; hàm mảng động trần vẫn #VALUE!.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,A2:A6,v),0):B2)"), .number(32),
+                       "SUM : IF-nhanh LET giu vung thuong bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(AC1#:AD5)"), .number(21),
+                       "SUM : tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,AC1#,0):AD5)"), .number(21),
+                       "SUM : IF-nhanh tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,OFFSET(AC1#,1,0),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh OFFSET truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,OFFSET(AC1#,1,0),v):AD5)"), .number(13),
+                       "SUM : LET giu cua so OFFSET truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(IFS(TRUE,AC1#):AD5)"), .number(21),
+                       "SUM : IFS chon tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(CHOOSE(1,AC1#):AD5)"), .number(21),
+                       "SUM : CHOOSE chon tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(SEQUENCE(2,2,1,1):B2)"), .error("#VALUE!"),
+                       "SUM : ham mang dong tran #VALUE! nhu Excel")
+    }
+
+    // MARK: M7 lát 213 — `:` qua LET trực tiếp (không qua IF) mà biến gán
+    // bằng lời gọi LAMBDA trả cửa sổ OFFSET trên tràn, hay bằng LET lồng
+    // nhau giữ cửa sổ OFFSET trên tràn.
+    // Lát 212 dạy `branchOffsetWindow` theo qua LET/LAMBDA NHƯNG chỉ khi
+    // nhánh IF/IFS/SWITCH/CHOOSE chọn chúng — `letEndpoint` (đầu mút `:`
+    // là LET trực tiếp) ghi cửa sổ của giá trị gán qua `spillWindow`,
+    // mà `spillWindow` không theo LET/`.apply` nên biến không giữ cửa sổ
+    // và `:` cho #VALUE!. Vd. `LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v):AD5`:
+    // Excel cho hộp AC2:AD5 SUM 13, engine cũ #VALUE!. Lát này dạy
+    // `spillWindow` theo qua LET (gán biến như `letEndpoint` rồi theo
+    // cửa sổ của thân trong bộ đánh giá con) và qua lời gọi LAMBDA
+    // (ràng buộc tham số như `lambdaEndpoint` rồi theo cửa sổ của thân),
+    // kể cả thân là LET lồng nhau / IF-nhánh chọn biến / OFFSET trên
+    // biến-tham số đã ràng buộc (tràn hay cửa sổ).
+    // Dữ liệu: trendSpillEngine — AC1# = {2;4;"t";4;5}; AD1# = {6} 1 ô;
+    // OFFSET(AC1#,1,0) = AC2:AC5 {4;"t";4;5} → hộp AC2:AD5 SUM 13 COUNT 3;
+    // OFFSET(AD1#,0,0) = AD1 {6}; OFFSET(AD1#,1,0) = AD2 (rỗng).
+    func testSlice213ColonThroughDirectLetAssignedByLambdaOffsetWindow() throws {
+        let e = trendSpillEngine()
+        // Đầu mút trái là LET trực tiếp gán bằng lời gọi LAMBDA trả cửa
+        // sổ OFFSET trên tràn (danh tính / thân IF-nhánh / thân OFFSET
+        // trên tham số giữ tràn / thân OFFSET trên tham số giữ cửa sổ).
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v):AD5)"), .number(13),
+                       "SUM : LET gan LAMBDA tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v):AD5)"), .number(3),
+                       "COUNT : LET gan LAMBDA tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,IF(TRUE,w,0))(OFFSET(AC1#,1,0)),v):AD5)"), .number(13),
+                       "SUM : LET gan LAMBDA than IF-nhanh tra cua so OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,OFFSET(w,1,0))(AC1#),v):AD5)"), .number(13),
+                       "SUM : LET gan LAMBDA than OFFSET tren tham so giu tran")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,OFFSET(w,1,0))(OFFSET(AC1#,1,0)),v):AD5)"), .number(9),
+                       "SUM : LET gan LAMBDA than OFFSET tren tham so giu cua so")
+        XCTAssertEqual(calc(e, "=COUNT(LET(v,LAMBDA(w,OFFSET(w,1,0))(OFFSET(AC1#,1,0)),v):AD5)"), .number(2),
+                       "COUNT : LET gan LAMBDA than OFFSET tren tham so giu cua so")
+        // Đầu mút trái là LET trực tiếp gán bằng LET lồng nhau giữ cửa
+        // sổ OFFSET trên tràn (trực tiếp / qua lời gọi LAMBDA).
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LET(w,OFFSET(AC1#,1,0),w),v):AD5)"), .number(13),
+                       "SUM : LET gan LET long nhau giu cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LET(w,LAMBDA(x,x)(OFFSET(AC1#,1,0)),w),v):AD5)"), .number(13),
+                       "SUM : LET gan LET long nhau gan LAMBDA tra cua so OFFSET")
+        // Thân LAMBDA là LET giữ cửa sổ OFFSET trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,LET(x,OFFSET(AC1#,1,0),x))(0),v):AD5)"), .number(13),
+                       "SUM : LET gan LAMBDA than LET giu cua so OFFSET")
+        // Đầu mút phải là LET trực tiếp gán bằng lời gọi LAMBDA.
+        // OFFSET(AD1#,0,0) = AD1 {6}: hộp AC1:AD1 SUM 8 COUNT 2.
+        XCTAssertEqual(calc(e, "=SUM(AC1:LET(v,LAMBDA(w,w)(OFFSET(AD1#,0,0)),v))"), .number(8),
+                       "SUM : LET gan LAMBDA tra cua so OFFSET dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(AC1:LET(v,LAMBDA(w,w)(OFFSET(AD1#,0,0)),v))"), .number(2),
+                       "COUNT : LET gan LAMBDA tra cua so OFFSET dau mut phai")
+        // OFFSET(AD1#,1,0) = AD2 rỗng: hộp AC1:AD2 SUM 12 COUNT 3.
+        XCTAssertEqual(calc(e, "=SUM(AC1:LET(v,LAMBDA(w,w)(OFFSET(AD1#,1,0)),v))"), .number(12),
+                       "SUM : LET gan LAMBDA tra cua so OFFSET dich xuong dau mut phai")
+        // Hai đầu mút đều là LET trực tiếp gán bằng lời gọi LAMBDA.
+        // Trái AC2:AC5 + phải AD1: hộp AC1:AD5 SUM 21 COUNT 5.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v):LET(w,LAMBDA(x,x)(OFFSET(AD1#,0,0)),w))"), .number(21),
+                       "SUM : hai dau mut LET gan LAMBDA tra cua so OFFSET")
+        XCTAssertEqual(calc(e, "=COUNT(LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v):LET(w,LAMBDA(x,x)(OFFSET(AD1#,0,0)),w))"), .number(5),
+                       "COUNT : hai dau mut LET gan LAMBDA tra cua so OFFSET")
+        // CSE: hộp AC2:AD5 trải đúng giá trị cửa sổ (kể cả ô chữ "t").
+        XCTAssertEqual(cse(e, "=LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v):AD5", "H1:I4"),
+                       [.number(4), .empty, .string("t"), .empty,
+                        .number(4), .empty, .number(5), .empty],
+                       "CSE : LET gan LAMBDA tra cua so OFFSET")
+        // Lỗi lan nguyên vẹn: OFFSET dịch ra khỏi bảng → #REF!; cao 0
+        // → #VALUE!; LAMBDA trả vô hướng → #VALUE!; LET lồng nhau
+        // OFFSET vượt biên → #REF!; LET sai số đối số → #VALUE!;
+        // neo bị chặn tràn → #SPILL!; nhánh không chọn (1/0) không lan.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(OFFSET(AC1#,-1,0)),v):AD5)"), .error("#REF!"),
+                       "SUM : LET gan LAMBDA OFFSET vuot bien #REF!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0,0)),v):AD5)"), .error("#VALUE!"),
+                       "SUM : LET gan LAMBDA OFFSET cao 0 #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(5),v):AD5)"), .error("#VALUE!"),
+                       "SUM : LET gan LAMBDA tra vo huong #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LET(w,OFFSET(AC1#,-1,0),w),v):AD5)"), .error("#REF!"),
+                       "SUM : LET gan LET long nhau OFFSET vuot bien #REF!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0))):AD5)"), .error("#VALUE!"),
+                       "SUM : LET sai so doi so #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),IF(TRUE,v,1/0)):AD5)"), .number(13),
+                       "SUM : LET than IF-nhanh nhanh kia 1/0 khong duoc cham")
+        e.setFormula("=SEQUENCE(3,1,6,1)", sheet: "Data", at: "AH1")
+        e.setValue(.number(99), sheet: "Data", at: "AH2")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(OFFSET(AH1#,1,0)),v):AD5)"), .error("#SPILL!"),
+                       "SUM : LET gan LAMBDA neo bi chan #SPILL!")
+        // Bảo vệ: LET trực tiếp giữ cửa sổ OFFSET (lát 209/210), LET
+        // giữ tràn trực tiếp, lời gọi LAMBDA trực tiếp trả cửa sổ
+        // (lát 210), LET gán bằng LAMBDA trả tràn trực tiếp, đường
+        // IF-nhanh lát 212, hàm mảng động trần vẫn #VALUE!.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,OFFSET(AC1#,1,0),v):AD5)"), .number(13),
+                       "SUM : LET giu cua so OFFSET truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,AC1#,v):AD5)"), .number(21),
+                       "SUM : LET giu tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(LAMBDA(v,v)(OFFSET(AC1#,1,0)):AD5)"), .number(13),
+                       "SUM : LAMBDA tra cua so OFFSET truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,LAMBDA(w,w)(AC1#),v):AD5)"), .number(21),
+                       "SUM : LET gan LAMBDA tra tran truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v),0):AD5)"), .number(13),
+                       "SUM : IF-nhanh LET gan LAMBDA tra cua so OFFSET bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(SEQUENCE(2,2,1,1):B2)"), .error("#VALUE!"),
+                       "SUM : ham mang dong tran #VALUE! nhu Excel")
+    }
+
+    // MARK: M7 lát 214 — `:` qua tên định nghĩa có công thức LET/LAMBDA
+    // trả cửa sổ OFFSET trên tràn.
+    // Lát 213 dạy `spillWindow` theo qua LET/`.apply` trực tiếp, nhưng
+    // tên định nghĩa có công thức là LET hay lời gọi LAMBDA thì
+    // `spillWindow` (nhánh `.name`/`.qualifiedName`) không theo: nó chỉ
+    // theo tên OFFSET (`nameOffsetFormula`) và tên IF/IFS/SWITCH/CHOOSE/
+    // INDEX (`nameSpillCallFormula`), nên `WinLet:AD5` cho #VALUE! dù
+    // Excel lập được hộp AC2:AD5 SUM 13. Lát này dạy `spillWindow` theo
+    // qua tên LET / tên gọi LAMBDA, và `rangeEndpoint` theo đầu mút tên
+    // qua `letEndpoint`/`lambdaEndpoint` (như tên IF đã theo qua
+    // `branchOffsetEndpoint`/`branchRangeEndpoint` ở lát 208/209).
+    // Dữ liệu: trendSpillEngine — AC1# = {2;4;"t";4;5}; AD1# = {6} 1 ô;
+    // OFFSET(AC1#,1,0) = AC2:AC5 {4;"t";4;5} → hộp AC2:AD5 SUM 13 COUNT 3.
+    func testSlice214ColonThroughDefinedNameLetLambdaOffsetWindow() throws {
+        let e = trendSpillEngine()
+        e.defineNameExpression("WinLet", expr: try FormulaParser.parse("LET(v,AC1#,OFFSET(v,1,0))"))
+        e.defineNameExpression("WinLam", expr: try FormulaParser.parse("LAMBDA(w,w)(OFFSET(AC1#,1,0))"))
+        e.defineNameExpression("WinLetLam", expr: try FormulaParser.parse("LET(v,LAMBDA(w,w)(OFFSET(AC1#,1,0)),v)"))
+        e.defineNameExpression("WinNest", expr: try FormulaParser.parse("LET(v,LET(w,OFFSET(AC1#,1,0),w),v)"))
+        e.defineNameExpression("WinIF", expr: try FormulaParser.parse("IF(TRUE,OFFSET(AC1#,1,0),0)"))
+        e.defineNameExpression("WinAD", expr: try FormulaParser.parse("LET(v,AD1#,OFFSET(v,0,0))"))
+        e.defineNameExpression("WinAD2", expr: try FormulaParser.parse("LET(v,AD1#,OFFSET(v,1,0))"))
+        e.defineNameExpression("WinAlias", expr: .name("WinLet"))
+        e.defineNameExpression("WinRef", expr: try FormulaParser.parse("LET(v,AC1#,OFFSET(v,-1,0))"))
+        e.defineNameExpression("WinScalar", expr: try FormulaParser.parse("LAMBDA(w,w)(5)"))
+        e.defineNameExpression("WinZeroH", expr: try FormulaParser.parse("LET(v,AC1#,OFFSET(v,1,0,0))"))
+        e.defineNameExpression("WinScoped", localSheet: "Data", expr: try FormulaParser.parse("LET(v,AC1#,OFFSET(v,1,0))"))
+        // Đầu mút trái là tên có công thức LET / gọi LAMBDA / LET gán
+        // bằng gọi LAMBDA / LET lồng nhau giữ cửa sổ OFFSET trên tràn.
+        XCTAssertEqual(calc(e, "=SUM(WinLet:AD5)"), .number(13),
+                       "SUM : ten LET tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=COUNT(WinLet:AD5)"), .number(3),
+                       "COUNT : ten LET tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(WinLam:AD5)"), .number(13),
+                       "SUM : ten goi LAMBDA tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(WinLetLam:AD5)"), .number(13),
+                       "SUM : ten LET gan LAMBDA tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(WinNest:AD5)"), .number(13),
+                       "SUM : ten LET long nhau giu cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(WinIF:AD5)"), .number(13),
+                       "SUM : ten IF chon cua so OFFSET dau mut trai bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(WinAlias:AD5)"), .number(13),
+                       "SUM : ten bi danh cua ten LET tra cua so OFFSET dau mut trai")
+        XCTAssertEqual(calc(e, "=SUM(Data!WinScoped:AD5)"), .number(13),
+                       "SUM : ten LET co pham vi sheet dau mut trai")
+        // Đầu mút phải là tên LET (AD1 {6} / AD2 rỗng).
+        XCTAssertEqual(calc(e, "=SUM(AC1:WinAD)"), .number(8),
+                       "SUM : ten LET tra cua so OFFSET dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(AC1:WinAD)"), .number(2),
+                       "COUNT : ten LET tra cua so OFFSET dau mut phai")
+        XCTAssertEqual(calc(e, "=SUM(AC1:WinAD2)"), .number(12),
+                       "SUM : ten LET tra cua so OFFSET dich xuong dau mut phai")
+        XCTAssertEqual(calc(e, "=COUNT(AC1:WinAD2)"), .number(3),
+                       "COUNT : ten LET tra cua so OFFSET dich xuong dau mut phai")
+        // Hai đầu mút đều là tên LET: hộp AC1:AD5 SUM 21 COUNT 5.
+        XCTAssertEqual(calc(e, "=SUM(WinLet:WinAD)"), .number(21),
+                       "SUM : hai dau mut ten LET tra cua so OFFSET")
+        XCTAssertEqual(calc(e, "=COUNT(WinLet:WinAD)"), .number(5),
+                       "COUNT : hai dau mut ten LET tra cua so OFFSET")
+        // CSE: hộp AC2:AD5 trải đúng giá trị cửa sổ (kể cả ô chữ "t").
+        XCTAssertEqual(cse(e, "=WinLet:AD5", "H1:I4"),
+                       [.number(4), .empty, .string("t"), .empty,
+                        .number(4), .empty, .number(5), .empty],
+                       "CSE : ten LET tra cua so OFFSET")
+        // `spillWindow` theo qua tên: LET gán bằng tên / LAMBDA gọi tên.
+        XCTAssertEqual(calc(e, "=SUM(LET(v,WinLet,v):AD5)"), .number(13),
+                       "SUM : LET gan bang ten LET tra cua so OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(LAMBDA(w,w)(WinLet):AD5)"), .number(13),
+                       "SUM : LAMBDA goi ten LET tra cua so OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,WinLam,v):AD5)"), .number(13),
+                       "SUM : LET gan bang ten goi LAMBDA tra cua so OFFSET")
+        // Nhánh IF chọn tên LET / OFFSET trên tên LET.
+        XCTAssertEqual(calc(e, "=SUM(IF(TRUE,WinLet,0):AD5)"), .number(13),
+                       "SUM : IF-nhanh chon ten LET tra cua so OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(OFFSET(WinLet,0,0):AD5)"), .number(13),
+                       "SUM : OFFSET tren ten LET tra cua so OFFSET")
+        // Lỗi lan nguyên vẹn: OFFSET dịch ra khỏi bảng → #REF!; LAMBDA
+        // trả vô hướng → #VALUE!; cao 0 → #VALUE! (cả đầu mút phải).
+        XCTAssertEqual(calc(e, "=SUM(WinRef:AD5)"), .error("#REF!"),
+                       "SUM : ten LET OFFSET vuot bien #REF!")
+        XCTAssertEqual(calc(e, "=SUM(WinScalar:AD5)"), .error("#VALUE!"),
+                       "SUM : ten goi LAMBDA tra vo huong #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(WinZeroH:AD5)"), .error("#VALUE!"),
+                       "SUM : ten LET OFFSET cao 0 #VALUE!")
+        XCTAssertEqual(calc(e, "=SUM(AC1:WinRef)"), .error("#REF!"),
+                       "SUM : ten LET OFFSET vuot bien dau mut phai #REF!")
+        // Bảo vệ: giá trị thường của tên LET vẫn tính đúng; LET trực
+        // tiếp giữ cửa sổ OFFSET (lát 209/210); hàm mảng động trần vẫn
+        // #VALUE!.
+        XCTAssertEqual(calc(e, "=SUM(WinLet)"), .number(13),
+                       "SUM : gia tri thuong cua ten LET tra cua so OFFSET")
+        XCTAssertEqual(calc(e, "=SUM(LET(v,OFFSET(AC1#,1,0),v):AD5)"), .number(13),
+                       "SUM : LET giu cua so OFFSET truc tiep bao ve duong cu")
+        XCTAssertEqual(calc(e, "=SUM(SEQUENCE(2,2,1,1):B2)"), .error("#VALUE!"),
+                       "SUM : ham mang dong tran #VALUE! nhu Excel")
     }
 }

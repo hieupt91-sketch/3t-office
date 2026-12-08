@@ -395,7 +395,7 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("DAY(59)"), n(28))
         XCTAssertEqual(calc("DAY(61)"), n(1))
         XCTAssertEqual(calc("MONTH(61)"), n(3))
-        XCTAssertEqual(calc("YEAR(0)"), n(1900))
+        XCTAssertEqual(calc("YEAR(0)"), n(1899), "Excel YEAR(0) = 1899 (lat 398)")
         XCTAssertEqual(calc("DAY(0)"), n(0))
         XCTAssertEqual(calc("YEAR(1)"), n(1900))
         XCTAssertEqual(calc("YEAR(\"2024-01-15\")"), n(2024))
@@ -444,7 +444,7 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("EDATE(45306,\"x\")"), err("#VALUE!"))
         XCTAssertEqual(calc("EDATE(45306)"), err("#VALUE!"))
         XCTAssertEqual(calc("EOMONTH(#N/A,1)"), err("#N/A"))
-        XCTAssertEqual(calc("EOMONTH(0,1)"), err("#NUM!"), "serial 0 không phải ngày hợp lệ")
+        XCTAssertEqual(calc("EOMONTH(0,1)"), n(31), "Excel EOMONTH(0,1) = 31 (lat 398)")
     }
 
     func testDatedif() {
@@ -952,7 +952,7 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("COLUMN(A1:B3)", data), n(1), "cột đầu của vùng")
         XCTAssertEqual(calc("ROW(A4:B4)", data), n(4))
         XCTAssertEqual(calc("COLUMN(B1:B4)", data), n(2))
-        XCTAssertEqual(calc("ROW(SEQUENCE(3))", data), n(1), "hằng mảng: hàng đầu")
+        XCTAssertEqual(calc("ROW(SEQUENCE(3))", data), err("#VALUE!"), "ĐÍNH CHÍNH lát 183: hằng mảng không phải tham chiếu (Excel); kỳ vọng cũ 1 là sai")
         XCTAssertEqual(calc("ROW(5)", data), err("#VALUE!"), "số không phải tham chiếu")
         XCTAssertEqual(calc("COLUMN(\"A1\")", data), err("#VALUE!"), "chuỗi không phải tham chiếu")
         XCTAssertEqual(calc("ROW(A1,B1)", data), err("#VALUE!"), "thừa đối số")
@@ -1865,7 +1865,7 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         numNear("PDURATION(0.1,1000,500)", -7.272540897341714, accuracy: 1e-9)
         numNear("RRI(96,10000,11000)", 0.0009933073762913303, accuracy: 1e-12)
         XCTAssertEqual(calc("PDURATION(0,2000,2200)"), err("#NUM!"), "lãi 0")
-        XCTAssertEqual(calc("RRI(0,10000,11000)"), err("#NUM!"), "nper 0")
+        XCTAssertEqual(calc("RRI(0,10000,11000)"), err("#NUM!"), "nper 0 (golden batch5 Excel #NUM!)")
         XCTAssertEqual(calc("RRI(5,0,100)"), err("#NUM!"), "pv 0")
         XCTAssertEqual(calc("RRI(5,100,-100)"), err("#NUM!"), "cơ số âm, mũ lẻ")
         // XNPV / XIRR — 7 ca golden batch 5 (sai số nới cho Newton)
@@ -2267,7 +2267,7 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         numNear("DSUM(A1:E8,\"yield\",G1:G2)", 30, accuracy: 1e-9, cells: dbCells, "field khong phan biet hoa/thuong")
         numNear("DSUM(A1:E8,\"Yield\",G1:G1)", 64, accuracy: 1e-9, cells: dbCells, "criteria chi co tieu de = khop tat ca")
         numNear("DCOUNTA(A1:E8,\"Tree\",G1:G2)", 3, accuracy: 1e-9, cells: dbCells, "DCOUNTA dem ca o chu")
-        numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 0, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Nope"), "T2": s("x")]) { _, new in new }, "tieu chi cot la = khong khop")
+        XCTAssertEqual(calc("DSUM(A1:E8,\"Yield\",T1:T2)", dbCells.merging(["T1": s("Nope"), "T2": s("x")]) { _, new in new }), err("#VALUE!"), "tieu chi cot la = #VALUE! (lat 415 sua khoa cu =0 trai Excel/LO)")
         numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 30, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Tree"), "T2": s("App")]) { _, new in new }, "tieu chi van ban khop phan dau")
         numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 0, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Tree"), "T2": s("=A*")]) { _, new in new }, "\"=A*\" khong dung ky tu dai dien")
         numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 34, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Tree"), "T2": s("<>Apple")]) { _, new in new }, "tieu chi <>")
@@ -2596,5 +2596,29 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("DB(10000,1000,5,-1)"), err("#NUM!"), "period am")
         XCTAssertEqual(calc("DB(10000,1000,5)"), err("#VALUE!"), "thieu period")
         XCTAssertEqual(calc("DB(10000,1000,5,1,12,1)"), err("#VALUE!"), "thua doi so")
+    }
+
+    /// E-3: định dạng số nâng cao của TEXT (giá trị khớp LibreOffice 24.2 trong bộ oracle, Excel cùng kết quả).
+    func testTextAdvancedNumberFormats() {
+        XCTAssertEqual(calc("TEXT(1234567,\"#,##0,\")"), s("1,235"), "dấu phẩy cuối chia 1000")
+        XCTAssertEqual(calc("TEXT(1234567,\"0.0,,\")"), s("1.2"), "hai dấu phẩy cuối chia 10^6")
+        XCTAssertEqual(calc("TEXT(12345.6789,\"0.00E+00\")"), s("1.23E+04"))
+        XCTAssertEqual(calc("TEXT(0.000123,\"0.0E+0\")"), s("1.2E-4"))
+        XCTAssertEqual(calc("TEXT(99999,\"0.0E+0\")"), s("1.0E+5"), "làm tròn đẩy định trị lên 10")
+        // Mũ là bội của số chỗ nguyên trong mẫu (Excel/LO): "##0" (3 chỗ)
+        // là ký hiệu kỹ thuật — "##0.0E+0" không cho "123.5E+4".
+        XCTAssertEqual(calc("TEXT(1234567.891,\"##0.0E+0\")"), s("1.2E+6"), "mũ bội 3, không phải 123.5E+4")
+        XCTAssertEqual(calc("TEXT(1234567.891,\"##0.00E+00\")"), s("1.23E+06"))
+        XCTAssertEqual(calc("TEXT(45000,\"##0.0E+0\")"), s("45.0E+3"), "định trị 2 chữ số nguyên")
+        XCTAssertEqual(calc("TEXT(12345.6789,\"##0.0E+0\")"), s("12.3E+3"))
+        XCTAssertEqual(calc("TEXT(999999,\"##0.0E+0\")"), s("1.0E+6"), "làm tròn tràn 1000 với mẫu ##")
+        XCTAssertEqual(calc("TEXT(0.000123,\"##0.0E+0\")"), s("123.0E-6"), "mũ âm bội 3")
+        XCTAssertEqual(calc("TEXT(123456.789,\"#0.00E+00\")"), s("12.35E+04"), "mẫu 2 chỗ → mũ bội 2")
+        XCTAssertEqual(calc("TEXT(0,\"0.0E+0\")"), s("0.0E+0"))
+        XCTAssertEqual(calc("TEXT(-1234567.891,\"##0.0E+0\")"), s("-1.2E+6"))
+        XCTAssertEqual(calc("TEXT(0.5,\"# ?/?\")"), s(" 1/2"))
+        XCTAssertEqual(calc("TEXT(1.25,\"# ?/4\")"), s("1 1/4"))
+        XCTAssertEqual(calc("TEXT(1.5,\"[h]:mm\")"), s("36:00"), "giờ tích lũy vượt 24")
+        XCTAssertEqual(calc("TEXT(2,\"[h]:mm\")"), s("48:00"))
     }
 }
