@@ -6409,10 +6409,10 @@ export class SheetGridController {
   _notifyWorkbookProtected() {
     if (typeof document === "undefined" || !document.body) return;
     const existing = document.querySelector?.(".vno-dialog-overlay");
-    if (existing && /Bảo vệ workbook|Protect Workbook/i.test(existing.textContent || "")) return;
+    if (existing && /Bảo vệ sổ làm việc|Bảo vệ workbook|Protect Workbook/i.test(existing.textContent || "")) return;
     showAlertDialog({
-      title: t("sheetDialogs.protectWorkbookTitle", "Bảo vệ workbook"),
-      message: t("sheetDialogs.workbookProtectedStructure", "Workbook đang được bảo vệ cấu trúc. Không thể thêm, xóa, đổi tên, di chuyển hoặc sao chép trang tính. Nội dung ô vẫn sửa được. Chọn Bỏ bảo vệ workbook để mở khóa (chỉ là khóa giao diện, không phải bảo mật thật)."),
+      title: t("sheetDialogs.protectWorkbookTitle", "Bảo vệ sổ làm việc"),
+      message: t("sheetDialogs.workbookProtectedStructure", "Sổ làm việc đang được bảo vệ cấu trúc. Không thể thêm, xóa, đổi tên, di chuyển hoặc sao chép trang tính. Nội dung ô vẫn sửa được. Chọn Bỏ bảo vệ sổ làm việc để mở khóa (chỉ là khóa giao diện, không phải bảo mật thật)."),
       type: "warning"
     });
   }
@@ -6432,16 +6432,16 @@ export class SheetGridController {
       addBtn.disabled = locked;
       addBtn.setAttribute("aria-disabled", locked ? "true" : "false");
       addBtn.title = locked
-        ? t("sheetDialogs.workbookProtectedStructure", "Workbook đang được bảo vệ cấu trúc. Không thể thêm trang tính.")
+        ? t("sheetDialogs.workbookProtectedStructure", "Sổ làm việc đang được bảo vệ cấu trúc. Không thể thêm trang tính.")
         : t("sheetDialogs.addSheet", "Thêm trang tính mới");
     }
     globalCommandBus?.updateState?.("sheet.workbook.protect", {
       label: locked
-        ? t("sheetDialogs.unprotectWorkbook", "Bỏ bảo vệ workbook...")
-        : t("sheetDialogs.protectWorkbook", "Bảo vệ workbook..."),
+        ? t("sheetDialogs.unprotectWorkbook", "Bỏ bảo vệ sổ làm việc...")
+        : t("sheetDialogs.protectWorkbook", "Bảo vệ sổ làm việc..."),
       tooltip: locked
-        ? t("sheetDialogs.unprotectWorkbookTooltip", "Tắt khóa cấu trúc workbook (thêm/xóa/đổi tên/di chuyển/sao chép trang tính)")
-        : t("sheetDialogs.protectWorkbookTooltip", "Khóa cấu trúc workbook: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô.")
+        ? t("sheetDialogs.unprotectWorkbookTooltip", "Tắt khóa cấu trúc sổ làm việc (thêm/xóa/đổi tên/di chuyển/sao chép trang tính)")
+        : t("sheetDialogs.protectWorkbookTooltip", "Khóa cấu trúc sổ làm việc: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô.")
     });
   }
 

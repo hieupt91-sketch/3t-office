@@ -544,7 +544,7 @@ export const SHEET_COMMANDS = [
   { id: "sheet.sheet.hide", category: "format", label: "Ẩn trang tính", icon: "hideRow", tooltip: "Ẩn trang tính hiện tại khỏi các tab đang hiển thị" },
   { id: "sheet.sheet.unhide", category: "format", label: "Hiện trang tính...", icon: "unhideRow", tooltip: "Chọn và hiện lại một trang tính đang ẩn" },
   { id: "sheet.sheet.protect", category: "format", label: "Bảo vệ trang tính...", icon: "protectSheet", tooltip: "Khóa sửa ô, định dạng và xóa hàng/cột trên trang tính hiện tại (khóa giao diện, không phải bảo mật thật)" },
-  { id: "sheet.workbook.protect", category: "review", label: "Bảo vệ workbook...", icon: "protectWorkbook", tooltip: "Khóa cấu trúc workbook: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô (khóa giao diện, không phải bảo mật thật)" },
+  { id: "sheet.workbook.protect", category: "review", label: "Bảo vệ sổ làm việc...", icon: "protectWorkbook", tooltip: "Khóa cấu trúc sổ làm việc: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô (khóa giao diện, không phải bảo mật thật)" },
   { id: "sheet.cells.format", category: "format", label: "Định dạng ô", icon: "formatCells", tooltip: "Đổi kích thước hàng cột, ẩn hiện và bảo vệ trang tính" },
   { id: "sheet.chart.insert", category: "insert", label: "Biểu đồ", icon: "chart", tooltip: "Chèn biểu đồ phân tích dữ liệu" },
   { id: "sheet.chart.pivotChart", category: "insert", label: "Biểu đồ Pivot", icon: "pivotChart", tooltip: "Chèn biểu đồ Cột hoặc Tròn liên kết với dữ liệu Pivot đã tổng hợp" },
