@@ -676,17 +676,17 @@ export const SHEET_HELP_ENTRIES = [
     id: "sheet.workbook.protect",
     app: "sheet",
     commandIds: ["sheet.workbook.protect"],
-    title: "Bảo vệ workbook (khóa cấu trúc)",
+    title: "Bảo vệ sổ làm việc (khóa cấu trúc)",
     summary: "Khóa cấu trúc sổ làm việc: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Khác Bảo vệ trang tính — nội dung ô vẫn sửa được. Có thể đặt mật khẩu tùy chọn lưu dạng chữ thường trong phiên — không phải bảo mật thật.",
     ribbon: { tab: "Xem xét", tabId: "review", group: "Bảo vệ" },
-    keywords: ["bảo vệ workbook", "protect workbook", "khóa cấu trúc", "cấu trúc workbook", "unprotect workbook", "bỏ bảo vệ workbook"],
+    keywords: ["bảo vệ sổ làm việc", "bảo vệ workbook", "protect workbook", "khóa cấu trúc", "cấu trúc sổ làm việc", "unprotect workbook", "bỏ bảo vệ sổ làm việc"],
     steps: [
-      "Mở tab Xem xét, nhóm Bảo vệ (cạnh Ghi chú). Nhấn Bảo vệ workbook... — khi đã khóa, cùng nút đổi thành Bỏ bảo vệ workbook... Cùng nhóm còn nút Bảo vệ trang tính... (cũng có trong Trang đầu > Ô > Định dạng).",
-      "Hộp thoại có ô «Bảo vệ cấu trúc workbook (trang tính)». Có thể nhập mật khẩu rồi nhập lại để xác nhận (để trống nếu không cần).",
-      "Khi đã bảo vệ workbook: không thêm trang (nút + dưới lưới bị tắt), không xóa, không đổi tên (kể cả nhấp đúp tab), không di chuyển hay sao chép trang tính. Sửa nội dung ô, định dạng và chèn/xóa hàng cột vẫn được — trừ khi trang đó còn đang Bảo vệ trang tính.",
-      "Bỏ bảo vệ: nhấn lại Bỏ bảo vệ workbook... Nếu đã đặt mật khẩu, nhập đúng mật khẩu. Sai mật khẩu hiện lỗi trong hộp thoại.",
+      "Mở tab Xem xét, nhóm Bảo vệ (cạnh Ghi chú). Nhấn Bảo vệ sổ làm việc... — khi đã khóa, cùng nút đổi thành Bỏ bảo vệ sổ làm việc... Cùng nhóm còn nút Bảo vệ trang tính... (cũng có trong Trang đầu > Ô > Định dạng).",
+      "Hộp thoại có ô «Bảo vệ cấu trúc sổ làm việc (trang tính)». Có thể nhập mật khẩu rồi nhập lại để xác nhận (để trống nếu không cần).",
+      "Khi đã bảo vệ sổ làm việc: không thêm trang (nút + dưới lưới bị tắt), không xóa, không đổi tên (kể cả nhấp đúp tab), không di chuyển hay sao chép trang tính. Sửa nội dung ô, định dạng và chèn/xóa hàng cột vẫn được — trừ khi trang đó còn đang Bảo vệ trang tính.",
+      "Bỏ bảo vệ: nhấn lại Bỏ bảo vệ sổ làm việc... Nếu đã đặt mật khẩu, nhập đúng mật khẩu. Sai mật khẩu hiện lỗi trong hộp thoại.",
       "Lưu sổ bằng Ctrl+S hoặc Tệp > Lưu bản sao và chọn .xlsx hoặc .ods. Trạng thái bảo vệ cấu trúc được lưu để ngăn thêm, xóa hay đổi tên trang tính khi mở lại. Mật khẩu của phiên làm việc không được giữ trong tệp. Khóa cấu trúc không mã hóa dữ liệu; hãy dùng biện pháp bảo vệ riêng cho thông tin nhạy cảm.",
-      "Mở lại: chọn Tệp > Mở và chọn tệp .xlsx đã bảo vệ cấu trúc. Tab Xem xét > nhóm Bảo vệ hiển thị Bỏ bảo vệ workbook khi sổ đang khóa. Khi khóa, bạn không thể thêm, xóa hay đổi tên trang tính. Mật khẩu của phiên làm việc không được lưu trong tệp; đây không phải mã hóa dữ liệu."
+      "Mở lại: chọn Tệp > Mở và chọn tệp .xlsx đã bảo vệ cấu trúc. Tab Xem xét > nhóm Bảo vệ hiển thị Bỏ bảo vệ sổ làm việc khi sổ đang khóa. Khi khóa, bạn không thể thêm, xóa hay đổi tên trang tính. Mật khẩu của phiên làm việc không được lưu trong tệp; đây không phải mã hóa dữ liệu."
     ]
   },
   {

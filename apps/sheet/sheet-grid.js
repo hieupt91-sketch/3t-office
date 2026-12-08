@@ -6491,7 +6491,7 @@ export class SheetGridController {
       return true;
     }
     if (typeof document === "undefined") return false;
-    const overlay = this._createSheetDialog(t("sheetDialogs.protectWorkbookTitle", "Bảo vệ workbook"), `
+    const overlay = this._createSheetDialog(t("sheetDialogs.protectWorkbookTitle", "Bảo vệ sổ làm việc"), `
       <label class="vno-dialog-check" for="vno-protect-wb-enable">
         <input type="checkbox" id="vno-protect-wb-enable" checked>
         ${t("sheetDialogs.protectWorkbookCheckbox", "Bảo vệ cấu trúc workbook (trang tính)")}
