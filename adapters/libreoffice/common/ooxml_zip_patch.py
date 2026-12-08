@@ -23608,7 +23608,16 @@ _W27B_ALT_RE = re.compile(r"<mc:AlternateContent\b[^>]*>[\s\S]*?</mc:AlternateCo
 
 def _writer_table_key_text(table_xml: str) -> str:
     """Chữ đầu của bảng (24 ký tự chuẩn hoá) để ghép bảng nổi giữa nguồn và bản chuyển đổi (như W27a)."""
-    text = "".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t>", table_xml))
+    # Text-box content is a drawing payload, not table-cell text.  LibreOffice
+    # can move/drop that payload during HTML import, so including it in the
+    # table key prevents the actual table (and nested tables) from being paired.
+    table_without_drawings = re.sub(
+        r"<w:txbxContent\b[^>]*>[\s\S]*?</w:txbxContent\s*>|<mc:Fallback\b[^>]*>[\s\S]*?</mc:Fallback\s*>",
+        "",
+        table_xml,
+        flags=re.IGNORECASE,
+    )
+    text = "".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t>", table_without_drawings))
     return re.sub(r"[^0-9a-zà-ỹ]+", "", html.unescape(text).lower())[:24]
 
 
@@ -24317,6 +24326,7 @@ def _restore_writer_table_properties(converted_xml: str, source_xml: str, table_
         if paired is None:
             continue
         rebuilt = _writer_apply_source_table_properties(table_xml, paired, edit)
+        rebuilt = _writer_apply_nested_table_properties(rebuilt, paired, table_edits)
         if rebuilt != table_xml:
             out.append(converted_xml[pos:c_start])
             out.append(rebuilt)
@@ -24378,6 +24388,64 @@ def _writer_apply_source_table_properties(table_xml: str, source_table_xml: str,
         if src_grid:
             rebuilt = _writer_replace_leading_props(rebuilt, r"<w:tbl\b[^>]*>", "tblGrid", src_grid)
     return rebuilt
+
+
+def _writer_direct_nested_table_ranges(table_xml: str) -> list[tuple[int, int]]:
+    """Return direct child tables, excluding the table represented by ``table_xml`` itself."""
+    ranges = _xml_element_ranges(table_xml, "w:tbl")
+    if not ranges:
+        return []
+    outer_start, outer_end = min(ranges, key=lambda item: (item[0], -item[1]))
+    return [
+        (start, end) for start, end in ranges
+        if (start, end) != (outer_start, outer_end)
+        and not any(
+            (other_start, other_end) != (outer_start, outer_end)
+            and other_start < start and end < other_end
+            for other_start, other_end in ranges
+        )
+    ]
+
+
+def _writer_apply_nested_table_properties(
+    table_xml: str,
+    source_table_xml: str,
+    table_edits: dict[str, list[dict[str, object]]] | None = None,
+) -> str:
+    """Apply W36 recursively so nested tables receive the same fidelity pass as outer tables."""
+    source_children = _writer_direct_nested_table_ranges(source_table_xml)
+    converted_children = _writer_direct_nested_table_ranges(table_xml)
+    if not source_children or not converted_children:
+        return table_xml
+
+    source_by_key: dict[str, list[str]] = {}
+    for start, end in source_children:
+        source_by_key.setdefault(_writer_table_key_text(source_table_xml[start:end]), []).append(
+            source_table_xml[start:end]
+        )
+    replacements: list[tuple[int, int, str]] = []
+    pending_edits = {key: list(items) for key, items in (table_edits or {}).items()}
+    for start, end in converted_children:
+        converted_child = table_xml[start:end]
+        key = _writer_table_key_text(converted_child)
+        # W36 deliberately leaves structure-matched anonymous nested tables
+        # alone.  An empty key cannot identify a child table reliably, so do
+        # not let the recursive pass overwrite its converted properties.
+        if not key:
+            continue
+        candidates = source_by_key.get(key) or []
+        if not candidates:
+            continue
+        source_child = candidates.pop(0)
+        edit = pending_edits[key].pop(0) if pending_edits.get(key) else None
+        rebuilt = _writer_apply_source_table_properties(converted_child, source_child, edit)
+        rebuilt = _writer_apply_nested_table_properties(rebuilt, source_child, table_edits)
+        if rebuilt != converted_child:
+            replacements.append((start, end, rebuilt))
+    result = table_xml
+    for start, end, rebuilt in sorted(replacements, reverse=True):
+        result = result[:start] + rebuilt + result[end:]
+    return result
 
 
 def _restore_writer_page_breaks(converted_xml: str, source_xml: str) -> str:
@@ -24913,6 +24981,160 @@ def _relocate_passthrough_anchors(
             removals, key=lambda item: item[2], reverse=True,
         ):
             result = result[:start] + result[end:]
+    return result
+
+
+def _writer_table_ranges_outside_textboxes(xml: str) -> list[tuple[int, int]]:
+    textbox_ranges = _xml_element_ranges(xml, "w:txbxContent")
+    return [
+        (start, end) for start, end in _xml_element_ranges(xml, "w:tbl")
+        if not any(text_start < start < text_end for text_start, text_end in textbox_ranges)
+    ]
+
+
+def _writer_direct_cell_paragraph_ranges(cell_xml: str) -> list[tuple[int, int]]:
+    nested_tables = _xml_element_ranges(cell_xml, "w:tbl")
+    return [
+        (start, end) for start, end in _xml_element_ranges(cell_xml, "w:p")
+        if not any(table_start < start < table_end for table_start, table_end in nested_tables)
+    ]
+
+
+def _relocate_passthrough_table_textboxes(
+    converted_xml: str, original_xml: str,
+) -> str:
+    """Keep a restored textbox in its source table cell when LO lifted it to body flow."""
+    source_tables = _writer_table_ranges_outside_textboxes(original_xml)
+    if not source_tables:
+        return converted_xml
+    source_anchor_ranges = _xml_element_ranges(original_xml, "wp:anchor")
+    source_outer_anchors = [
+        (start, end) for start, end in source_anchor_ranges
+        if not any(
+            other_start <= start and end <= other_end and (other_start, other_end) != (start, end)
+            for other_start, other_end in source_anchor_ranges
+        )
+    ]
+    source_targets: list[tuple[str, int, int, int, int, str]] = []
+    for anchor_start, anchor_end in source_outer_anchors:
+        source_anchor = original_xml[anchor_start:anchor_end]
+        if not _writer_anchor_has_textbox(source_anchor):
+            continue
+        containing_tables = [
+            (end - start, index, start, end)
+            for index, (start, end) in enumerate(source_tables)
+            if start < anchor_start < end
+        ]
+        if not containing_tables:
+            continue
+        _size, table_index, table_start, table_end = min(containing_tables)
+        paragraphs = _xml_element_ranges(original_xml[table_start:table_end], "w:p")
+        paragraph_candidates = [
+            (end - start, start, end) for start, end in paragraphs
+            if start + table_start <= anchor_start < end + table_start
+        ]
+        if not paragraph_candidates:
+            continue
+        _paragraph_size, paragraph_start, paragraph_end = min(paragraph_candidates)
+        source_paragraph = original_xml[table_start + paragraph_start:table_start + paragraph_end]
+        rows = _writer_table_rows(original_xml[table_start:table_end])
+        row_match = next(
+            (item for item in enumerate(rows)
+             if table_start + item[1][0] < anchor_start < table_start + item[1][1]),
+            None,
+        )
+        if row_match is None:
+            continue
+        row_index, (row_start, row_end) = row_match
+        cells = _writer_row_cells(original_xml[table_start + row_start:table_start + row_end])
+        cell_match = next(
+            (item for item in enumerate(cells)
+             if table_start + row_start + item[1][0] < anchor_start < table_start + row_start + item[1][1]),
+            None,
+        )
+        if cell_match is None:
+            continue
+        cell_index, (_cell_start, _cell_end) = cell_match
+        source_cell_xml = original_xml[
+            table_start + row_start + cells[cell_index][0]:
+            table_start + row_start + cells[cell_index][1]
+        ]
+        source_paragraphs = _writer_direct_cell_paragraph_ranges(source_cell_xml)
+        source_paragraph_index = next(
+            (index for index, (start, end) in enumerate(source_paragraphs)
+             if start <= paragraph_start - row_start - cells[cell_index][0] < end),
+            None,
+        )
+        if source_paragraph_index is None:
+            continue
+        name = _writer_anchor_name(source_anchor)
+        if name:
+            source_targets.append((name, table_index, row_index, cell_index, source_paragraph_index, source_paragraph))
+
+    result = converted_xml
+    for name, source_table_index, row_index, cell_index, paragraph_index, source_paragraph in source_targets:
+        current_anchor_ranges = _xml_element_ranges(result, "wp:anchor")
+        current_anchor = next(
+            (
+                result[start:end] for start, end in current_anchor_ranges
+                if _writer_anchor_name(result[start:end]) == name
+            ),
+            None,
+        )
+        if not current_anchor:
+            continue
+        current_tables = _writer_table_ranges_outside_textboxes(result)
+        if source_table_index >= len(current_tables):
+            continue
+        target_table_start, target_table_end = current_tables[source_table_index]
+        if target_table_start < result.find(current_anchor) < target_table_end:
+            continue
+        result = result.replace(current_anchor, "", 1)
+        result = re.sub(r"<w:drawing\b[^>]*>\s*</w:drawing\s*>", "", result, count=1, flags=re.IGNORECASE)
+        target_tables = _writer_table_ranges_outside_textboxes(result)
+        if source_table_index >= len(target_tables):
+            continue
+        target_table_start, target_table_end = target_tables[source_table_index]
+        target_table_xml = result[target_table_start:target_table_end]
+        target_rows = _writer_table_rows(target_table_xml)
+        if row_index >= len(target_rows):
+            continue
+        target_row_start, target_row_end = target_rows[row_index]
+        target_cells = _writer_row_cells(target_table_xml[target_row_start:target_row_end])
+        if cell_index >= len(target_cells):
+            continue
+        target_cell_start = target_row_start + target_cells[cell_index][0]
+        target_cell_end = target_row_start + target_cells[cell_index][1]
+        target_cell_xml = target_table_xml[target_cell_start:target_cell_end]
+        target_paragraphs = _writer_direct_cell_paragraph_ranges(target_cell_xml)
+        source_flow = _writer_flow_text(source_paragraph)
+        target_paragraph = None
+        if source_flow:
+            target_paragraph = next(
+                ((start, end) for start, end in target_paragraphs
+                 if _writer_flow_text(target_cell_xml[start:end]) == source_flow),
+                None,
+            )
+        elif paragraph_index < len(target_paragraphs):
+            candidate = target_cell_xml[target_paragraphs[paragraph_index][0]:target_paragraphs[paragraph_index][1]]
+            if not _writer_flow_text(candidate):
+                target_paragraph = target_paragraphs[paragraph_index]
+        drawing = f"<w:r><w:drawing>{current_anchor}</w:drawing></w:r>"
+        if target_paragraph:
+            paragraph_start, paragraph_end = target_paragraph
+            absolute_start = target_table_start + target_cell_start + paragraph_start
+            absolute_end = target_table_start + target_cell_start + paragraph_end
+            paragraph_xml = result[absolute_start:absolute_end]
+            close = paragraph_xml.lower().rfind("</w:p")
+            if close >= 0:
+                paragraph_xml = paragraph_xml[:close] + drawing + paragraph_xml[close:]
+                result = result[:absolute_start] + paragraph_xml + result[absolute_end:]
+        else:
+            opening = re.match(r"<w:p\b[^>]*>", source_paragraph, re.IGNORECASE)
+            ppr = _writer_direct_property(source_paragraph, "pPr")
+            new_paragraph = f"{opening.group(0) if opening else '<w:p>'}{ppr}{drawing}</w:p>"
+            absolute_end = target_table_start + target_cell_end
+            result = result[:absolute_end] + new_paragraph + result[absolute_end:]
     return result
 
 
@@ -26132,6 +26354,7 @@ def postprocess_writer_docx(
     new_xml = _relocate_passthrough_anchors(
         new_xml, original_xml, pristine_document=pristine_document,
     )
+    new_xml = _relocate_passthrough_table_textboxes(new_xml, original_xml)
     deleted_names = {
         str(item.get("anchorName"))
         for item in mutation_names
