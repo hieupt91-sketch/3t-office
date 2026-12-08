@@ -58,3 +58,23 @@ def test_self_closing_page_source_carriers_keep_fodp_well_formed() -> None:
     ET.fromstring(with_source_layout)
     assert 'vno:src-slide="ppt/slides/slide1.xml"/>' in with_source_slide
     assert 'vno:src-layout="ppt/slideLayouts/slideLayout1.xml"/>' in with_source_layout
+
+
+def test_self_closing_page_transition_carrier_keeps_fodp_well_formed() -> None:
+    patcher = main._ooxml_zip_patch()
+    pptx = _pptx_with_slide_layout()
+    pptx = patcher.patch_ooxml_zip(
+        pptx,
+        {
+            "ppt/slides/slide1.xml": (
+                f'<p:sld xmlns:p="{P}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<p:cSld/><p:transition spd="slow"><p:fade/></p:transition></p:sld>'
+            ).encode("utf-8")
+        },
+    )
+
+    overlaid = patcher.overlay_fodp_source_transitions(_blank_page_fodp(), pptx)
+
+    ET.fromstring(overlaid)
+    assert 'vno:src-transition=' in overlaid
+    assert 'vno:src-advance="click:1;after:"' in overlaid
