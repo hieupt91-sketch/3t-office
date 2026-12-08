@@ -259,6 +259,25 @@ class SheetDrawingPassthroughTests(unittest.TestCase):
         self.assertEqual(anchors[1]["name"], "Picture 2")
         self.assertEqual(anchors[1]["rel_id"], "rId2")
 
+    def test_parse_xlsx_drawing_images_skips_vml_comments_relationship(self):
+        xlsx = _make_xlsx_with_drawing()
+        rewritten = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(xlsx), "r") as source, zipfile.ZipFile(
+            rewritten, "w", compression=zipfile.ZIP_DEFLATED
+        ) as target:
+            for info in source.infolist():
+                data = source.read(info.filename)
+                if info.filename == "xl/worksheets/_rels/sheet1.xml.rels":
+                    rels = data.decode("utf-8").replace(
+                        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"',
+                        '<Relationship Id="rIdVml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"',
+                    )
+                    data = rels.encode("utf-8")
+                target.writestr(info, data)
+
+        images = _parse_xlsx_drawing_images(rewritten.getvalue())
+        self.assertEqual(len(images["Sheet1"]), 2)
+
     def test_overlay_sheet_drawing_image_ids(self):
         xlsx = _make_xlsx_with_drawing()
         fods = _make_fods_with_images(has_all_images=True)

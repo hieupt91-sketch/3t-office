@@ -16483,7 +16483,13 @@ def _parse_xlsx_drawing_images(xlsx_bytes: bytes) -> dict[str, list[dict]]:
             id_match = re.search(r'Id="([^"]*)"', attrs)
             if not (type_match and target_match and id_match):
                 continue
-            if "drawing" not in type_match.group(1).lower():
+            # A worksheet can list its VML comments drawing before the
+            # SpreadsheetDrawing relationship.  `vmlDrawing` contains the
+            # word "drawing", but it is not the image anchor part we need.
+            # Match a relationship whose last path segment is exactly "drawing"
+            # (real files use the full .../relationships/drawing URI; a bare
+            # "drawing" is accepted too) while still excluding vmlDrawing.
+            if not re.search(r"(?:^|/)drawing$", type_match.group(1), re.IGNORECASE):
                 continue
             target = target_match.group(1)
             if target.startswith("../"):
