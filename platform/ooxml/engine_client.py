@@ -120,7 +120,8 @@ class EngineClient:
         self._responses = responses
         return process
 
-    def request(self, op: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    def request(self, op: str, args: dict[str, Any] | None = None, *, timeout: float | None = None) -> dict[str, Any]:
+        effective_timeout = self.timeout if timeout is None else max(0.05, float(timeout))
         with self._lock:
             process = self._start()
             self._counter += 1
@@ -130,7 +131,7 @@ class EngineClient:
                 payload = {"id": request_id, "op": str(op), "args": args or {}}
                 process.stdin.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
                 process.stdin.flush()
-                line = self._responses.get(timeout=self.timeout)
+                line = self._responses.get(timeout=effective_timeout)
                 if isinstance(line, BaseException):
                     raise OOXMLProtocolError(f"Lỗi đọc phản hồi engine: {type(line).__name__}")
                 if line is None:
@@ -153,7 +154,7 @@ class EngineClient:
                 return {"ok": True, **(result if isinstance(result, dict) else {"result": result})}
             except queue.Empty as exc:
                 self._stop_process()
-                raise OOXMLProtocolError(f"Engine quá thời gian chờ ({self.timeout:g}s)") from exc
+                raise OOXMLProtocolError(f"Engine quá thời gian chờ ({effective_timeout:g}s)") from exc
             except (BrokenPipeError, OSError, json.JSONDecodeError, OOXMLProtocolError):
                 self._stop_process()
                 raise
@@ -191,6 +192,63 @@ class EngineClient:
             args["from"] = from_row
             args["count"] = count
         return self.request("sheet.readRows", args)
+
+    def sheet_layout(self, handle: str, sheet: str | None = None, *,
+                     sheet_index: int = 0, from_row: int | None = None,
+                     count: int | None = None,
+                     content_bounds: bool = False) -> dict[str, Any]:
+        """Bố cục hiển thị của một sheet qua ``sheet.layout`` (ENGINE-PROTOCOL §4.1d).
+
+        ``from_row``/``count`` chọn cửa sổ hàng cần thuộc tính từng hàng
+        (không truyền thì ``rows`` rỗng). ``content_bounds=True`` yêu cầu
+        thêm ``contentBounds`` (hàng/cột cuối có nội dung thật) và
+        ``unsupportedViewFeatures`` luôn có trong kết quả.
+        """
+        args: dict[str, Any] = {"handle": handle}
+        if sheet is not None:
+            args["sheet"] = sheet
+        else:
+            args["sheetIndex"] = sheet_index
+        if from_row is not None:
+            args["from"] = from_row
+            args["count"] = 200 if count is None else count
+        if content_bounds:
+            args["contentBounds"] = True
+        return self.request("sheet.layout", args)
+
+    def workbook_styles(self, handle: str) -> dict[str, Any]:
+        """Bảng định dạng ô của workbook qua ``workbook.styles`` (ENGINE-PROTOCOL §4.1e).
+
+        Phần tử thứ ``s`` của ``formats`` ứng với chỉ số ``style`` của ô
+        trong ``sheet.readRows``. Gọi một lần sau ``open`` và cache theo
+        handle.
+        """
+        return self.request("workbook.styles", {"handle": handle})
+
+    def sheet_drawings(self, handle: str, sheet: str | None = None, *,
+                       sheet_index: int = 0) -> dict[str, Any]:
+        """Danh sách phần vẽ của một sheet qua ``sheet.drawings`` (ENGINE-PROTOCOL §4.1f)."""
+        args: dict[str, Any] = {"handle": handle}
+        if sheet is not None:
+            args["sheet"] = sheet
+        else:
+            args["sheetIndex"] = sheet_index
+        return self.request("sheet.drawings", args)
+
+    def sheet_drawing_image(self, handle: str, sheet: str | None = None,
+                            index: int = 0, *,
+                            sheet_index: int = 0) -> dict[str, Any]:
+        """Ảnh của một phần vẽ qua ``sheet.drawingImage`` (ENGINE-PROTOCOL §4.1f).
+
+        ``index`` lấy từ kết quả ``sheet.drawings``. Trả ``found`` +
+        ``base64``/``contentType``/``bytes`` khi phần vẽ có ảnh.
+        """
+        args: dict[str, Any] = {"handle": handle, "index": int(index)}
+        if sheet is not None:
+            args["sheet"] = sheet
+        else:
+            args["sheetIndex"] = sheet_index
+        return self.request("sheet.drawingImage", args)
 
     def set_values(self, handle: str, cells: list[dict[str, Any]], *,
                    sheet: str | None = None, sheet_index: int = 0) -> dict[str, Any]:
