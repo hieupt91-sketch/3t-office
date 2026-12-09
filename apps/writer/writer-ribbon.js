@@ -1127,6 +1127,7 @@ export const WRITER_RIBBON_TABS = [
         labelKey: "writerRibbon.group.help",
         items: [
           { type: "button", commandId: "writer.help.open", isLarge: true },
+          { type: "button", commandId: "common.help.checkUpdate", isLarge: true },
           { type: "about-button", isLarge: true, label: "Giới thiệu" }
         ]
       }

@@ -54,8 +54,8 @@ export async function runHelpCoverageTests() {
     // Q52 adds help detail to the existing common.file.open command; ribbon command counts stay 230/216.
     // FIX-MAC-1 C-2: View > Appearance (common.view.toggleTheme, added to all three ribbons in 57226af4) now has a
     // handler the audit sees, so it counts as live and covered. U-L5 adds the explicit list "Không" command in the
-    // Writer gallery, so the current Writer count is 232/217/194.
-    if (writer.coveredCount !== writer.liveCount || writer.liveCount !== 232) {
+    // Writer gallery; FEAT-CHECKUPDATE adds the shared updater command, so current counts are 233/218/195.
+    if (writer.coveredCount !== writer.liveCount || writer.liveCount !== 233) {
       throw new Error(`Số lượng lệnh Writer không khớp: covered=${writer.coveredCount}, live=${writer.liveCount}`);
     }
   });
@@ -69,7 +69,7 @@ export async function runHelpCoverageTests() {
         .join("; ");
       throw new Error(`Còn ${uncovered.length} lệnh Sheet chưa có bài Help: ${details}`);
     }
-    if (sheet.coveredCount !== sheet.liveCount || sheet.liveCount !== 217) {
+    if (sheet.coveredCount !== sheet.liveCount || sheet.liveCount !== 218) {
       throw new Error(`Số lượng lệnh Sheet không khớp: covered=${sheet.coveredCount}, live=${sheet.liveCount}`);
     }
   });
@@ -81,7 +81,7 @@ export async function runHelpCoverageTests() {
     if (!entry || entry.ribbon?.tabId !== "formulas" || entry.ribbon?.group !== "Hàm tính toán") {
       throw new Error("Help cảnh báo hàm phải chỉ đúng tab Công thức > nhóm Hàm tính toán.");
     }
-    if (!entry.commandIds.includes("sheet.formula.insertFunction") || analysis.sheet.liveCount !== 217) {
+    if (!entry.commandIds.includes("sheet.formula.insertFunction") || analysis.sheet.liveCount !== 218) {
       throw new Error(`Help liên kết lệnh Chèn hàm đã có mà không tăng số lệnh ribbon: commands=${entry.commandIds.length}, live=${analysis.sheet.liveCount}`);
     }
     if (!text.includes("XLOOKUP") || !text.includes("_xlfn.") || !text.includes("Tắt cảnh báo trong phiên này")) {
@@ -98,7 +98,7 @@ export async function runHelpCoverageTests() {
         .join("; ");
       throw new Error(`Còn ${uncovered.length} lệnh Slides chưa có bài Help: ${details}`);
     }
-    if (slides.coveredCount !== slides.liveCount || slides.liveCount !== 194) {
+    if (slides.coveredCount !== slides.liveCount || slides.liveCount !== 195) {
       throw new Error(`Số lượng lệnh Slides không khớp: covered=${slides.coveredCount}, live=${slides.liveCount}`);
     }
     const transitionHelp = SLIDES_HELP_ENTRIES.find((entry) => entry.commandIds?.includes("slides.transition.apply"));

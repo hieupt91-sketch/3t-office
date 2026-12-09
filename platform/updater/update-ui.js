@@ -1,12 +1,18 @@
 /** Shared update notification and Help controls for Writer, Sheet, and Slides. */
 
 import { showAlertDialog, showConfirmDialog } from "../ui-kit/dialogs.js";
+import { t } from "../i18n/i18n.js";
+import { globalCommandBus } from "../commands/command-bus.js";
 
 let activeApp = null;
 let eventBound = false;
 let restartRequestBound = false;
 const notifiedVersions = new WeakMap();
 let bridgeRetryPending = false;
+let interactiveCheckPromise = null;
+
+const UPDATE_POLL_INTERVAL_MS = 150;
+const UPDATE_POLL_TIMEOUT_MS = 120000;
 
 function getBridge() {
   return typeof window !== "undefined" ? window.pywebview?.api : null;
@@ -32,27 +38,11 @@ function updateHelpSection(app) {
       <div class="vno-help-update-heading">Cập nhật 3T Office</div>
       <p data-vno-update-version>Đang đọc phiên bản…</p>
       <p data-vno-update-status role="status" aria-live="polite">Có thể kiểm tra bản cập nhật khi kết nối được nguồn nội bộ.</p>
-      <button type="button" class="vno-btn" data-vno-update-check>Kiểm tra cập nhật</button>
+      <button type="button" class="vno-btn" data-vno-update-check>${t("updater.checkButton", "Kiểm tra bản cập nhật")}</button>
     `;
     (root.querySelector(".vno-help-article") || root).appendChild(section);
-    section.querySelector("[data-vno-update-check]").addEventListener("click", async () => {
-      const button = section.querySelector("[data-vno-update-check]");
-      const status = section.querySelector("[data-vno-update-status]");
-      const bridge = getBridge();
-      if (!bridge?.check_for_updates) {
-        status.textContent = "Cầu nối cập nhật chưa sẵn sàng. Hãy thử lại sau.";
-        return;
-      }
-      button.disabled = true;
-      status.textContent = "Đang kiểm tra bản cập nhật…";
-      try {
-        const result = await bridge.check_for_updates();
-        if (!result?.queued) status.textContent = "Đang kiểm tra hoặc nguồn cập nhật chưa được cấu hình.";
-      } catch {
-        status.textContent = "Không thể bắt đầu kiểm tra. 3T Office vẫn dùng bình thường.";
-      } finally {
-        button.disabled = false;
-      }
+    section.querySelector("[data-vno-update-check]").addEventListener("click", () => {
+      void checkForUpdatesInteractive(activeApp);
     });
   }
   return section;
@@ -109,6 +99,117 @@ export async function restartWithSaveCheck(app, api = getBridge()) {
     return false;
   }
   return true;
+}
+
+function waitForUpdatePoll() {
+  return new Promise((resolve) => setTimeout(resolve, UPDATE_POLL_INTERVAL_MS));
+}
+
+function isFinishedUpdateState(state) {
+  return Boolean(state?.ready && state.available_version)
+    || ["up-to-date", "disabled", "unavailable"].includes(state?.status);
+}
+
+async function showInteractiveUpdateResult(app, state, api) {
+  if (state?.ready && state.available_version) {
+    const shouldRestart = await showConfirmDialog({
+      title: t("updater.updateAvailableTitle", "Đã có bản cập nhật"),
+      message: t("updater.updateAvailableMessage", {
+        version: escapeHtml(state.available_version)
+      }),
+      confirmText: t("updater.updateNow", "Cập nhật ngay"),
+      cancelText: t("updater.postpone", "Tạm hoãn")
+    });
+    if (shouldRestart) return restartWithSaveCheck(app, api);
+    return false;
+  }
+
+  if (state?.status === "up-to-date") {
+    await showAlertDialog({
+      title: t("updater.upToDateTitle", "Đã kiểm tra bản cập nhật"),
+      message: t("updater.upToDateMessage", {
+        version: escapeHtml(state.current_version || "không xác định")
+      }),
+      type: "info"
+    });
+    return false;
+  }
+
+  if (state?.status === "disabled") {
+    await showAlertDialog({
+      title: t("updater.sourceUnavailableTitle", "Chưa thể kiểm tra bản cập nhật"),
+      message: t("updater.sourceNotConfigured", "Nguồn cập nhật chưa được cấu hình."),
+      type: "warning"
+    });
+    return false;
+  }
+
+  const error = state?.error_message || t("updater.sourceUnavailable", "Không thể kết nối tới nguồn cập nhật đã cấu hình.");
+  await showAlertDialog({
+    title: t("updater.sourceUnavailableTitle", "Chưa thể kiểm tra bản cập nhật"),
+    message: t("updater.checkFailedMessage", {
+      error: escapeHtml(error)
+    }),
+    type: "warning"
+  });
+  return false;
+}
+
+/** Kiểm tra cập nhật theo yêu cầu người dùng, dùng nguyên bridge/updater hiện có. */
+export async function checkForUpdatesInteractive(app = activeApp, api = getBridge()) {
+  if (interactiveCheckPromise) return interactiveCheckPromise;
+
+  interactiveCheckPromise = (async () => {
+    if (!api?.check_for_updates || !api?.get_update_status) {
+      await showAlertDialog({
+        title: t("updater.sourceUnavailableTitle", "Chưa thể kiểm tra bản cập nhật"),
+        message: t("updater.bridgeUnavailable", "Cầu nối cập nhật chưa sẵn sàng. Hãy thử lại sau."),
+        type: "warning"
+      });
+      return false;
+    }
+
+    setHelpState({ current_version: "đang kiểm tra", status: "checking" });
+    try {
+      const request = await api.check_for_updates();
+      let state = request?.state || {};
+      const deadline = Date.now() + UPDATE_POLL_TIMEOUT_MS;
+
+      while (!isFinishedUpdateState(state) && Date.now() < deadline) {
+        await waitForUpdatePoll();
+        state = await api.get_update_status();
+        setHelpState(state || {});
+        renderUpdateNotification(app, state, api);
+      }
+
+      if (!isFinishedUpdateState(state)) {
+        await showAlertDialog({
+          title: t("updater.sourceUnavailableTitle", "Chưa thể kiểm tra bản cập nhật"),
+          message: t("updater.checkTimeout", "Kiểm tra bản cập nhật mất quá nhiều thời gian. Ứng dụng vẫn hoạt động bình thường."),
+          type: "warning"
+        });
+        return false;
+      }
+      return showInteractiveUpdateResult(app, state, api);
+    } catch (error) {
+      await showAlertDialog({
+        title: t("updater.sourceUnavailableTitle", "Chưa thể kiểm tra bản cập nhật"),
+        message: t("updater.checkFailedMessage", {
+          error: escapeHtml(error?.message || "lỗi không xác định")
+        }),
+        type: "warning"
+      });
+      return false;
+    } finally {
+      interactiveCheckPromise = null;
+    }
+  })();
+
+  return interactiveCheckPromise;
+}
+
+function bindUpdaterCommand(app) {
+  globalCommandBus.bindHandler("common.help.checkUpdate", () => checkForUpdatesInteractive(app));
 }
 
 async function handleRestartSaveRequest(event) {
@@ -190,6 +291,7 @@ function handleUpdateState(event) {
 
 export async function connectUpdaterUi(app) {
   activeApp = app || null;
+  bindUpdaterCommand(activeApp);
   if (typeof window === "undefined") return false;
   updateHelpSection(activeApp);
   if (!eventBound) {

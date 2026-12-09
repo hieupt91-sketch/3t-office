@@ -58,6 +58,7 @@ export const COMMON_COMMANDS = [
   { id: "common.macro.manager", category: "macro", label: "Xem Macro", icon: "macroManager", tooltip: "Xem, chạy, đổi tên hoặc xóa các Macro đã ghi (Alt+F8)", shortcut: "Alt+F8" },
 
   // Trợ giúp & Giới thiệu (Help & About)
+  { id: "common.help.checkUpdate", category: "help", label: "Kiểm tra bản cập nhật", icon: "refreshTable", tooltip: "Kiểm tra xem có phiên bản 3T Office mới hơn không" },
   { id: "common.help.about", category: "help", label: "Giới thiệu 3T Office", icon: "help", tooltip: "Xem thông tin phiên bản, bản quyền và giấy phép nguồn mở 3T Office" }
 ];
 

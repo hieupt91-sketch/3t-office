@@ -52,6 +52,21 @@ export const enStrings = {
     sheet: "Sheet (Spreadsheet)",
     slides: "Slide (Presentation)"
   },
+  updater: {
+    checkButton: "Check for updates",
+    updateAvailableTitle: "Update available",
+    updateAvailableMessage: "Update {version} is available. Do you want to update now?",
+    updateNow: "Update now",
+    postpone: "Later",
+    upToDateTitle: "Update check complete",
+    upToDateMessage: "You are using the latest version ({version}).",
+    sourceUnavailableTitle: "Could not check for updates",
+    sourceNotConfigured: "The update source has not been configured.",
+    sourceUnavailable: "Could not connect to a configured update source.",
+    checkFailedMessage: "Could not check for updates: {error}",
+    bridgeUnavailable: "The update bridge is not ready. Try again later.",
+    checkTimeout: "The update check took too long. The application will continue running normally."
+  },
   writerArrange: {
     wrapTitle: "Wrap Text", positionTitle: "Position", choosePosition: "Choose position…",
     alignTitle: "Align", chooseAlign: "Choose alignment…", height: "Height (px)", width: "Width (px)",
@@ -863,6 +878,7 @@ export const enStrings = {
     "common.file.exportConvert": { label: "Export & Convert", tooltip: "Export document to PDF or other file formats" },
     "common.file.print": { label: "Print", tooltip: "Print the document (Ctrl+P)" },
     "common.file.close": { label: "Close", tooltip: "Close the document (Ctrl+W)" },
+    "common.help.checkUpdate": { label: "Check for updates", tooltip: "Check whether a newer 3T Office version is available" },
     "common.help.about": { label: "About 3T Office", tooltip: "View version, copyright and open source licenses for 3T Office" },
     "common.macro.recordToggle": { label: "Record Macro", tooltip: "Start/Stop recording actions into a Macro (Ctrl+Shift+R)" },
     "common.macro.manager": { label: "View Macros", tooltip: "View, run, rename or delete recorded Macros (Alt+F8)" },

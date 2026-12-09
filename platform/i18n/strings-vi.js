@@ -51,6 +51,21 @@ export const viStrings = {
     sheet: "Sheet (Bảng tính)",
     slides: "Slide (Trình chiếu)"
   },
+  updater: {
+    checkButton: "Kiểm tra bản cập nhật",
+    updateAvailableTitle: "Đã có bản cập nhật",
+    updateAvailableMessage: "Đã có bản cập nhật {version}. Bạn muốn cập nhật ngay?",
+    updateNow: "Cập nhật ngay",
+    postpone: "Tạm hoãn",
+    upToDateTitle: "Đã kiểm tra bản cập nhật",
+    upToDateMessage: "Bạn đang dùng phiên bản mới nhất ({version}).",
+    sourceUnavailableTitle: "Chưa thể kiểm tra bản cập nhật",
+    sourceNotConfigured: "Nguồn cập nhật chưa được cấu hình.",
+    sourceUnavailable: "Không thể kết nối tới nguồn cập nhật đã cấu hình.",
+    checkFailedMessage: "Không thể kiểm tra bản cập nhật: {error}",
+    bridgeUnavailable: "Cầu nối cập nhật chưa sẵn sàng. Hãy thử lại sau.",
+    checkTimeout: "Kiểm tra bản cập nhật mất quá nhiều thời gian. Ứng dụng vẫn hoạt động bình thường."
+  },
   writerArrange: {
     wrapTitle: "Ngắt dòng văn bản", positionTitle: "Vị trí", choosePosition: "Chọn vị trí…",
     alignTitle: "Căn chỉnh", chooseAlign: "Chọn căn…", height: "Cao (px)", width: "Rộng (px)",
@@ -862,6 +877,7 @@ export const viStrings = {
     "common.file.exportConvert": { label: "Xuất và chuyển đổi", tooltip: "Xuất tài liệu sang PDF hoặc các định dạng tệp khác" },
     "common.file.print": { label: "In tài liệu", tooltip: "In tài liệu (Ctrl+P)" },
     "common.file.close": { label: "Đóng", tooltip: "Đóng tài liệu (Ctrl+W)" },
+    "common.help.checkUpdate": { label: "Kiểm tra bản cập nhật", tooltip: "Kiểm tra xem có phiên bản 3T Office mới hơn không" },
     "common.help.about": { label: "Giới thiệu 3T Office", tooltip: "Xem thông tin phiên bản, bản quyền và giấy phép nguồn mở 3T Office" },
     "common.macro.recordToggle": { label: "Ghi Macro", tooltip: "Bắt đầu/Dừng ghi lại thao tác thành Macro (Ctrl+Shift+R)" },
     "common.macro.manager": { label: "Xem Macro", tooltip: "Xem, chạy, đổi tên hoặc xóa các Macro đã ghi (Alt+F8)" },
