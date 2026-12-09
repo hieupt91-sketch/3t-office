@@ -315,6 +315,8 @@ struct FormulaEvaluator {
         case "SCAN": return scanArray(args)
         case "REDUCE": return reduceArray(args)
         case "MAKEARRAY": return makeArray(args)
+        case "MMULT": return mmult(args)
+        case "MUNIT": return munit(args)
         default: return nil
         }
     }
@@ -365,6 +367,94 @@ struct FormulaEvaluator {
                 guard v.isFinite else { return .scalar(.error(FormulaErrors.calc)) }
                 line.append(.number(v))
             }
+            out.append(line)
+        }
+        return .array(out)
+    }
+
+    // MARK: Hàm ma trận — MMULT / MUNIT (M7 lát 34, INBOX-MAC #17)
+
+    /// MMULT(mảng1, mảng2): tích ma trận m×n · n×p = m×p. Số cột mảng1 phải
+    /// bằng số hàng mảng2, nếu không → #VALUE!; ô rỗng hoặc chuỗi (kể cả
+    /// chuỗi số) → #VALUE!; logic TRUE→1, FALSE→0; ô lỗi lan truyền nguyên
+    /// vẹn; kết quả vượt giới hạn phần tử → #CALC!, tràn số → #NUM!.
+    private func mmult(_ args: [FormulaExpr]) -> EvalValue {
+        guard args.count == 2 else { return .scalar(.error(FormulaErrors.value)) }
+        guard let a = materialize(eval(args[0])), let b = materialize(eval(args[1])),
+              !a.isEmpty, !b.isEmpty,
+              let aCols = a.first?.count, aCols > 0,
+              let bCols = b.first?.count, bCols > 0,
+              a.allSatisfy({ $0.count == aCols }), b.allSatisfy({ $0.count == bCols }) else {
+            return .scalar(.error(FormulaErrors.value))
+        }
+        let m = a.count, n = aCols, p = bCols
+        guard n == b.count else { return .scalar(.error(FormulaErrors.value)) }
+        guard m * p <= Self.maxElementwiseCells else { return .scalar(.error(FormulaErrors.calc)) }
+        // Ô lỗi lan truyền nguyên vẹn (quét theo thứ tự hàng rồi cột).
+        for grid in [a, b] {
+            for line in grid {
+                for c in line {
+                    if case .error(let e) = c { return .scalar(.error(e)) }
+                }
+            }
+        }
+        func numbers(_ grid: [[CellValue]]) -> [[Double]]? {
+            var out: [[Double]] = []
+            out.reserveCapacity(grid.count)
+            for line in grid {
+                var row: [Double] = []
+                row.reserveCapacity(line.count)
+                for c in line {
+                    switch c {
+                    case .number(let d): row.append(d)
+                    case .bool(let b): row.append(b ? 1 : 0)
+                    default: return nil
+                    }
+                }
+                out.append(row)
+            }
+            return out
+        }
+        guard let an = numbers(a), let bn = numbers(b) else {
+            return .scalar(.error(FormulaErrors.value))
+        }
+        var out: [[CellValue]] = []
+        out.reserveCapacity(m)
+        for i in 0..<m {
+            var line: [CellValue] = []
+            line.reserveCapacity(p)
+            for j in 0..<p {
+                var sum = 0.0
+                for k in 0..<n { sum += an[i][k] * bn[k][j] }
+                guard sum.isFinite else { return .scalar(.error(FormulaErrors.num)) }
+                line.append(.number(sum))
+            }
+            out.append(line)
+        }
+        return .array(out)
+    }
+
+    /// MUNIT(cấp): ma trận đơn vị cấp n. Cấp cắt phần lẻ về nguyên như
+    /// SEQUENCE, phải ≥ 1 nếu không → #VALUE!; đối số không phải số
+    /// → #VALUE!; lỗi trong đối số lan truyền nguyên vẹn; cấp quá lớn
+    /// (n² vượt giới hạn phần tử) → #CALC!.
+    private func munit(_ args: [FormulaExpr]) -> EvalValue {
+        guard args.count == 1 else { return .scalar(.error(FormulaErrors.value)) }
+        let v = scalar(eval(args[0]))
+        if case .error(let e) = v { return .scalar(.error(e)) }
+        guard let d = number(v), d.isFinite else { return .scalar(.error(FormulaErrors.value)) }
+        let n0 = d.rounded(.towardZero)
+        guard n0 >= 1 else { return .scalar(.error(FormulaErrors.value)) }
+        guard n0 <= Double(Self.maxElementwiseCells),
+              n0 * n0 <= Double(Self.maxElementwiseCells) else {
+            return .scalar(.error(FormulaErrors.calc))
+        }
+        let n = Int(n0)
+        var out: [[CellValue]] = []
+        out.reserveCapacity(n)
+        for i in 0..<n {
+            var line: [CellValue] = Array(repeating: .number(0), count: n)
+            line[i] = .number(1)
             out.append(line)
         }
         return .array(out)

@@ -10,6 +10,7 @@ import XCTest
 /// M7 lát 27: TEXTSPLIT / TEXTBEFORE / TEXTAFTER (INBOX-MAC #17).
 /// M7 lát 28: LAMBDA — giá trị hàm, gọi trực tiếp, qua LET, qua tên định nghĩa (đệ quy).
 /// M7 lát 29: MAP / BYROW / BYCOL / SCAN / REDUCE / MAKEARRAY (INBOX-MAC #17).
+/// M7 lát 34: MMULT / MUNIT (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -1754,6 +1755,119 @@ final class FormulaDynamicArrayTests: XCTestCase {
     func testMakeArrayOversizeIsCalcError() {
         XCTAssertEqual(calc(engine(), "=MAKEARRAY(2000,2000,LAMBDA(r,c,1))"), .error("#CALC!"),
                        "4.000.000 ô vượt giới hạn 1.000.000 phần tử")
+    }
+
+    // MARK: MMULT / MUNIT (lát 34)
+
+    func testMmultSquareViaCSE() {
+        let e = engine()
+        e.setValue(.number(5), sheet: "Data", at: "C1")
+        e.setValue(.number(6), sheet: "Data", at: "D1")
+        e.setValue(.number(7), sheet: "Data", at: "C2")
+        e.setValue(.number(8), sheet: "Data", at: "D2")
+        XCTAssertEqual(cse(e, "=MMULT(A1:B2,C1:D2)", "F1:G2"),
+                       [.number(19), .number(22), .number(43), .number(50)],
+                       "1*5+2*7=19, 1*6+2*8=22, 3*5+4*7=43, 3*6+4*8=50")
+    }
+
+    func testMmultRectangularViaCSE() {
+        XCTAssertEqual(cse(engine(), "=MMULT({1,2,3;4,5,6},{7,8;9,10;11,12})", "D1:E2"),
+                       [.number(58), .number(64), .number(139), .number(154)],
+                       "2x3 · 3x2 = 2x2")
+    }
+
+    func testMmultVectorAndScalar() {
+        XCTAssertEqual(calc(engine(), "=MMULT({1,2,3},{4;5;6})"), .number(32),
+                       "1*4+2*5+3*6=32, tích vô hướng ra 1x1")
+        XCTAssertEqual(calc(engine(), "=MMULT(2,3)"), .number(6), "vô hướng coi như 1x1")
+    }
+
+    func testMmultInSum() {
+        let e = engine()
+        e.setValue(.number(5), sheet: "Data", at: "C1")
+        e.setValue(.number(6), sheet: "Data", at: "D1")
+        e.setValue(.number(7), sheet: "Data", at: "C2")
+        e.setValue(.number(8), sheet: "Data", at: "D2")
+        XCTAssertEqual(calc(e, "=SUM(MMULT(A1:B2,C1:D2))"), .number(134), "19+22+43+50")
+    }
+
+    func testMmultDimensionMismatchAndArgCount() {
+        XCTAssertEqual(calc(engine(), "=MMULT(A1:B2,A1:C1)"), .error("#VALUE!"),
+                       "2 cột ≠ 1 hàng")
+        XCTAssertEqual(calc(engine(), "=MMULT(A1:B2)"), .error("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc(engine(), "=MMULT(A1:B2,C1:D2,A1)"), .error("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc(engine(), "=MMULT({1e308,1e308},{1e308;1e308})"), .error("#NUM!"),
+                       "tràn số → #NUM!")
+    }
+
+    func testMmultTextAndEmptyAreValueError() {
+        let e = engine()
+        e.setValue(.string("x"), sheet: "Data", at: "C1")
+        e.setValue(.number(6), sheet: "Data", at: "D1")
+        e.setValue(.number(7), sheet: "Data", at: "C2")
+        e.setValue(.number(8), sheet: "Data", at: "D2")
+        XCTAssertEqual(calc(e, "=MMULT(A1:B2,C1:D2)"), .error("#VALUE!"), "ô chữ → #VALUE!")
+        XCTAssertEqual(calc(engine(), "=MMULT(A1:B2,A1:C2)"), .error("#VALUE!"),
+                       "C1:C2 rỗng → #VALUE! (2x2 · 2x3, khớp chiều nhưng có ô rỗng)")
+        let e3 = engine()
+        e3.setValue(.string("3"), sheet: "Data", at: "C1")
+        e3.setValue(.number(6), sheet: "Data", at: "D1")
+        e3.setValue(.number(7), sheet: "Data", at: "C2")
+        e3.setValue(.number(8), sheet: "Data", at: "D2")
+        XCTAssertEqual(calc(e3, "=MMULT(A1:B2,C1:D2)"), .error("#VALUE!"),
+                       "chuỗi số vẫn là chuỗi → #VALUE!")
+    }
+
+    func testMmultBoolCoercedAndErrorPropagates() {
+        let e = engine()
+        e.setValue(.bool(true), sheet: "Data", at: "C1")
+        e.setValue(.number(2), sheet: "Data", at: "D1")
+        e.setValue(.number(3), sheet: "Data", at: "C2")
+        e.setValue(.number(4), sheet: "Data", at: "C3")
+        XCTAssertEqual(calc(e, "=MMULT(C1:D1,C2:C3)"), .number(11),
+                       "TRUE→1: 1*3+2*4=11")
+        let e2 = engine()
+        e2.setFormula("=1/0", sheet: "Data", at: "C1")
+        e2.setValue(.number(6), sheet: "Data", at: "D1")
+        e2.setValue(.number(7), sheet: "Data", at: "C2")
+        e2.setValue(.number(8), sheet: "Data", at: "D2")
+        XCTAssertEqual(calc(e2, "=MMULT(A1:B2,C1:D2)"), .error("#DIV/0!"),
+                       "ô lỗi trong mảng → lan nguyên vẹn")
+    }
+
+    func testMunitBasic() {
+        XCTAssertEqual(cse(engine(), "=MUNIT(2)", "D1:E2"),
+                       [.number(1), .number(0), .number(0), .number(1)])
+        XCTAssertEqual(cse(engine(), "=MUNIT(3)", "D1:F3"),
+                       [.number(1), .number(0), .number(0),
+                        .number(0), .number(1), .number(0),
+                        .number(0), .number(0), .number(1)])
+        XCTAssertEqual(calc(engine(), "=MUNIT(1)"), .number(1), "cấp 1 ra 1x1")
+    }
+
+    func testMunitTruncatesAndRejects() {
+        XCTAssertEqual(cse(engine(), "=MUNIT(2.7)", "D1:E2"),
+                       [.number(1), .number(0), .number(0), .number(1)],
+                       "2.7 cắt về 2 như SEQUENCE")
+        XCTAssertEqual(calc(engine(), "=MUNIT(0)"), .error("#VALUE!"))
+        XCTAssertEqual(calc(engine(), "=MUNIT(-2)"), .error("#VALUE!"))
+        XCTAssertEqual(calc(engine(), "=MUNIT(\"x\")"), .error("#VALUE!"))
+        XCTAssertEqual(calc(engine(), "=MUNIT()"), .error("#VALUE!"))
+        XCTAssertEqual(calc(engine(), "=MUNIT(2,2)"), .error("#VALUE!"))
+        XCTAssertEqual(calc(engine(), "=MUNIT(1/0)"), .error("#DIV/0!"), "lỗi lan nguyên vẹn")
+    }
+
+    func testMunitOversizeIsCalcError() {
+        XCTAssertEqual(calc(engine(), "=MUNIT(2000)"), .error("#CALC!"),
+                       "2000² = 4.000.000 ô vượt giới hạn 1.000.000 phần tử")
+    }
+
+    func testMmultIdentityProperty() {
+        XCTAssertEqual(cse(engine(), "=MMULT(MUNIT(2),A1:B2)", "D1:E2"),
+                       [.number(1), .number(2), .number(3), .number(4)],
+                       "đơn vị nhân vào giữ nguyên ma trận")
+        XCTAssertEqual(calc(engine(), "=SUM(MMULT(A1:B2,MUNIT(2)))"), .number(10),
+                       "nhân phải cũng giữ nguyên: 1+2+3+4")
     }
 
     // MARK: Kết hợp (lát 29)
