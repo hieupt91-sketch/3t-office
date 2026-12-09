@@ -28,7 +28,40 @@ final class FormulaSyntaxTests: XCTestCase {
         XCTAssertThrowsError(try tok("'Sheet A1"))
         XCTAssertThrowsError(try tok("'Sheet'A1"))
         XCTAssertThrowsError(try tok("#FOO!"))
-        XCTAssertThrowsError(try tok("1 @ 2"))
+        // "1 @ 2" KHÔNG lỗi ở tầng tokenize (tokenizer chưa từng kiểm vị trí
+        // của "@") — lỗi chỉ lộ ở tầng parse (token thừa); xem testParseSpillOperator
+        // và testAtSingleCellScalarAndDouble. (Sửa kỳ vọng sai có sẵn từ lát 36.)
+        XCTAssertEqual(try tok("1 @ 2"), [.number(1), .at, .number(2)])
+        XCTAssertThrowsError(try FormulaParser.parse("1 @ 2"))
+    }
+
+    func testTokenizeSpillOperator() throws {
+        XCTAssertEqual(try tok("A1#"), [.cell("A1"), .spill])
+        XCTAssertEqual(try tok("$A$1#"), [.cell("$A$1"), .spill])
+        XCTAssertEqual(try tok("SUM(A1#)"), [.function("SUM"), .lparen, .cell("A1"), .spill, .rparen])
+        XCTAssertEqual(try tok("Data!A1#"), [.sheet("Data"), .cell("A1"), .spill])
+        // Hằng lỗi vẫn ưu tiên: "#VALUE!" không thành spill; "A1#VALUE!" giữ
+        // token cũ (parser sẽ báo lỗi cú pháp vì thiếu toán tử).
+        XCTAssertEqual(try tok("A1#VALUE!"), [.cell("A1"), .error("#VALUE!")])
+        XCTAssertEqual(try tok("#DIV/0!"), [.error("#DIV/0!")])
+    }
+
+    func testParseSpillOperator() throws {
+        XCTAssertEqual(try FormulaParser.parse("A1#"),
+                       .spill(.cell(sheet: nil, ref: "A1")))
+        XCTAssertEqual(try FormulaParser.parse("SUM(A1#)"),
+                       .call("SUM", [.spill(.cell(sheet: nil, ref: "A1"))]))
+        XCTAssertEqual(try FormulaParser.parse("Data!A1#"),
+                       .spill(.cell(sheet: "Data", ref: "A1")))
+        // Vùng nhiều ô + # → parse được, evaluator trả #VALUE!.
+        XCTAssertEqual(try FormulaParser.parse("A1:B2#"),
+                       .spill(.range(sheet: nil, range: CellRange("A1:B2")!)))
+        // references của spill phục vụ sắp topo (phụ thuộc vào ô neo).
+        let e = try FormulaParser.parse("SUM(A1#,B1#)")
+        XCTAssertEqual(e.references.count, 2)
+        XCTAssertThrowsError(try FormulaParser.parse("A1#VALUE!"), "hằng lỗi sau ô không có toán tử")
+        XCTAssertThrowsError(try FormulaParser.parse("#"), "# trơ trọi")
+        XCTAssertThrowsError(try FormulaParser.parse("1#"), "# sau số")
     }
 
     func testParsePrecedence() throws {

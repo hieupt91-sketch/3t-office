@@ -19,6 +19,7 @@ public enum FormulaToken: Equatable {
     case op(String)           // + - * / ^ & = <> < > <= >=
     case percent
     case at // toán tử giao ngầm "@" (M7 lát 36)
+    case spill // toán tử tràn "#" (M7 lát 37): A1# = toàn bộ vùng tràn neo tại A1
     case lparen, rparen, comma, colon, lbrace, rbrace, semicolon
 }
 
@@ -111,6 +112,18 @@ public enum FormulaTokenizer {
                 let rest = String(s[i...]).uppercased()
                 if let e = errorLiterals.first(where: { rest.hasPrefix($0) }) {
                     out.append(.error(e)); i += e.count; continue
+                }
+                // Toán tử tràn "#" (M7 lát 37): hậu tố sau một tham chiếu hoặc
+                // biểu thức trả tham chiếu/mảng (A1#, $A$1#, Data!A1#, Tên#, (A1)#,
+                // SEQUENCE(3)#, {1,2}# — các dạng sau vẫn parse, evaluator trả
+                // #VALUE! khi neo không phải ô duy nhất chứa công thức mảng động).
+                // "#FOO!" vẫn lỗi như cũ; hằng lỗi sau ô (A1#VALUE!) vẫn giữ
+                // hành vi cũ (lỗi cú pháp ở parser).
+                switch out.last {
+                case .cell, .rparen, .rbrace, .name:
+                    out.append(.spill); i += 1; continue
+                default:
+                    break
                 }
                 throw FormulaSyntaxError(message: "hằng lỗi không hợp lệ", position: i)
             }

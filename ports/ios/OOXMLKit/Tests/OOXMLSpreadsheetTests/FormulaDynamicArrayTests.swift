@@ -13,6 +13,7 @@ import XCTest
 /// M7 lát 34: MMULT / MUNIT (INBOX-MAC #17).
 /// M7 lát 35: EXPAND (INBOX-MAC #17).
 /// M7 lát 36: toán tử giao ngầm "@" (INBOX-MAC #17).
+/// M7 lát 37: toán tử tràn "#" (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -2041,6 +2042,118 @@ final class FormulaDynamicArrayTests: XCTestCase {
         XCTAssertEqual(cse(e, "=@SEQUENCE(2,2)", "D1:E2"),
                        [.number(1), .number(2), .number(3), .number(4)],
                        "CSE: @ trên mảng lấy theo vị trí từng ô")
+    }
+
+    // MARK: Toán tử tràn "#" (M7 lát 37)
+
+    func testSpillSumSequence() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .number(6), "SEQUENCE(3) = 1+2+3")
+        XCTAssertEqual(calc(e, "=COUNT(A1#)"), .number(3))
+        XCTAssertEqual(calc(e, "=SUM(A1#*2)"), .number(12), "tràn * 2 theo từng phần tử")
+    }
+
+    func testSpillMatrixAndRow() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(2,2)", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .number(10), "1+2+3+4")
+        e.setFormula("=TRANSPOSE({1,2,3})", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .number(6), "hàng tràn 1x3")
+    }
+
+    func testSpillSingleCellResult() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(1)", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=A1#"), .number(1), "tràn 1 ô → chính giá trị đó")
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .number(1))
+    }
+
+    func testSpillBareFormulaIsValueError() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "A1")
+        // Engine chưa tràn giá trị sang ô kề (như SEQUENCE trần): A1# đứng một
+        // mình cũng vậy — mảng nhiều ô không ép được về một ô.
+        XCTAssertEqual(calc(e, "=A1#"), .error("#VALUE!"))
+    }
+
+    func testSpillAnchorNotFormula() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .error("#VALUE!"), "A1 là hằng 1, không tràn")
+        XCTAssertEqual(calc(e, "=SUM(C9#)"), .error("#VALUE!"), "ô trống không tràn")
+        e.setFormula("=6*7", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .error("#VALUE!"), "công thức scalar không tràn")
+        e.setFormula("=1/0", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .error("#VALUE!"), "công thức lỗi không tràn")
+    }
+
+    func testSpillAnchorRangeFormula() {
+        let e = engine()
+        e.setValue(.number(6), sheet: "Data", at: "B3")
+        e.setFormula("=B1:B3", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .number(12), "B1:B3 = 2+4+6")
+    }
+
+    func testSpillInvalidAnchors() {
+        XCTAssertEqual(calc(engine(), "=SUM(A1:B2#)"), .error("#VALUE!"), "neo phải là một ô")
+        XCTAssertEqual(calc(engine(), "=SUM(SEQUENCE(3)#)"), .error("#VALUE!"), "hàm trần không phải tham chiếu")
+        XCTAssertEqual(calc(engine(), "=SUM({1,2}#)"), .error("#VALUE!"), "hằng mảng không phải tham chiếu")
+        XCTAssertEqual(calc(engine(), "=SUM(NoSheet!A1#)"), .error("#REF!"), "sheet không còn → #REF!")
+        XCTAssertEqual(calc(engine(), "=SUM(BadName#)"), .error("#NAME?"), "tên lạ → #NAME?")
+    }
+
+    func testSpillCrossSheetAndCase() {
+        let e = engine()
+        e.addSheet("Other")
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "A1")
+        e.setFormula("=SUM(Data!A1#)", sheet: "Other", at: "B2")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Other", at: "B2"), .number(6))
+        XCTAssertEqual(calc(e, "=SUM(a1#)"), .number(6), "chữ thường vẫn nhận")
+        XCTAssertEqual(calc(e, "=SUM($A$1#)"), .number(6), "$ tuyệt đối vẫn nhận")
+    }
+
+    func testSpillChain() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "A1")
+        e.setFormula("=A1#", sheet: "Data", at: "B1")
+        XCTAssertEqual(calc(e, "=SUM(B1#)"), .number(6), "chuỗi tràn B1# → A1# → SEQUENCE")
+    }
+
+    func testSpillCircularIsRef() {
+        let e = engine()
+        e.setFormula("=A1#", sheet: "Data", at: "A1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "A1"), .error("#REF!"), "tự tham chiếu tràn → vòng")
+        e.setFormula("=SUM(B1#)", sheet: "Data", at: "A1")
+        e.setFormula("=SUM(A1#)", sheet: "Data", at: "B1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "A1"), .error("#REF!"), "vòng chéo qua tràn")
+        XCTAssertEqual(e.value(sheet: "Data", at: "B1"), .error("#REF!"))
+    }
+
+    func testSpillCSEAnchorIsValueError() {
+        let e = engine()
+        XCTAssertEqual(cse(e, "=TRANSPOSE(A1:B2)", "D1:E2"),
+                       [.number(1), .number(3), .number(2), .number(4)])
+        XCTAssertEqual(calc(e, "=SUM(D1#)"), .error("#VALUE!"), "CSE không tràn")
+    }
+
+    func testSpillWithAtAndNamedRange() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(3)", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=@A1#"), .number(1), "@ trên tràn → góc trên-trái")
+        e.defineName("SpillSrc", sheet: "Data", range: CellRange("A1:A1")!)
+        XCTAssertEqual(calc(e, "=SUM(SpillSrc#)"), .number(6), "tên vùng 1 ô neo tràn")
+    }
+
+    func testSpillRecalculatesOnDependencyChange() {
+        let e = engine()
+        e.setFormula("=SEQUENCE(B1)", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=SUM(A1#)"), .number(3), "SEQUENCE(2) = 1+2")
+        e.setValue(.number(3), sheet: "Data", at: "B1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "Z99"), .number(6), "đổi B1 → SEQUENCE(3) → SUM 6")
     }
 
     // MARK: Kết hợp (lát 29)

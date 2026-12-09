@@ -15,6 +15,9 @@ protocol FormulaContext {
     /// Biểu thức đích của tên hằng/công thức (M7 lát 17). nil nếu tên không tồn tại
     /// hoặc tên đó là tên vùng (đích là ô/vùng, xem `definedNameTarget`).
     func definedNameExpr(_ name: String) -> FormulaExpr?
+    /// Biểu thức công thức đặt tại ô (M7 lát 37, toán tử tràn `#`): nil nếu ô không
+    /// chứa công thức thường (ô hằng, ô trống, ô thuộc công thức mảng CSE).
+    func formulaExpr(sheet: String, ref: CellReference) -> FormulaExpr?
     /// Hàng/cột lớn nhất có ô (giá trị hoặc công thức) trên sheet; nil = không biết.
     /// Dùng để cắt vùng cả cột (A:E) theo dữ liệu thật thay vì dựng 1 048 576 hàng.
     func usedExtent(sheet: String) -> (maxRow: Int, maxColumn: Int)?
@@ -25,6 +28,9 @@ protocol FormulaContext {
 }
 
 extension FormulaContext {
+    /// Mặc định: ngữ cảnh không biết biểu thức công thức đặt tại ô (M7 lát 37, toán tử `#`).
+    /// Engine thật ghi đè bằng dữ liệu workbook; nil = ô không chứa công thức thường.
+    func formulaExpr(sheet: String, ref: CellReference) -> FormulaExpr? { nil }
     func usedExtent(sheet: String) -> (maxRow: Int, maxColumn: Int)? { nil }
     var aggregateCache: FormulaAggregateCache? { nil }
     var cycleEvents: Int { 0 }
@@ -73,8 +79,13 @@ struct FormulaEvaluator {
     var nameStack: Set<String> = []
     /// Độ sâu lồng gọi lambda đang chạy (M7 lát 28): chặn đệ quy vô hạn tràn ngăn xếp.
     var lambdaDepth: Int = 0
+    /// Độ sâu lồng toán tử tràn "#" đang chạy (M7 lát 37): chuỗi tràn A1#→B1#→…
+    /// luôn hữu hạn nhờ sắp topo ở tầng engine, đây chỉ là đai an toàn.
+    var spillDepth: Int = 0
     /// Giới hạn của engine (không phải Excel): đệ quy lambda sâu hơn thì #VALUE!.
     private static let maxLambdaDepth = 512
+    /// Giới hạn chuỗi tràn lồng nhau (M7 lát 37): sâu hơn thì #VALUE!.
+    private static let maxSpillDepth = 128
     /// Ngân sách ngăn xếp (byte) cho đệ quy lambda, tính từ lần gọi lambda ngoài cùng. Độ sâu 512 cần ~0,4 MB ở bản release nhưng
     /// 2–4 MB ở bản debug (đo trên Linux; luồng chính Windows chỉ có 1 MB, luồng phụ iOS 512 KB) nên giới hạn độ sâu một mình
     /// KHÔNG đủ chặn tràn ngăn xếp: dùng hết ngân sách thì #VALUE! như khi quá độ sâu. Mặc định thận trọng cho luồng nhỏ;
@@ -140,6 +151,8 @@ struct FormulaEvaluator {
             return .scalar(.number(n / 100))
         case .intersect(let x):
             return .scalar(intersectValue(eval(x)))
+        case .spill(let x):
+            return spillValue(x)
         case .binary(let op, let a, let b):
             let l = eval(a), r = eval(b)
             if let arr = elementwise(op, l, r) { return arr }
@@ -223,6 +236,42 @@ struct FormulaEvaluator {
             }
             guard intersectAnchor != nil else { return .error(FormulaErrors.value) }
             return rows[0][0]
+        }
+    }
+
+    /// Toán tử tràn "#" (M7 lát 37, INBOX-MAC #17): `A1#` = toàn bộ vùng tràn của
+    /// công thức mảng động neo tại A1. Quy tắc Excel:
+    /// - neo phải là một ô duy nhất; vùng nhiều ô, hằng, hàm trần → #VALUE!.
+    /// - ô neo không chứa công thức thường (hằng, trống, CSE) → #VALUE!.
+    /// - công thức neo trả mảng → lưới đó (lỗi trong lưới đi qua nguyên vẹn);
+    ///   trả vùng nhiều ô (ví dụ `=B1:B3`) → lưới vùng đó; trả đơn/lỗi → #VALUE!.
+    /// - chuỗi tràn (A1# mà A1 lại chứa B1#...) tính đệ quy qua công thức neo;
+    ///   vòng (kể cả tự tham chiếu) đã bị chặn ở tầng engine (sắp topo → #REF!).
+    private func spillValue(_ x: FormulaExpr) -> EvalValue {
+        let inner = eval(x)
+        // Lỗi của chính tham chiếu neo (sheet không còn → #REF!, tên lạ → #NAME?)
+        // lan nguyên vẹn như mọi tham chiếu khác.
+        if case .scalar(let c) = inner, case .error = c { return inner }
+        guard case .ref(let sh, let r) = inner, r.start == r.end,
+              let expr = context.formulaExpr(sheet: sh, ref: r.start),
+              spillDepth < Self.maxSpillDepth else {
+            return .scalar(.error(FormulaErrors.value))
+        }
+        // Tính lại công thức neo trong phạm vi riêng: "@" bên trong lấy neo làm
+        // vị trí ô công thức; biến LET/LAMBDA ngoài không lọt vào.
+        var sub = FormulaEvaluator(context: context)
+        sub.intersectAnchor = r.start
+        sub.spillDepth = spillDepth + 1
+        switch sub.eval(expr) {
+        case .array(let rows):
+            return .array(rows)
+        case .ref(let sh2, let r2) where r2.start != r2.end:
+            guard let grid = sub.materialize(.ref(sheet: sh2, range: r2)) else {
+                return .scalar(.error(FormulaErrors.value))
+            }
+            return .array(grid)
+        default:
+            return .scalar(.error(FormulaErrors.value))
         }
     }
 
