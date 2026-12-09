@@ -420,6 +420,7 @@ struct FormulaEvaluator {
         case "MAKEARRAY": return makeArray(args)
         case "MMULT": return mmult(args)
         case "MUNIT": return munit(args)
+        case "FREQUENCY": return frequency(args)
         case "EXPAND": return expandArray(args)
         case "GROUPBY": return groupBy(args)
         case "PIVOTBY": return pivotBy(args)
@@ -566,6 +567,67 @@ struct FormulaEvaluator {
             out.append(line)
         }
         return .array(out)
+    }
+
+    /// FREQUENCY(dữ_liệu, khoảng): phân phối tần suất — mảng dọc có số
+    /// phần tử = số khoảng + 1 (phần tử cuối đếm các giá trị vượt khoảng
+    /// cao nhất). Khoảng i đếm các giá trị ≤ khoảng[i], trừ các giá trị
+    /// đã đếm ở khoảng trước (Microsoft Learn, WorksheetFunction.Frequency:
+    /// "counts ... up to and including the bin value, but excludes the
+    /// values already counted in the previous bins"); khoảng phải tăng
+    /// dần, nếu không kết quả sai lệch như Excel. Ô rỗng/chữ/logic trong
+    /// cả hai đối số bị bỏ qua (logic trong hằng mảng cũng bị bỏ qua như
+    /// họ SUMIFS — không phân biệt được nguồn sau khi trải lưới);
+    /// không có giá trị số nào trong dữ liệu → toàn 0; không có khoảng
+    /// nào → mảng 1 phần tử bằng số giá trị số trong dữ liệu. Ô lỗi lan
+    /// truyền nguyên vẹn; sai số lượng đối số hoặc vùng vượt giới hạn →
+    /// #VALUE!; kết quả vượt giới hạn phần tử → #CALC!. Đối chiếu COM
+    /// thật là việc của Windows ở cổng M1 (#11).
+    private func frequency(_ args: [FormulaExpr]) -> EvalValue {
+        guard args.count == 2 else { return .scalar(.error(FormulaErrors.value)) }
+        guard let data = materialize(eval(args[0])),
+              let binsGrid = materialize(eval(args[1])) else {
+            return .scalar(.error(FormulaErrors.value))
+        }
+        var values: [Double] = []
+        for line in data {
+            for c in line {
+                switch c {
+                case .number(let d): values.append(d)
+                case .error(let e): return .scalar(.error(e))
+                default: break
+                }
+            }
+        }
+        var bins: [Double] = []
+        for line in binsGrid {
+            for c in line {
+                switch c {
+                case .number(let d): bins.append(d)
+                case .error(let e): return .scalar(.error(e))
+                default: break
+                }
+            }
+        }
+        guard bins.count + 1 <= Self.maxElementwiseCells else {
+            return .scalar(.error(FormulaErrors.calc))
+        }
+        values.sort()
+        var counts: [Double] = []
+        counts.reserveCapacity(bins.count + 1)
+        var prev = 0
+        for b in bins {
+            // Số giá trị ≤ b (tìm kiếm nhị phân trên mảng đã sắp).
+            var lo = 0, hi = values.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if values[mid] <= b { lo = mid + 1 } else { hi = mid }
+            }
+            counts.append(Double(lo - prev))
+            prev = lo
+        }
+        counts.append(Double(values.count - prev))
+        return .array(counts.map { [.number($0)] })
     }
 
     /// EXPAND(mảng, hàng, [cột], [đệm]): mở rộng mảng tới hàng×cột, ô mới

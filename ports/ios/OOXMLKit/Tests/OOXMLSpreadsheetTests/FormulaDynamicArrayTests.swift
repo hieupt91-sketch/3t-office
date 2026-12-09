@@ -18,6 +18,8 @@ import XCTest
 /// M7 lát 39: PIVOTBY (INBOX-MAC #17).
 /// M7 lát 40: ARRAYTOTEXT / VALUETOTEXT (INBOX-MAC #17).
 /// M7 lát 41: INDIRECT (INBOX-MAC #17).
+/// M7 lát 42: MAXIFS / MINIFS / AVERAGEIFS (INBOX-MAC #17).
+/// M7 lát 43: FREQUENCY (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -2939,5 +2941,71 @@ final class FormulaDynamicArrayTests: XCTestCase {
     func testArrayToTextBadFormat() {
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2,2)"), .error("#VALUE!"))
         XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2,\"x\")"), .error("#VALUE!"))
+    }
+
+    // MARK: FREQUENCY (M7 lát 43)
+
+    func testFrequencyBasic() {
+        XCTAssertEqual(cse(engine(), "=FREQUENCY({1,2,3,4,5,6,7,8,9,10},{3,6,9})", "D1:D4"),
+                       [.number(3), .number(3), .number(3), .number(1)],
+                       "≤3: 1,2,3; (3,6]: 4,5,6; (6,9]: 7,8,9; >9: 10")
+    }
+
+    func testFrequencyRange() {
+        XCTAssertEqual(cse(engine(), "=FREQUENCY(A1:B2,{2,3})", "D1:D3"),
+                       [.number(2), .number(1), .number(1)],
+                       "≤2: 1,2; (2,3]: 3; >3: 4")
+    }
+
+    func testFrequencyIgnoresTextBlankBool() {
+        let e = engine()
+        e.setValue(.string("x"), sheet: "Data", at: "A3")
+        e.setValue(.bool(true), sheet: "Data", at: "B3")
+        e.setValue(.number(5), sheet: "Data", at: "A4")
+        e.setValue(.number(6), sheet: "Data", at: "B4")
+        // A1:B4 = 1,2,3,4,"x",TRUE,5,6 — chữ/logic bị bỏ qua; cột C trống cũng vậy.
+        XCTAssertEqual(cse(e, "=FREQUENCY(A1:B4,{4,5})", "D1:D3"),
+                       [.number(4), .number(1), .number(1)],
+                       "≤4: 1,2,3,4; (4,5]: 5; >5: 6")
+        XCTAssertEqual(cse(e, "=FREQUENCY(A1:C4,{4,5})", "D1:D3"),
+                       [.number(4), .number(1), .number(1)], "ô trống trong vùng bị bỏ qua")
+    }
+
+    func testFrequencyEmptyBins() {
+        // Không có khoảng nào → mảng 1 phần tử = số giá trị số trong dữ liệu.
+        XCTAssertEqual(calc(engine(), "=FREQUENCY(A1:B2,D10)"), .number(4))
+    }
+
+    func testFrequencyEmptyData() {
+        // Không có giá trị số nào → toàn 0.
+        XCTAssertEqual(cse(engine(), "=FREQUENCY(D10,{1,2})", "D1:D3"),
+                       [.number(0), .number(0), .number(0)])
+    }
+
+    func testFrequencyBinBoundaryInclusive() {
+        // Giá trị đúng bằng giới hạn khoảng thuộc về khoảng đó.
+        XCTAssertEqual(cse(engine(), "=FREQUENCY({5,10,15},{5,10,15})", "D1:D4"),
+                       [.number(1), .number(1), .number(1), .number(0)])
+    }
+
+    func testFrequencyErrorPropagates() {
+        let e = engine()
+        e.setFormula("=1/0", sheet: "Data", at: "A3")
+        XCTAssertEqual(calc(e, "=FREQUENCY(A1:A3,{2})"), .error("#DIV/0!"), "lỗi trong dữ liệu lan truyền")
+        let e2 = engine()
+        e2.setFormula("=1/0", sheet: "Data", at: "C1")
+        XCTAssertEqual(calc(e2, "=FREQUENCY(A1:B2,C1)"), .error("#DIV/0!"), "lỗi trong khoảng lan truyền")
+    }
+
+    func testFrequencyWrongArgCount() {
+        XCTAssertEqual(calc(engine(), "=FREQUENCY(A1:B2)"), .error("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc(engine(), "=FREQUENCY(A1:B2,{1},2)"), .error("#VALUE!"), "thừa đối số")
+    }
+
+    func testFrequencyThroughScalarConsumer() {
+        XCTAssertEqual(calc(engine(), "=SUM(FREQUENCY({1,2,3,4,5},{2,4}))"), .number(5),
+                       "2+2+1 qua SUM")
+        XCTAssertEqual(calc(engine(), "=FREQUENCY({1,2,3},{2})"), .error("#VALUE!"),
+                       "mảng nhiều phần tử ở ô đơn, như SEQUENCE(2,2)")
     }
 }
