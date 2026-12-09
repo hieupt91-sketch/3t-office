@@ -138,6 +138,11 @@ extension FormulaEvaluator {
         case "GCD": return try gcdFn(a)
         case "LCM": return try lcmFn(a)
         case "MULTINOMIAL": return try multinomial(a)
+        // Tổng bình phương (M7 lát 50, INBOX-MAC #17)
+        case "SUMSQ": return try sumsq(a)
+        case "SUMX2MY2": return try sumX2(a, .x2my2)
+        case "SUMX2PY2": return try sumX2(a, .x2py2)
+        case "SUMXMY2": return try sumX2(a, .xmy2)
         case "INT": try need(a, 1...1); return .number((try nm(a[0])).rounded(.down))
         case "MOD": return try mod(a)
         case "POWER": return try power(a)
@@ -1844,6 +1849,59 @@ extension FormulaEvaluator {
             remaining -= n
         }
         return .number(r)
+    }
+
+    /// M7 lát 50: SUMSQ — tổng bình phương; 1–255 đối số; không có số
+    /// nào → 0 (vùng rỗng/chỉ chữ → 0, như SUM); lỗi lan truyền; chữ/logic
+    /// trực tiếp ép kiểu như SUM; tràn số → #NUM!.
+    private func sumsq(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...255)
+        var total = 0.0
+        for x in try orderStatsNumbers(a) {
+            total += x * x
+            guard total.isFinite else { throw fail(FormulaErrors.num) }
+        }
+        return .number(total)
+    }
+
+    private enum SumX2Kind { case x2my2, x2py2, xmy2 }
+
+    /// M7 lát 50: SUMX2MY2 / SUMX2PY2 / SUMXMY2 — tổng theo từng cặp
+    /// (x²−y²) / (x²+y²) / (x−y)². Đúng 2 đối số; hai phía khác số lượng
+    /// giá trị → #N/A (theo tài liệu Microsoft Learn và pairSum của engine
+    /// JS trong repo); lỗi lan truyền; cặp có một phía không phải số trong
+    /// vùng thì bỏ qua, còn đối số trực tiếp không phải số thì ép kiểu
+    /// hoặc #VALUE! (quy ước của pairedNumbers).
+    private func sumX2(_ a: [FormulaExpr], _ kind: SumX2Kind) throws -> CellValue {
+        try need(a, 2...2)
+        let xg = try grid(a[0]), yg = try grid(a[1])
+        let xv = xg.flat, yv = yg.flat
+        guard xv.count == yv.count else { throw fail(FormulaErrors.na) }
+        func isNum(_ v: CellValue) -> Bool { if case .number = v { return true }; return false }
+        var total = 0.0
+        for (x, y) in zip(xv, yv) {
+            if case .error(let e) = x { throw fail(e) }
+            if case .error(let e) = y { throw fail(e) }
+            if case .number(let xd) = x, case .number(let yd) = y {
+                total += sumX2Term(xd, yd, kind)
+                guard total.isFinite else { throw fail(FormulaErrors.num) }
+                continue
+            }
+            // Một phía từ vùng mà không phải số → bỏ cả cặp.
+            if (xg.sheet != nil && !isNum(x)) || (yg.sheet != nil && !isNum(y)) { continue }
+            guard let xd = number(x), let yd = number(y) else { throw fail(FormulaErrors.value) }
+            total += sumX2Term(xd, yd, kind)
+            guard total.isFinite else { throw fail(FormulaErrors.num) }
+        }
+        return .number(total)
+    }
+
+    private func sumX2Term(_ x: Double, _ y: Double, _ kind: SumX2Kind) -> Double {
+        switch kind {
+        case .x2my2: return x * x - y * y
+        case .x2py2: return x * x + y * y
+        case .xmy2: return (x - y) * (x - y)
+        }
     }
 
     // MARK: Thống kê thứ tự

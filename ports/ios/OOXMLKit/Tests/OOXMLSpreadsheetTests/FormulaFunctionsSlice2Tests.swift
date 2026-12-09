@@ -1154,6 +1154,47 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("MULTINOMIAL()"), err("#VALUE!"), "không có đối số")
     }
 
+    func testSumSqFunctions() {
+        // SUMSQ (golden-batch1: A1:A5 = 1..5 → 55; SUMSQ(1,2,3) = 14)
+        let ab: [String: CellValue] = [
+            "A1": n(1), "A2": n(2), "A3": n(3), "A4": n(4), "A5": n(5),
+            "B1": n(10), "B2": n(20), "B3": n(30), "B4": n(40), "B5": n(50),
+        ]
+        XCTAssertEqual(calc("SUMSQ(A1:A5)", ab), n(55))
+        XCTAssertEqual(calc("SUMSQ(1,2,3)"), n(14))
+        XCTAssertEqual(calc("SUMSQ(3,4)"), n(25))
+        XCTAssertEqual(calc("SUMSQ(3,4,5)"), n(50))
+        XCTAssertEqual(calc("SUMSQ(\"3\")"), n(9), "chuỗi số trực tiếp được ép")
+        XCTAssertEqual(calc("SUMSQ(TRUE)"), n(1), "logic trực tiếp được ép")
+        XCTAssertEqual(calc("SUMSQ(M1:M6)", data), n(750), "chữ trong vùng bị bỏ qua: 5²+10²+15²+20²")
+        XCTAssertEqual(calc("SUMSQ(Z1:Z3)"), n(0), "vùng rỗng → 0")
+        XCTAssertEqual(calc("SUMSQ(P1:P3)", data), err("#N/A"), "lỗi trong vùng lan truyền")
+        XCTAssertEqual(calc("SUMSQ(\"abc\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("SUMSQ()"), err("#VALUE!"), "không có đối số")
+        XCTAssertEqual(calc("SUMSQ(1e200,1e200)"), err("#NUM!"), "tràn số")
+        XCTAssertEqual(calc("SUMSQ({1,2,3})"), n(14), "hằng mảng")
+        // SUMX2MY2 / SUMX2PY2 / SUMXMY2 (golden-batch1: −5445 / 5555 / 4455)
+        XCTAssertEqual(calc("SUMX2MY2(A1:A5,B1:B5)", ab), n(-5445))
+        XCTAssertEqual(calc("SUMX2PY2(A1:A5,B1:B5)", ab), n(5555))
+        XCTAssertEqual(calc("SUMXMY2(A1:A5,B1:B5)", ab), n(4455))
+        XCTAssertEqual(calc("SUMX2MY2({1,2,3},{4,5,6})"), n(-63))
+        XCTAssertEqual(calc("SUMX2PY2({1,2,3},{4,5,6})"), n(91))
+        XCTAssertEqual(calc("SUMXMY2({1,2,3},{4,5,6})"), n(27))
+        XCTAssertEqual(calc("SUMX2MY2(3,2)"), n(5), "đối số vô hướng")
+        XCTAssertEqual(calc("SUMX2MY2(A1:A3,B1:B2)", ab), err("#N/A"), "khác số lượng giá trị")
+        XCTAssertEqual(calc("SUMX2MY2(1)"), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("SUMX2MY2(1,2,3)"), err("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc("SUMX2MY2(\"a\",1)"), err("#VALUE!"), "chữ trực tiếp không ép được")
+        XCTAssertEqual(calc("SUMX2MY2(P1:P3,N1:N3)", data), err("#N/A"), "lỗi trong vùng lan truyền")
+        // Cặp có chữ trong vùng thì bỏ qua (B2 = "x" → chỉ còn 2 cặp)
+        let mixed: [String: CellValue] = [
+            "A1": n(1), "A2": n(2), "A3": n(3),
+            "B1": n(10), "B2": s("x"), "B3": n(30),
+        ]
+        XCTAssertEqual(calc("SUMX2MY2(A1:A3,B1:B3)", mixed), n(-990))
+        XCTAssertEqual(calc("SUMXMY2(A1:A3,B1:B3)", mixed), n(810))
+    }
+
     /// E-3: định dạng số nâng cao của TEXT (giá trị khớp LibreOffice 24.2 trong bộ oracle, Excel cùng kết quả).
     func testTextAdvancedNumberFormats() {
         XCTAssertEqual(calc("TEXT(1234567,\"#,##0,\")"), s("1,235"), "dấu phẩy cuối chia 1000")
