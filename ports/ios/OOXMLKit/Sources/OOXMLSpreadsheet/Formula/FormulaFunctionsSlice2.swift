@@ -128,6 +128,16 @@ extension FormulaEvaluator {
             let sx = try nm(a[0])
             return .number(sx > 0 ? 1 : sx < 0 ? -1 : 0)
         case "QUOTIENT": return try quotient(a)
+        // Toán tổ hợp (M7 lát 49, INBOX-MAC #17)
+        case "FACT": return try fact(a)
+        case "FACTDOUBLE": return try factDouble(a)
+        case "COMBIN": return try combin(a)
+        case "COMBINA": return try combina(a)
+        case "PERMUT": return try permut(a)
+        case "PERMUTATIONA": return try permutationa(a)
+        case "GCD": return try gcdFn(a)
+        case "LCM": return try lcmFn(a)
+        case "MULTINOMIAL": return try multinomial(a)
         case "INT": try need(a, 1...1); return .number((try nm(a[0])).rounded(.down))
         case "MOD": return try mod(a)
         case "POWER": return try power(a)
@@ -1676,6 +1686,163 @@ extension FormulaEvaluator {
         guard d != 0 else { throw fail(FormulaErrors.div0) }
         let r = (n / d).rounded(.towardZero)
         guard r.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(r)
+    }
+
+    // MARK: Toán tổ hợp (M7 lát 49)
+
+    /// Số nguyên sau khi cắt về 0; nil khi không hữu hạn hoặc vượt 2^53
+    /// (vượt là #NUM! ở các hàm tổ hợp, vì kết quả chắc chắn tràn Double).
+    private func truncInt(_ x: Double) -> Int? {
+        guard x.isFinite, abs(x) <= 9_007_199_254_740_992 else { return nil }
+        return Int(x.rounded(.towardZero))
+    }
+
+    /// C(n, k) bằng tích rút gọn, k lấy min(k, n−k). Giả thiết 0 ≤ k ≤ n.
+    /// k > 1030 thì chắc chắn tràn (C(2k,k) ≥ 4^k/(2k+1) > 1e308).
+    private func combinValue(_ n: Int, _ k: Int) throws -> Double {
+        let kk = min(k, n - k)
+        guard kk <= 1030 else { throw fail(FormulaErrors.num) }
+        var r = 1.0
+        if kk > 0 {
+            for i in 1...kk {
+                r *= Double(n - kk + i) / Double(i)
+                guard r.isFinite else { throw fail(FormulaErrors.num) }
+            }
+        }
+        return r
+    }
+
+    /// M7 lát 49: FACT — n! với n cắt về nguyên; n < 0 hoặc n > 170 → #NUM!
+    /// (171! ≈ 7.3e309 tràn Double).
+    private func fact(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        guard let n = truncInt(try nm(a[0])), n >= 0, n <= 170 else { throw fail(FormulaErrors.num) }
+        var r = 1.0
+        if n >= 2 { for i in 2...n { r *= Double(i) } }
+        return .number(r)
+    }
+
+    /// M7 lát 49: FACTDOUBLE — n!! (tích bước 2); n = −1 hoặc 0 → 1,
+    /// n < −1 → #NUM!; tràn Double → #NUM!. Không đặt trần 170 cứng như
+    /// FACT vì 171!! ≈ 1.1e155 vẫn hữu hạn — chờ COM đối chiếu ở cổng M1 (#11).
+    private func factDouble(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        guard let n = truncInt(try nm(a[0])) else { throw fail(FormulaErrors.num) }
+        if n == -1 || n == 0 { return .number(1) }
+        guard n > 0 else { throw fail(FormulaErrors.num) }
+        var r = 1.0
+        var i = n
+        while i >= 1 {
+            r *= Double(i)
+            guard r.isFinite else { throw fail(FormulaErrors.num) }
+            i -= 2
+        }
+        return .number(r)
+    }
+
+    /// M7 lát 49: COMBIN — C(n,k); cắt về nguyên; n < 0, k < 0 hoặc k > n → #NUM!.
+    private func combin(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        guard let n = truncInt(try nm(a[0])), let k = truncInt(try nm(a[1])),
+              n >= 0, k >= 0, k <= n else { throw fail(FormulaErrors.num) }
+        return .number(try combinValue(n, k))
+    }
+
+    /// M7 lát 49: COMBINA — tổ hợp có lặp C(n+m−1, m); (0,0) → 1;
+    /// n < 0, m < 0, hoặc n = 0 với m > 0 → #NUM!.
+    private func combina(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        guard let n = truncInt(try nm(a[0])), let m = truncInt(try nm(a[1])),
+              n >= 0, m >= 0, !(n == 0 && m > 0) else { throw fail(FormulaErrors.num) }
+        if n == 0 { return .number(1) }
+        return .number(try combinValue(n + m - 1, m))
+    }
+
+    /// M7 lát 49: PERMUT — P(n,k) = n!/(n−k)!; n < 0, k < 0 hoặc k > n → #NUM!.
+    /// Vòng lặp có kiểm tra tràn từng bước nên dừng sớm khi tràn (≤ ~1025 bước).
+    private func permut(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        guard let n = truncInt(try nm(a[0])), let k = truncInt(try nm(a[1])),
+              n >= 0, k >= 0, k <= n else { throw fail(FormulaErrors.num) }
+        var r = 1.0
+        if k > 0 {
+            for i in 0..<k {
+                r *= Double(n - i)
+                guard r.isFinite else { throw fail(FormulaErrors.num) }
+            }
+        }
+        return .number(r)
+    }
+
+    /// M7 lát 49: PERMUTATIONA — n^k; n < 0 hoặc k < 0 → #NUM!.
+    private func permutationa(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        guard let n = truncInt(try nm(a[0])), let k = truncInt(try nm(a[1])),
+              n >= 0, k >= 0 else { throw fail(FormulaErrors.num) }
+        let r = pow(Double(n), Double(k))
+        guard r.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(r)
+    }
+
+    /// Ước chung lớn nhất trên Int64 (Euclid); gcd(0, 0) = 0.
+    private func gcdPair(_ a: Int64, _ b: Int64) -> Int64 {
+        var x = a < 0 ? -a : a, y = b < 0 ? -b : b
+        while y != 0 { let t = x % y; x = y; y = t }
+        return x
+    }
+
+    /// Số nguyên đã cắt cho GCD/LCM/MULTINOMIAL: lỗi lan truyền; chữ/logic
+    /// trong vùng bị bỏ qua; đối số trực tiếp được ép (như orderStatsNumbers);
+    /// không có số nào → #VALUE!; vượt 2^53 → #NUM!.
+    private func combinInts(_ a: [FormulaExpr]) throws -> [Int] {
+        try need(a, 1...255)
+        let nums = try orderStatsNumbers(a)
+        guard !nums.isEmpty else { throw fail(FormulaErrors.value) }
+        return try nums.map {
+            guard let n = truncInt($0) else { throw fail(FormulaErrors.num) }
+            return n
+        }
+    }
+
+    /// M7 lát 49: GCD — ước chung lớn nhất; số âm lấy trị tuyệt đối;
+    /// GCD(0, 0) = 0; thập phân cắt về nguyên.
+    private func gcdFn(_ a: [FormulaExpr]) throws -> CellValue {
+        let ns = try combinInts(a)
+        var g: Int64 = 0
+        for n in ns { g = gcdPair(g, Int64(n)) }
+        return .number(Double(g))
+    }
+
+    /// M7 lát 49: LCM — bội chung nhỏ nhất; số âm → #NUM!; có 0 → 0;
+    /// tràn Int64 → #NUM!.
+    private func lcmFn(_ a: [FormulaExpr]) throws -> CellValue {
+        let ns = try combinInts(a)
+        guard !ns.contains(where: { $0 < 0 }) else { throw fail(FormulaErrors.num) }
+        if ns.contains(0) { return .number(0) }
+        var l: Int64 = 1
+        for n in ns {
+            let v = Int64(n), g = gcdPair(l, v), q = l / g
+            let (r, overflow) = q.multipliedReportingOverflow(by: v)
+            guard !overflow else { throw fail(FormulaErrors.num) }
+            l = r
+        }
+        return .number(Double(l))
+    }
+
+    /// M7 lát 49: MULTINOMIAL — (Σn)! / Π(n!); số âm → #NUM!;
+    /// tính qua tích các COMBIN để tránh sai số chia giai thừa
+    /// (MULTINOMIAL(2,3,4) = 1260 đúng, không phải 1259.99…).
+    private func multinomial(_ a: [FormulaExpr]) throws -> CellValue {
+        let ns = try combinInts(a)
+        guard !ns.contains(where: { $0 < 0 }) else { throw fail(FormulaErrors.num) }
+        var remaining = ns.reduce(0, +)
+        var r = 1.0
+        for n in ns {
+            r *= try combinValue(remaining, n)
+            guard r.isFinite else { throw fail(FormulaErrors.num) }
+            remaining -= n
+        }
         return .number(r)
     }
 
