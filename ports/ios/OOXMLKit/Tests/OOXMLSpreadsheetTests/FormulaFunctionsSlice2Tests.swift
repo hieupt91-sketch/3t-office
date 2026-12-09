@@ -650,6 +650,83 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(e.value(sheet: "S", at: "D1"), n(31))
     }
 
+    // MARK: OFFSET / ROW / COLUMN / ROWS / COLUMNS (M7 lát 45)
+
+    func testOffsetBasic() {
+        XCTAssertEqual(calc("SUM(OFFSET(A1,1,0,2,1))", data), n(50), "A2:A3 = 20+30")
+        XCTAssertEqual(calc("SUM(OFFSET(A1:A2,1,0))", data), n(50), "mặc định giữ kích thước gốc")
+        XCTAssertEqual(calc("OFFSET(A1,2,2)", data), n(3.5), "một ô C3")
+        XCTAssertEqual(calc("OFFSET(A1,2,1)", data), s("z"), "một ô B3")
+        XCTAssertEqual(calc("OFFSET(C2,-1,-1)", data), s("x"), "B1")
+        XCTAssertEqual(calc("OFFSET(A1,1.9,0)", data), n(20), "hàng cắt về nguyên")
+        XCTAssertEqual(calc("SUM(OFFSET(A:A,0,0,2,1))", data), n(30), "cột nguyên, lấy 2 hàng đầu")
+        XCTAssertEqual(calc("SUM(OFFSET(B2,0,0,1,2))", data), n(2.5), "B2 là chữ (bỏ qua) + C2")
+        XCTAssertEqual(calc("AVERAGE(OFFSET(A1,0,0,4,1))", data), n(25), "dùng được trong AVERAGE")
+        XCTAssertEqual(calc("COUNT(OFFSET(A1,0,0,2,2))", data), n(2), "A1:B2 có 2 số")
+    }
+
+    func testOffsetErrors() {
+        XCTAssertEqual(calc("OFFSET(A1,-1,0)", data), err("#REF!"), "lên khỏi hàng 1")
+        XCTAssertEqual(calc("OFFSET(A1,0,-1)", data), err("#REF!"), "sang trái khỏi cột A")
+        XCTAssertEqual(calc("OFFSET(A1048576,1,0)", data), err("#REF!"), "vượt hàng cuối")
+        XCTAssertEqual(calc("OFFSET(A1,0,0,0,1)", data), err("#VALUE!"), "chiều cao 0")
+        XCTAssertEqual(calc("OFFSET(A1,0,0,-1,1)", data), err("#VALUE!"), "chiều cao âm")
+        XCTAssertEqual(calc("OFFSET(A1,0,0,1,0)", data), err("#VALUE!"), "chiều rộng 0")
+        XCTAssertEqual(calc("OFFSET(5,0,0)", data), err("#VALUE!"), "tham chiếu phải là vùng")
+        XCTAssertEqual(calc("OFFSET(\"A1\",0,0)", data), err("#VALUE!"), "chuỗi không phải tham chiếu")
+        XCTAssertEqual(calc("OFFSET(A1)", data), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("OFFSET(A1,0,0,1,1,1)", data), err("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc("OFFSET(#N/A,0,0)", data), err("#N/A"), "lỗi lan truyền")
+        XCTAssertEqual(calc("OFFSET(A:A,1,0)", data), err("#REF!"), "dịch cả cột xuống 1 tràn khỏi bảng")
+        XCTAssertEqual(calc("OFFSET(A1,0,0,1048577,1)", data), err("#REF!"), "chiều cao vượt bảng")
+    }
+
+    func testOffsetNamedRange() {
+        let e = FormulaEngine()
+        e.addSheet("Sheet1")
+        e.setValue(n(10), sheet: "Sheet1", at: "A1"); e.setValue(n(20), sheet: "Sheet1", at: "A2")
+        e.setValue(n(30), sheet: "Sheet1", at: "B1"); e.setValue(n(40), sheet: "Sheet1", at: "B2")
+        e.defineName("Vung", sheet: "Sheet1",
+                     range: CellRange(CellReference(column: 1, row: 1), CellReference(column: 2, row: 2)))
+        e.setFormula("SUM(OFFSET(Vung,1,0,1,2))", sheet: "Sheet1", at: "D1")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Sheet1", at: "D1"), n(60), "A2:B2 = 20+40")
+    }
+
+    func testRowColumn() {
+        XCTAssertEqual(calc("ROW()", data), n(99), "ô công thức Z99")
+        XCTAssertEqual(calc("COLUMN()", data), n(26), "ô công thức Z99")
+        XCTAssertEqual(calc("ROW(A1)", data), n(1))
+        XCTAssertEqual(calc("COLUMN(A1)", data), n(1))
+        XCTAssertEqual(calc("ROW(B3)", data), n(3))
+        XCTAssertEqual(calc("COLUMN(C5)", data), n(3))
+        XCTAssertEqual(calc("ROW(A1:B3)", data), n(1), "hàng đầu của vùng")
+        XCTAssertEqual(calc("COLUMN(A1:B3)", data), n(1), "cột đầu của vùng")
+        XCTAssertEqual(calc("ROW(A4:B4)", data), n(4))
+        XCTAssertEqual(calc("COLUMN(B1:B4)", data), n(2))
+        XCTAssertEqual(calc("ROW(SEQUENCE(3))", data), n(1), "hằng mảng: hàng đầu")
+        XCTAssertEqual(calc("ROW(5)", data), err("#VALUE!"), "số không phải tham chiếu")
+        XCTAssertEqual(calc("COLUMN(\"A1\")", data), err("#VALUE!"), "chuỗi không phải tham chiếu")
+        XCTAssertEqual(calc("ROW(A1,B1)", data), err("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc("ROW(#DIV/0!)", data), err("#DIV/0!"), "lỗi lan truyền")
+    }
+
+    func testRowsColumns() {
+        XCTAssertEqual(calc("ROWS(A1:A4)", data), n(4))
+        XCTAssertEqual(calc("COLUMNS(A1:C4)", data), n(3))
+        XCTAssertEqual(calc("ROWS(A1)", data), n(1))
+        XCTAssertEqual(calc("COLUMNS(A1)", data), n(1))
+        XCTAssertEqual(calc("ROWS(A:A)", data), n(1048576), "cột nguyên")
+        XCTAssertEqual(calc("COLUMNS(1:1)", data), n(16384), "hàng nguyên")
+        XCTAssertEqual(calc("ROWS(SEQUENCE(3,2))", data), n(3))
+        XCTAssertEqual(calc("COLUMNS(SEQUENCE(3,2))", data), n(2))
+        XCTAssertEqual(calc("ROWS(5)", data), err("#VALUE!"), "số không phải vùng")
+        XCTAssertEqual(calc("COLUMNS(\"A1\")", data), err("#VALUE!"))
+        XCTAssertEqual(calc("ROWS()", data), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("ROWS(A1,A2)", data), err("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc("ROWS(#N/A)", data), err("#N/A"), "lỗi lan truyền")
+    }
+
     /// E-3: định dạng số nâng cao của TEXT (giá trị khớp LibreOffice 24.2 trong bộ oracle, Excel cùng kết quả).
     func testTextAdvancedNumberFormats() {
         XCTAssertEqual(calc("TEXT(1234567,\"#,##0,\")"), s("1,235"), "dấu phẩy cuối chia 1000")

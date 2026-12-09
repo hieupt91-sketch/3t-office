@@ -24,13 +24,14 @@ extension FormulaEvaluator {
 
     // MARK: Điểm vào
 
-    /// Hàm có thể trả về tham chiếu (INDEX, CHOOSE, INDIRECT) — dùng được làm đối số vùng của SUM...
+    /// Hàm có thể trả về tham chiếu (INDEX, CHOOSE, INDIRECT, OFFSET) — dùng được làm đối số vùng của SUM...
     func callReference(_ name: String, _ args: [FormulaExpr]) -> EvalValue? {
-        guard name == "INDEX" || name == "CHOOSE" || name == "INDIRECT" else { return nil }
+        guard name == "INDEX" || name == "CHOOSE" || name == "INDIRECT" || name == "OFFSET" else { return nil }
         do {
             switch name {
             case "INDEX": return try index(args)
             case "CHOOSE": return try choose(args)
+            case "OFFSET": return try offset(args)
             default: return try indirect(args)
             }
         } catch let a as Abort {
@@ -63,6 +64,9 @@ extension FormulaEvaluator {
         case "MATCH": return try match(a)
         case "XLOOKUP": return try xlookup(a)
         case "XMATCH": return try xmatch(a)
+        // Tham chiếu (hàng/cột)
+        case "ROW", "COLUMN": return try rowColumn(name == "ROW", a)
+        case "ROWS", "COLUMNS": return try rowsColumns(name == "ROWS", a)
         // Văn bản
         case "LEFT", "RIGHT": return try leftRight(name == "LEFT", a)
         case "MID": return try mid(a)
@@ -536,6 +540,88 @@ extension FormulaEvaluator {
         let i = try nm(a[0]).rounded(.towardZero)
         guard i >= 1, Int(i) < a.count else { throw fail(FormulaErrors.value) }
         return eval(a[Int(i)])
+    }
+
+    // MARK: OFFSET / ROW / COLUMN / ROWS / COLUMNS (M7 lát 45, INBOX-MAC #17)
+
+    /// OFFSET(tham_chiếu, hàng, cột, [chiều_cao], [chiều_rộng]): dịch tham chiếu
+    /// đi (hàng, cột) rồi đổi kích thước; chiều cao/rộng mặc định giữ nguyên kích
+    /// thước tham chiếu. Trả `.ref` nên dùng được làm đối số vùng của SUM/AVERAGE/...
+    /// - Tham chiếu phải là ô/vùng/tên vùng (kể cả cột/hàng nguyên); số, chuỗi,
+    ///   hằng mảng, lambda trần → #VALUE!; lỗi trong đối số lan truyền nguyên vẹn.
+    /// - Hàng/cột cắt về nguyên (hướng 0); chiều cao/rộng ≤ 0 → #VALUE!.
+    /// - Vùng kết quả ra ngoài bảng (hàng < 1, cột < 1, vượt hàng/cột tối đa)
+    ///   → #REF! (kể cả dịch cả cột A:A xuống 1).
+    /// Chưa mô phỏng tính volatile của Excel (engine tính lại toàn bộ công thức
+    /// mỗi lần recalculate nên không ảnh hưởng kết quả).
+    private func offset(_ a: [FormulaExpr]) throws -> EvalValue {
+        try need(a, 3...5)
+        let (sh, r): (String, CellRange)
+        switch eval(a[0]) {
+        case .scalar(let v):
+            if case .error = v { throw Abort(value: v) }
+            throw fail(FormulaErrors.value)
+        case .lambda: throw fail(FormulaErrors.value)
+        case .array: throw fail(FormulaErrors.value)
+        case .ref(let s, let rg): (sh, r) = (s, rg)
+        }
+        let dRows = try nm(a[1]).rounded(.towardZero)
+        let dCols = try nm(a[2]).rounded(.towardZero)
+        guard dRows.isFinite, dCols.isFinite,
+              abs(dRows) <= Double(CellReference.maxRow),
+              abs(dCols) <= Double(CellReference.maxColumn) else { throw fail(FormulaErrors.ref) }
+        let refH = r.end.row - r.start.row + 1, refW = r.end.column - r.start.column + 1
+        let dH = a.count > 3 ? try nm(a[3]).rounded(.towardZero) : Double(refH)
+        let dW = a.count > 4 ? try nm(a[4]).rounded(.towardZero) : Double(refW)
+        guard dH.isFinite, dW.isFinite else { throw fail(FormulaErrors.value) }
+        guard dH >= 1, dW >= 1 else { throw fail(FormulaErrors.value) }
+        guard dH <= Double(CellReference.maxRow),
+              dW <= Double(CellReference.maxColumn) else { throw fail(FormulaErrors.ref) }
+        let r0 = r.start.row + Int(dRows), c0 = r.start.column + Int(dCols)
+        let r1 = r0 + Int(dH) - 1, c1 = c0 + Int(dW) - 1
+        guard r0 >= 1, c0 >= 1,
+              r1 <= CellReference.maxRow, c1 <= CellReference.maxColumn else { throw fail(FormulaErrors.ref) }
+        return .ref(sheet: sh, range: CellRange(CellReference(column: c0, row: r0),
+                                                CellReference(column: c1, row: r1)))
+    }
+
+    /// ROW([tham_chiếu]) / COLUMN([tham_chiếu]): hàng/cột của ô đầu vùng; không
+    /// đối số → hàng/cột của ô chứa công thức. Vùng nhiều ô lấy ô góc trên-trái;
+    /// hằng mảng lấy 1 (ngữ cảnh đơn như Excel); số/chuỗi/lambda → #VALUE!;
+    /// lỗi trong đối số lan truyền nguyên vẹn.
+    private func rowColumn(_ isRow: Bool, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 0...1)
+        if a.isEmpty {
+            // Vị trí ô chứa công thức: engine đặt luôn intersectAnchor (lát 36);
+            // position chỉ có cho ô thuộc công thức mảng CSE.
+            guard let pos = intersectAnchor ?? position else { throw fail(FormulaErrors.value) }
+            return .number(Double(isRow ? pos.row : pos.column))
+        }
+        switch eval(a[0]) {
+        case .scalar(let v):
+            if case .error = v { throw Abort(value: v) }
+            throw fail(FormulaErrors.value)
+        case .lambda: throw fail(FormulaErrors.value)
+        case .array: return .number(1)
+        case .ref(_, let r): return .number(Double(isRow ? r.start.row : r.start.column))
+        }
+    }
+
+    /// ROWS(vùng) / COLUMNS(vùng): số hàng/cột của vùng hoặc hằng mảng; số/chuỗi/
+    /// lambda → #VALUE!; lỗi trong đối số lan truyền nguyên vẹn.
+    private func rowsColumns(_ isRows: Bool, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        switch eval(a[0]) {
+        case .scalar(let v):
+            if case .error = v { throw Abort(value: v) }
+            throw fail(FormulaErrors.value)
+        case .lambda: throw fail(FormulaErrors.value)
+        case .array(let rows):
+            return .number(Double(isRows ? rows.count : (rows.first?.count ?? 0)))
+        case .ref(_, let r):
+            return .number(Double(isRows ? r.end.row - r.start.row + 1
+                                         : r.end.column - r.start.column + 1))
+        }
     }
 
     // MARK: INDIRECT (M7 lát 41, INBOX-MAC #17)
