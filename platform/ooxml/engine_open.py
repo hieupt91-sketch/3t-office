@@ -384,8 +384,11 @@ def open_full_load_detailed(
         if not sheets:
             raise _Fallback("empty_result")
         for sheet in sheets:
-            kind = str(sheet.get("kind") or "sheet")
-            if kind != "sheet":
+            # Engine thật trả kind theo enum Swift ("worksheet"/"chartsheet"/
+            # "other"); "sheet" giữ cho fake test cũ. Chỉ worksheet mới mở
+            # qua engine — chartsheet/other rơi về FODS như trước.
+            kind = str(sheet.get("kind") or "worksheet")
+            if kind not in ("worksheet", "sheet"):
                 raise _Fallback(f"unsupported_sheet_kind:{kind}")
         visible = [s for s in sheets if _is_visible(s)]
         if not visible:

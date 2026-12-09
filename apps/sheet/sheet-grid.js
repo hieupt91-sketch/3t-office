@@ -1826,7 +1826,32 @@ export class SheetGridController {
 
   getRowHeight(row, sheetName = this.activeSheet) {
     const stored = this._rowHeights(sheetName).get(Number(row));
-    return Number.isFinite(stored) ? stored : this.rowHeight;
+    if (Number.isFinite(stored)) return stored;
+    // S3-2: sách mở qua engine mang chiều cao hàng mặc định Excel theo sheet;
+    // hàng chưa nạp vẫn giữ đúng hình học cuộn thay vì fallback 26px.
+    const engineDefault = this.__vnoEngineDefaultRowHeights?.[sheetName];
+    return Number.isFinite(engineDefault) ? engineDefault : this.rowHeight;
+  }
+
+  /** S3-2 (§5.4): vùng hàng đã có trong model nạp một phần hay chưa. */
+  _engineRangeLoaded(sheet, r0, r1) {
+    const registry = this.__vnoEngineLoadedRanges;
+    if (!(registry instanceof Map)) return true;
+    const start = Math.max(1, Math.trunc(Number(r0) || 1));
+    const end = Math.max(start, Math.trunc(Number(r1) || start));
+    return (registry.get(sheet) || []).some(([a, b]) => a <= start && b >= end);
+  }
+
+  /** S3-2 móc 2: xin adapter nạp cửa sổ còn thiếu (không chặn lần vẽ hiện tại). */
+  _requestEngineWindow(sheet, r0, r1) {
+    if (typeof this.ensureEngineWindow !== "function") return;
+    if (this._engineRangeLoaded(sheet, r0, r1)) return;
+    try {
+      const pending = this.ensureEngineWindow(sheet, r0, r1);
+      pending?.catch?.(() => {});
+    } catch {
+      // Adapter tự báo trạng thái; lưới giữ nguyên vùng đang vẽ.
+    }
   }
 
   getColumnWidth(col, sheetName = this.activeSheet) {
@@ -2792,6 +2817,11 @@ export class SheetGridController {
     this._updateRangeSelectionVisuals();
     this._syncFormatToggleUI();
     this.focusGrid();
+    // S3-2 móc 2 (GoTo/hộp tên/chọn ô): ô đích chưa nạp thì nạp cửa sổ quanh
+    // nó; adapter mở rộng thành khối 200 hàng và vẽ lại khi xong.
+    if (options.scrollActive && this.activeSheet) {
+      this._requestEngineWindow(this.activeSheet, activeCoord.r, activeCoord.r);
+    }
   }
 
   /**
@@ -5078,6 +5108,13 @@ export class SheetGridController {
     this.hiddenRows = new Set();
     this.activeFilters = new Map();
     this.rowCount = MAX_ROW_COUNT;
+    // S3-2: sổ trắng không còn phiên engine nào.
+    this.contentBoundsBySheet = {};
+    this.__vnoEngineLoadedRanges = null;
+    this.__vnoEngineMaterializedSheets = null;
+    this.__vnoEngineDefaultRowHeights = null;
+    this.__vnoEnginePayload = null;
+    this.__vnoEngineStaleCells = new Set();
     this.cols = ALL_COLS;
     this.currentStartRow = 1;
     this.currentEndRow = 40;
@@ -5211,6 +5248,14 @@ export class SheetGridController {
     this.splitY = nextState.splitY || 0;
     this.selectedCoord = { ...nextState.selectedCoord };
     this.selectionRange = { start: { ...this.selectedCoord }, end: { ...this.selectedCoord } };
+    // S3-2 móc 1–2: biên cuộn theo contentBounds của sheet mới + nạp cửa sổ
+    // quanh ô chọn nếu sheet chưa được điền (render bên dưới cũng sẽ xin).
+    const engineBounds = this.contentBoundsBySheet?.[sheetName];
+    if (engineBounds) {
+      this.rowCount = Math.max(200, (Number(engineBounds.lastRow) || 0) + 50);
+      this._invalidateRowTopsCache(sheetName);
+    }
+    this._requestEngineWindow(sheetName, Math.max(1, this.selectedCoord.r - 8), this.selectedCoord.r + 40);
 
     if (this.container && this.container.classList) {
       if (this.isFilterActive) {
@@ -6686,6 +6731,14 @@ export class SheetGridController {
     this.currentEndRow = endRow;
     this.currentStartColNum = startColNum;
     this.currentEndColNum = endColNum;
+
+    // S3-2 móc 2: sắp vẽ hàng chưa nạp thì xin cửa sổ đó; lần vẽ này vẫn
+    // dựng khung trống và adapter vẽ lại khi dữ liệu về.
+    if (this.activeSheet) {
+      this._requestEngineWindow(this.activeSheet, startRow, endRow);
+      const frozen = Math.min(this.frozenRows || 0, this.rowCount);
+      if (frozen > 0) this._requestEngineWindow(this.activeSheet, 1, frozen);
+    }
 
     if (this.table) {
       const totalW = 44 + this._totalWidth();

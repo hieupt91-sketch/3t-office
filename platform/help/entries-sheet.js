@@ -2008,6 +2008,22 @@ export const SHEET_HELP_ENTRIES = [
       "Nhấn Enter để xác nhận. Nếu công thức có hàm thuộc danh sách, một thanh thông báo dưới thanh ruy-băng nêu tên hàm và cho biết ứng dụng bảng tính phiên bản cũ có thể hiện #NAME?. Thông báo không chặn tính toán trong Sheet; mỗi hàm chỉ được nhắc một lần trong phiên đang mở.",
       "Nếu không cần nhắc nữa, bấm Tắt cảnh báo trong phiên này trên thanh thông báo. Tùy chọn chỉ áp dụng đến khi đóng phiên ứng dụng; lần mở sau cảnh báo tự bật lại. Tab Công thức > nhóm Hàm tính toán là nơi tra cứu danh sách và chèn các hàm đang có trong Sheet."
     ]
+  },
+  {
+    id: "sheet.file.fastEngineOpen",
+    app: "sheet",
+    commandIds: ["common.file.open"],
+    title: "Mở tệp XLSX lớn nhanh hơn: dữ liệu nạp dần khi bạn xem",
+    summary: "Với một số tệp .xlsx đủ điều kiện, Sheet hiển thị ngay phần đầu bảng tính rồi tự nạp thêm dữ liệu khi bạn cuộn xuống, chuyển trang tính hoặc nhảy tới một ô xa, thay vì chờ nạp toàn bộ tệp mới hiện lưới.",
+    ribbon: { tab: "Tệp", tabId: "file", group: "Mở" },
+    keywords: ["mở nhanh", "tệp lớn", "xlsx lớn", "nạp dần", "cuộn", "chuyển trang tính", "đến ô xa", "mở tệp"],
+    steps: [
+      "Mở tệp như thường lệ bằng Tệp > Mở hoặc Ctrl+O rồi chọn tệp .xlsx. Nếu tệp thuộc diện mở nhanh, lưới hiện ngay với các hàng đầu tiên của trang tính đang hoạt động; bạn không cần bật thêm tùy chọn nào.",
+      "Cuộn xuống hoặc sang vùng chưa xem: Sheet tự nạp thêm đúng vùng đó trong lúc bạn xem. Ô trống trong vùng vừa nạp là ô trống thật của tệp; vùng chưa nạp sẽ được nạp khi bạn cuộn tới.",
+      "Chuyển sang trang tính khác bằng tab trang tính ở cuối cửa sổ, hoặc nhảy tới ô xa bằng Ctrl+G (Đến) hay hộp Tên ở đầu thanh công thức: Sheet nạp vùng quanh ô đích rồi hiển thị tại đó.",
+      "Nếu tệp có tính năng chưa thuộc diện mở nhanh (ví dụ biểu đồ, ảnh, định dạng có điều kiện), Sheet tự mở bằng cách thông thường như trước; toàn bộ dữ liệu vẫn đầy đủ và bạn không cần làm gì thêm.",
+      "Nếu vùng dữ liệu tiếp theo không nạp được, thanh trạng thái sẽ báo để bạn thử cuộn lại hoặc mở lại tệp; nội dung đã hiển thị vẫn giữ nguyên."
+    ]
   }
 ];
 

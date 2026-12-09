@@ -4242,6 +4242,27 @@ class VnOfficeApi:
         except Exception as exc:
             return {"ok": False, "error": str(exc)[:300]}
 
+    def sheet_engine_fallback(self, open_id):
+        """S3-2: mở lại tệp của phiên engine bằng đường FODS khi JS map lỗi.
+
+        Đường engine không giữ FODS dự phòng như đường payload, nên fallback
+        là một lần mở FODS thật (bỏ qua engine) cho cùng đường dẫn nguồn.
+        """
+        try:
+            with self._sheet_open_session_lock:
+                session = self._sheet_engine_sessions.pop(str(open_id), None)
+            if session is None:
+                return {"status": "error", "message": "Không còn phiên engine cho lần mở này. Hãy mở lại tệp."}
+            source_path = str(session.path)
+            try:
+                session.close()
+            except Exception:
+                pass
+            _open_perf_log("sheet_engine_fallback", 0, file=Path(source_path).name)
+            return self._open_document_dialog_impl("sheet", source_path, skip_engine=True)
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)[:300]}
+
     def _store_sheet_open_fallback(self, fods_content: str, source_path: str, workbook_xml: str | None) -> str:
         self._prune_sheet_open_sessions()
         folder = _user_data_dir() / "sheet-open-sessions"
@@ -5356,7 +5377,7 @@ class VnOfficeApi:
                 "Không thể mở tệp vì gói Office bị hỏng hoặc không đúng định dạng. "
                 "Tài liệu đang mở được giữ nguyên."
             ) from exc
-    def _open_document_dialog_impl(self, app_kind="writer", source_path=None, password=None):
+    def _open_document_dialog_impl(self, app_kind="writer", source_path=None, password=None, skip_engine=False):
         """Mở hộp thoại chọn tệp NATIVE thật của hệ điều hành, chuyển đổi tệp thật sang
         định dạng trung gian mà UI có thể hiển thị."""
         policy = _file_dialog_policy()
@@ -5450,10 +5471,11 @@ class VnOfficeApi:
         else:
             return {"status": "error", "message": f"Loại ứng dụng không hợp lệ: {app_kind}"}
 
-        if app_kind == "sheet" and not encrypted_source and src_path.lower().endswith(".xlsx"):
+        if app_kind == "sheet" and not encrypted_source and src_path.lower().endswith(".xlsx") and not skip_engine:
             # S3-1: thử mở qua engine trước _run_soffice_convert (§3.1).
             # Cờ tắt hoặc mọi lỗi engine/cổng → None và đi tiếp đường FODS
-            # bên dưới y như cũ.
+            # bên dưới y như cũ. skip_engine chỉ dùng cho fallback S3-2 khi
+            # phía JS map payload engine thất bại (tránh vòng lặp mở engine).
             engine_payload = self._try_sheet_engine_open(
                 src_path, opened_fingerprint, _python_total_started, target_ext
             )
