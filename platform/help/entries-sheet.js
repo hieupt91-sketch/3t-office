@@ -801,7 +801,7 @@ export const SHEET_HELP_ENTRIES = [
     app: "sheet",
     commandIds: ["sheet.view.normal", "sheet.view.pageBreakPreview", "sheet.view.pageLayout", "sheet.file.printPreview"],
     title: "Chế độ xem bảng tính",
-    summary: "Bình thường là lưới soạn thảo. Xem ngắt trang hiện đường chia trang và làm mờ vùng ngoài khổ in. Bố trí trang xem như tờ giấy. Ctrl+F2 mở hộp thoại In với ảnh các trang PDF thật theo Khổ giấy/Lề/Tỷ lệ/Tiêu đề lặp/Vùng in.",
+    summary: "Bình thường là lưới soạn thảo. Xem ngắt trang hiện đường chia trang và làm mờ vùng ngoài khổ in. Bố trí trang xem như tờ giấy. Ctrl+F2 mở hộp thoại In dùng lại DOM print-only của lưới cho bản xem trước và bản in khớp nhau.",
     ribbon: { tab: "Chế độ xem", tabId: "view", group: "Chế độ xem bảng tính" },
     keywords: ["bình thường", "xem ngắt trang", "bố trí trang", "page break preview", "page layout", "normal view", "trang in", "xem trước khi in", "print preview", "in tài liệu", "ctrl+f2"],
     steps: [
@@ -809,7 +809,7 @@ export const SHEET_HELP_ENTRIES = [
       "Bình thường: lưới ô tiêu chuẩn để nhập liệu. Đây là mặc định.",
       "Xem ngắt trang: đường chia trang xanh đậm, vùng ngoài khổ in bị phủ tối, số «Trang 1» mờ trên nền. Dùng để chỉnh chỗ ngắt trước khi in (tab Bố trí trang, nhóm Ngắt trang).",
       "Bố trí trang: xem như giấy in, có dải đầu trang 3 ngăn. Không đổi dữ liệu ô. Quay lại Bình thường bất cứ lúc nào.",
-      "Xem trước khi in (Ctrl+F2) hoặc Ctrl+P mở hộp thoại In. Trong Phạm vi sổ làm việc, chọn In các trang tính hiện hoạt (mặc định, theo tab đang hoạt động/được chọn), In toàn bộ sổ làm việc, hoặc In vùng chọn. Muốn in vùng chọn, bôi đen các ô trên lưới trước khi mở hộp thoại; vùng chọn có nhiều dải vẫn được giữ. Mỗi lần đổi phạm vi, 3T tạo lại PDF và cập nhật tổng trang xem trước. Khi có phần mềm văn phòng khác, Dùng phần mềm văn phòng có sẵn trên máy để in được chọn sẵn; nhãn Bộ dựng trang in cho biết bộ máy đã tạo PDF. Bỏ chọn để dùng bộ dựng tích hợp của 3T Office. Dùng Trang trước/sau, chọn máy in, số bản và phạm vi trang, rồi nhấn In."
+      "Xem trước khi in (Ctrl+F2) hoặc Ctrl+P mở hộp thoại In. Với In trang tính hiện hoạt, 3T dựng lại đúng các trang từ dữ liệu ô và dùng cùng DOM print-only cho khung xem trước và window.print(), nên số trang, lề, tỷ lệ, tiêu đề lặp và định dạng ô là một. Trong Phạm vi sổ làm việc, chọn In toàn bộ sổ làm việc hoặc In vùng chọn để dùng đường PDF native; vùng chọn cần được bôi đen trước khi mở hộp thoại. Dùng Trang trước/sau, chọn máy in, số bản và phạm vi trang, rồi nhấn In."
     ]
   },
   {

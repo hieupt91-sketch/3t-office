@@ -1160,15 +1160,15 @@ export const WRITER_HELP_ENTRIES = [
     app: "writer",
     commandIds: ["writer.file.printPreview", "common.file.print", "common.file.exportPdf"],
     title: "Xem trước khi in",
-    summary: "Ctrl+P hoặc Ctrl+F2 mở hộp thoại In. Khi có phần mềm văn phòng khác, Doc dùng bộ dựng PDF đó để giữ phân trang sát bản gốc; nếu không có hoặc gặp lỗi, bộ dựng tích hợp của 3T Office tự tiếp tục.",
+    summary: "Ctrl+P hoặc Ctrl+F2 mở hộp thoại In. Doc tái sử dụng các tờ trong DOM Xem trước khi in, gồm căn đều, font, đầu/chân trang và ngắt trang, để bản xem trước và bản in màn hình khớp nhau.",
     ribbon: { tab: "Bố cục", tabId: "layout", group: "In ấn" },
     keywords: ["xem trước khi in", "print preview", "ctrl+f2", "phân trang", "in tài liệu"],
     steps: [
       "Nhấn Ctrl+P, nhấp biểu tượng máy in trên thanh truy cập nhanh, hoặc vào Tệp → In. Ctrl+F2 cũng mở cùng hộp thoại.",
-      "Nếu máy có phần mềm văn phòng khác, tùy chọn Dùng phần mềm văn phòng có sẵn trên máy để in được chọn sẵn. Khung Bộ dựng trang in cho biết ứng dụng nào đã tạo trang xem trước; bỏ chọn để dùng bộ dựng tích hợp của 3T Office.",
+      "Doc dựng các tờ từ DOM Xem trước khi in hiện tại; nội dung hiển thị trong khung và khi bấm In là cùng một renderer, kể cả căn đều và khoảng cách chữ. Nếu môi trường không có DOM in, khung Bộ dựng trang in chuyển sang đường PDF native.",
       "Chọn máy in, nhập số bản. Chọn Tất cả, Trang hiện tại theo vị trí con trỏ, hoặc Trang từ–đến; phạm vi nhiều đoạn dùng dấu phẩy, ví dụ 1-3,5.",
       "Xuất PDF riêng: mở Tệp → Xuất PDF và chọn nơi lưu. Doc dựng tệp qua cùng đường Lưu DOCX; nếu phần mềm văn phòng khác dùng được thì ứng dụng đó tạo PDF, nếu không bộ dựng tích hợp của 3T Office tiếp tục.",
-      "Khổ giấy và hướng in được lấy từ Thiết lập trang hiện tại. Nhấn In để gửi tài liệu; nếu chọn máy in PDF, chọn nơi lưu tệp PDF. Esc hoặc nút × đóng hộp thoại."
+      "Khổ giấy và hướng in được lấy từ Thiết lập trang hiện tại. Nhấn In để mở hộp thoại in của hệ điều hành với các tờ DOM đang xem; nếu dùng đường PDF native, chọn máy in PDF và nơi lưu tệp. Esc hoặc nút × đóng hộp thoại."
     ]
   },
   {

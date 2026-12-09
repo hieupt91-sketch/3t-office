@@ -5850,6 +5850,7 @@ export class SlidesAdapter {
     const slides = this.canvas?.slides || [];
     const currentSlide = this.canvas?.currentSlideIndex || 0;
     const currentPage = slides.slice(0, currentSlide + 1).filter((slide) => !slide.hidden).length || 1;
+    const screenPrint = this.canvas?._syncSlidesPrintOnlyDom?.();
     return withLazyFeatureProgress("slides", "In và xem trước", () => import("../../../platform/print/print-dialog.js"))
       .then(({ openPrintDialog }) => openPrintDialog({
       appKind: "slides",
@@ -5857,6 +5858,11 @@ export class SlidesAdapter {
       documentName: this.sourceFileName || "Bản trình chiếu",
       pageSetupLabel: `${size.width} × ${size.height} px · ${orientation}`,
       currentPage,
+      screenPrint: screenPrint ? {
+        container: screenPrint.container,
+        pageSelector: ".vno-slides-print-page",
+        pageCount: screenPrint.result?.totalPages,
+      } : null,
       engine: globalUnoBridge
     }));
   }

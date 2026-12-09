@@ -19915,11 +19915,39 @@ export class WriterAdapter {
     }
   }
 
+  /** Tái sử dụng đúng các tờ đã dựng cho Xem trước khi in làm nguồn in màn hình.
+   * Không dựng lại nội dung bằng renderer thứ hai; đường PDF vẫn là fallback khi
+   * môi trường không có DOM in hoặc khi người dùng cần bộ máy tài liệu native. */
+  _syncWriterPrintOnlyDom() {
+    if (typeof document === "undefined") return null;
+    const preview = this.printPreviewOverlay || this.openPrintPreview();
+    const source = preview?.querySelector?.(".vno-print-preview-pages-container");
+    if (!source) return null;
+
+    let container = document.querySelector("#vno-writer-print-only");
+    if (!container) {
+      container = document.createElement("div");
+      container.id = "vno-writer-print-only";
+      document.body.appendChild(container);
+    }
+    container.className = "vno-writer-print-only vno-print-preview-overlay vno-doc-imported";
+    container.innerHTML = source.innerHTML || "";
+    if (preview.style?.cssText) container.style.cssText = preview.style.cssText;
+
+    if (preview !== this.printPreviewOverlay) this.closePrintPreview();
+    return {
+      container,
+      pageSelector: ".vno-print-preview-sheet",
+      pageCount: Number(preview.dataset?.pageCount) || container.querySelectorAll?.(".vno-print-preview-sheet").length || 1,
+    };
+  }
+
   print() {
     this.documentContent = this.editorDom?.innerHTML || this.documentContent;
     const page = this.getPageDimensions();
     const pageSetupLabel = `${this.pageSetup?.size?.toUpperCase() || "A4"} · ${this.pageSetup?.orientation === "landscape" ? "Ngang" : "Dọc"}`;
     const currentPage = this.getCurrentPage();
+    const screenPrint = this._syncWriterPrintOnlyDom();
     return withLazyFeatureProgress("writer", "In và xem trước", () => import("../../../platform/print/print-dialog.js"))
       .then(({ openPrintDialog }) => openPrintDialog({
       appKind: "writer",
@@ -19928,6 +19956,7 @@ export class WriterAdapter {
       sourcePath: this._sourcePath || null,
       pageSetupLabel,
       currentPage,
+      screenPrint,
       engine: globalUnoBridge
     }));
   }

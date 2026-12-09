@@ -863,14 +863,14 @@ export const SLIDES_HELP_ENTRIES = [
     app: "slides",
     commandIds: ["slides.file.printPreview", "common.file.print", "common.file.exportPdf"],
     title: "Xem trước khi in",
-    summary: "Ctrl+P hoặc Ctrl+F2 mở hộp thoại In. Khi có phần mềm văn phòng khác, Slide dùng bộ dựng PDF đó để khớp trang chiếu; nếu không có hoặc gặp lỗi, bộ dựng tích hợp của 3T Office tự tiếp tục.",
+    summary: "Ctrl+P hoặc Ctrl+F2 mở hộp thoại In. Chế độ Trang chiếu dùng lại DOM print-only của Canvas cho bản xem trước và bản in khớp nhau; Bản phát tay/Ghi chú dùng đường PDF native.",
     ribbon: { tab: "Chế độ xem", tabId: "view", group: "Dạng xem bản trình chiếu" },
     keywords: ["xem trước khi in", "print preview", "in tài liệu", "ctrl+f2", "full page slides", "in trang chiếu"],
     steps: [
       "Nhấn Ctrl+P, nhấp biểu tượng máy in trên thanh truy cập nhanh, hoặc mở tab Chế độ xem → Xem trước khi in (Ctrl+F2).",
-      "Nếu máy có phần mềm văn phòng khác, tùy chọn Dùng phần mềm văn phòng có sẵn trên máy để in được chọn sẵn. Khung Bộ dựng trang in cho biết ứng dụng nào đã tạo trang xem trước; bỏ chọn để dùng bộ dựng tích hợp của 3T Office.",
-      "Chọn máy in, số bản và Tất cả, Trang hiện tại, hoặc Trang từ–đến. Mỗi trang PDF ứng với một trang chiếu được bộ máy dựng PDF đưa vào bản in.",
-      "Nhấn In để gửi tài liệu. Khi chọn máy in PDF, chọn thư mục và tên tệp PDF; Esc hoặc nút × đóng hộp thoại.",
+      "Ở Bố trí trang chiếu, bộ dựng màn hình được dùng lại: mỗi trang không ẩn trong Canvas xuất hiện đúng một lần trong khung xem trước và khi bấm In. Khung Bộ dựng trang in ghi rõ 'renderer màn hình (bản xem trước = bản in)'.",
+      "Chọn máy in, số bản và Tất cả, Trang hiện tại, hoặc Trang từ–đến. Khi chọn Bản phát tay hoặc Trang ghi chú, 3T chuyển sang đường PDF native và vẫn hiển thị tiến độ dựng bất đồng bộ.",
+      "Nhấn In để mở hộp thoại in của hệ điều hành ở chế độ renderer màn hình, hoặc gửi PDF native khi đang dùng Bản phát tay/Ghi chú; Esc hoặc nút × đóng hộp thoại.",
       "Xuất PDF riêng: mở Tệp → Xuất PDF và chọn nơi lưu. Slide dựng tệp qua cùng đường Lưu PPTX; nếu phần mềm văn phòng khác dùng được thì ứng dụng đó tạo PDF, nếu không bộ dựng tích hợp của 3T Office tiếp tục."
     ]
   },

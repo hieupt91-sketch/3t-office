@@ -7045,6 +7045,7 @@ ${pristineXlsxMarker}${docPropsMarker}
   print() {
     if (this._guardQuickViewReadOnly()) return false;
     const grid = this.grid;
+    const screenPrint = grid?._syncSheetPrintOnlyDom?.();
     const setup = grid?.getPageSetup?.(grid.activeSheet) || grid?.pageSetupBySheet?.[grid?.activeSheet] || {};
     const pages = grid?.computePrintPages?.(grid.activeSheet)?.pages || [];
     const selected = grid?.selectedCoord || grid?.selectionRange?.start || { r: 1, c: "A" };
@@ -7070,6 +7071,11 @@ ${pristineXlsxMarker}${docPropsMarker}
       pageSetupLabel: `${pageSize} · ${orientation}`,
       currentPage: activePage >= 0 ? activePage + 1 : 1,
       selectionRanges,
+      screenPrint: screenPrint ? {
+        container: screenPrint.container,
+        pageSelector: ".vno-sheet-print-page",
+        pageCount: screenPrint.result?.totalPages,
+      } : null,
       engine: globalUnoBridge
     }));
   }

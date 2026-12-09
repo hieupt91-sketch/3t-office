@@ -76,6 +76,42 @@
 .vno-print-preview-loading { color: var(--vno-text-muted, #64748b); font-size: 13px; }
 .vno-print-preview-image { display: block; max-width: 100%; max-height: 72vh; object-fit: contain; background: white; box-shadow: 0 4px 22px rgb(15 23 42 / 18%); }
 .vno-print-preview-error { max-width: 460px; text-align: center; font-size: 13px; }
+
+/* Khi app có print-only DOM, hộp thoại in dùng đúng các tờ DOM đó cho cả
+   xem trước lẫn window.print(). Đường PDF native không bị ảnh hưởng. */
+.vno-writer-print-only { display: none; }
+@media print {
+  html[data-vno-screen-print="1"] body > :not(#vno-sheet-print-only):not(#vno-slides-print-only):not(#vno-writer-print-only) {
+    display: none !important;
+  }
+  html[data-vno-screen-print="1"] #vno-writer-print-only {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  html[data-vno-screen-print="1"] #vno-writer-print-only .vno-print-preview-toolbar {
+    display: none !important;
+  }
+  html[data-vno-screen-print="1"] #vno-writer-print-only .vno-print-preview-pages-container {
+    display: block !important;
+    transform: none !important;
+  }
+  html[data-vno-screen-print="1"] #vno-writer-print-only .vno-print-preview-sheet {
+    margin: 0 !important;
+    box-shadow: none !important;
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+  html[data-vno-screen-print="1"] #vno-writer-print-only .vno-print-preview-sheet:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+}
 @media (max-width: 760px) {
   .vno-print-dialog-overlay { padding: 8px; }
   .vno-print-dialog { max-height: 96vh; }
