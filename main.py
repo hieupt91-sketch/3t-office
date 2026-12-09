@@ -1431,6 +1431,8 @@ class _PersistentSofficeManager:
             worker = self._ensure_locked(kind, printer_access=printer_access)
             try:
                 timeout = 300 if operation == "print_pdf" else 180
+                # Keep print workers warm. Stopping the helper after every print
+                # invalidated the next request's binary URP bridge.
                 return worker.operation(operation, payload, timeout=timeout)
             except (_PersistentSofficeConversionError, _PersistentSofficeTransportError) as first_error:
                 self._stop_locked()
@@ -1448,12 +1450,6 @@ class _PersistentSofficeManager:
                         f"Không thể tiếp tục xử lý tài liệu. "
                         f"Hãy thử lại hoặc khởi động lại 3T Office."
                     ) from retry_error
-            finally:
-                if operation == "print_pdf" and self._worker is worker:
-                    # Some print drivers tear down LibreOffice's UNO bridge after the job.
-                    # A fresh helper is cheap compared with risking a second/spurious print.
-                    self._stop_locked()
-
     def shutdown(self) -> None:
         self._shutdown_requested.set()
         # Wait briefly for an in-progress prepare/conversion to publish its
@@ -3898,6 +3894,13 @@ class VnOfficeApi:
                         page_index=page_index,
                         output_path=output_path,
                     ),
+                    render_pages=lambda kind, pdf_path, page_indices, output_dir: _PERSISTENT_SOFFICE.operation(
+                        kind,
+                        "render_pdf_pages",
+                        pdf_path=pdf_path,
+                        page_indices=page_indices,
+                        output_dir=output_dir,
+                    ),
                     print_pdf=_print_pdf_job,
                 )
         return self._print_pipeline
@@ -4744,9 +4747,13 @@ class VnOfficeApi:
         self, app_kind, content, suggested_name="TaiLieu", source_path=None,
         use_office=True, print_options=None,
     ):
+        pipeline = self._get_print_pipeline()
+        prepare = pipeline.submit_prepare
+        if os.environ.get("VNO_PRINT_ASYNC", "1").strip().lower() in {"0", "false", "off", "no"}:
+            prepare = pipeline.prepare
         return self._invoke_reported_api(
             "prepare_print_document",
-            self._get_print_pipeline().prepare,
+            prepare,
             app_kind,
             content,
             suggested_name,
@@ -4760,9 +4767,18 @@ class VnOfficeApi:
 
     def get_print_preview_page(self, session_id, page_number):
         try:
-            return self._get_print_pipeline().preview_page(session_id, page_number)
+            pipeline = self._get_print_pipeline()
+            if os.environ.get("VNO_PRINT_ASYNC", "1").strip().lower() in {"0", "false", "off", "no"}:
+                return pipeline.preview_page(session_id, page_number)
+            return pipeline.submit_preview(session_id, page_number)
         except Exception as exc:
             return {"status": "error", "message": f"Không tải được trang xem trước. Hãy đóng hộp thoại In và thử lại."}
+
+    def get_print_job_status(self, job_id):
+        try:
+            return self._get_print_pipeline().job_status(job_id)
+        except Exception:
+            return {"status": "error", "message": "Không đọc được tiến độ tác vụ in."}
 
     def get_installed_printers(self):
         return _get_print_pipeline_module().list_installed_printers()
