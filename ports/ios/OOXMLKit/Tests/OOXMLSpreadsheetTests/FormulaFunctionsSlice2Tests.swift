@@ -454,6 +454,41 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("COUNTIFS(#REF!,\">0\")", data), err("#REF!"))
     }
 
+    // M7 lát 42: MAXIFS / MINIFS / AVERAGEIFS.
+    func testMaxifsMinifsAverageifs() {
+        XCTAssertEqual(calc("MAXIFS(N1:N6,M1:M6,\">5\")", data), n(6))
+        XCTAssertEqual(calc("MINIFS(N1:N6,M1:M6,\">5\")", data), n(2))
+        XCTAssertEqual(calc("AVERAGEIFS(N1:N6,M1:M6,\">5\")", data), n(11.0 / 3.0))
+        XCTAssertEqual(calc("MAXIFS(N1:N6,M1:M6,\"a*\")", data), n(5))
+        XCTAssertEqual(calc("MINIFS(N1:N6,M1:M6,\"a*\")", data), n(4))
+        XCTAssertEqual(calc("AVERAGEIFS(N1:N6,M1:M6,\"a*\")", data), n(4.5))
+        XCTAssertEqual(calc("MAXIFS(N1:N6,M1:M6,\">5\",N1:N6,\"<=3\")", data), n(3))
+        XCTAssertEqual(calc("MINIFS(N1:N6,M1:M6,\">5\",N1:N6,\"<=3\")", data), n(2))
+        XCTAssertEqual(calc("AVERAGEIFS(N1:N6,M1:M6,\">5\",N1:N6,\"<=3\")", data), n(2.5))
+        XCTAssertEqual(calc("MAXIFS(N1:N6,M1:M6,\"zzz\")", data), n(0), "không khớp → 0")
+        XCTAssertEqual(calc("MINIFS(N1:N6,M1:M6,\"zzz\")", data), n(0), "không khớp → 0")
+        XCTAssertEqual(calc("AVERAGEIFS(N1:N6,M1:M6,\"zzz\")", data), err("#DIV/0!"), "không khớp → #DIV/0!")
+        XCTAssertEqual(calc("MAXIFS(M1:M6,N1:N6,\">0\")", data), n(20), "chữ trong vùng giá trị bị bỏ qua")
+        XCTAssertEqual(calc("MINIFS(M1:M6,N1:N6,\">0\")", data), n(5))
+        XCTAssertEqual(calc("AVERAGEIFS(M1:M6,N1:N6,\">0\")", data), n(12.5))
+        XCTAssertEqual(calc("MAXIFS(N1:N6,M1:M6,R1)", data), n(6), "tiêu chí từ ô: >12")
+        XCTAssertEqual(calc("MINIFS(N1:N6,M1:M6,R1)", data), n(3))
+        XCTAssertEqual(calc("AVERAGEIFS(N1:N6,M1:M6,R1)", data), n(4.5))
+        XCTAssertEqual(calc("MAXIFS(N1:N6,M1:M6,10)", data), n(2))
+        XCTAssertEqual(calc("MINIFS(N1:N6,M1:M6,10)", data), n(2))
+        XCTAssertEqual(calc("AVERAGEIFS(N1:N6,M1:M6,10)", data), n(2))
+        XCTAssertEqual(calc("MAXIFS(P1:P3,M1:M3,\">0\")", data), err("#N/A"), "lỗi ở vùng giá trị được khớp")
+        XCTAssertEqual(calc("MINIFS(P1:P3,M1:M3,\">0\")", data), err("#N/A"))
+        XCTAssertEqual(calc("AVERAGEIFS(P1:P3,M1:M3,\">0\")", data), err("#N/A"))
+        XCTAssertEqual(calc("MAXIFS(P1:P3,M1:M3,\">100\")", data), n(0), "ô lỗi không được khớp thì bỏ qua")
+        XCTAssertEqual(calc("AVERAGEIFS(P1:P3,M1:M3,\">100\")", data), err("#DIV/0!"))
+        XCTAssertEqual(calc("MAXIFS(N1:N6,M1:M5,\">5\")", data), err("#VALUE!"), "khác kích thước")
+        XCTAssertEqual(calc("MINIFS(N1:N6,M1:M6)", data), err("#VALUE!"))
+        XCTAssertEqual(calc("AVERAGEIFS(N1:N6)", data), err("#VALUE!"))
+        XCTAssertEqual(calc("MAXIFS(N1:N6,M1:M6,\">5\",N1:N5,\">0\")", data), err("#VALUE!"))
+        XCTAssertEqual(calc("MAXIFS(#REF!,M1:M6,\">0\")", data), err("#REF!"))
+    }
+
     // MARK: Logic
 
     func testLogic() {

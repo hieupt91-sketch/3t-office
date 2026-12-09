@@ -149,6 +149,9 @@ extension FormulaEvaluator {
         case "SUMPRODUCT": return try sumproduct(a)
         case "SUMIFS": return try sumifs(a)
         case "COUNTIFS": return try countifs(a)
+        case "MAXIFS": return try ifsStat(.max, a)
+        case "MINIFS": return try ifsStat(.min, a)
+        case "AVERAGEIFS": return try ifsStat(.average, a)
         // Tài chính
         case "PMT": return try pmt(a)
         case "FV": return try fv(a)
@@ -1954,6 +1957,43 @@ extension FormulaEvaluator {
             }
         }
         return .number(total)
+    }
+
+    /// M7 lát 42: MAXIFS / MINIFS / AVERAGEIFS — thống kê có điều kiện nhiều tiêu chí.
+    /// Dùng chung mặt nạ với SUMIFS: vùng tiêu chí phải cùng kích thước với vùng giá trị,
+    /// không thì #VALUE!; cặp tiêu chí lẻ (thiếu đối số) → #VALUE!.
+    /// Ô lỗi trong vùng giá trị mà được khớp thì lan truyền (như SUMIFS); ô chữ/logic/rỗng
+    /// trong vùng giá trị bị bỏ qua. Không có ô số nào khớp: MAXIFS/MINIFS → 0 (Excel),
+    /// AVERAGEIFS → #DIV/0! (như AVERAGEIF).
+    private enum IfsStat { case max, min, average }
+
+    private func ifsStat(_ mode: IfsStat, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 3...Int.max)
+        let value = try grid(a[0])
+        let m = try mask(a, from: 1, shape: (value.nRows, value.nCols))
+        var total = 0.0, n = 0
+        var best: Double?
+        for r in 0..<m.rows {
+            for c in 0..<m.cols where m.mask[r][c] {
+                switch value.rows[r][c] {
+                case .error(let e): return .error(e)
+                case .number(let d):
+                    total += d; n += 1
+                    switch mode {
+                    case .max: best = best.map { Swift.max($0, d) } ?? d
+                    case .min: best = best.map { Swift.min($0, d) } ?? d
+                    case .average: break
+                    }
+                default: break
+                }
+            }
+        }
+        switch mode {
+        case .max, .min: return .number(best ?? 0)
+        case .average:
+            guard n > 0 else { return .error(FormulaErrors.div0) }
+            return .number(total / Double(n))
+        }
     }
 
     // MARK: Logic
