@@ -24,11 +24,15 @@ extension FormulaEvaluator {
 
     // MARK: Điểm vào
 
-    /// Hàm có thể trả về tham chiếu (INDEX, CHOOSE) — dùng được làm đối số vùng của SUM...
+    /// Hàm có thể trả về tham chiếu (INDEX, CHOOSE, INDIRECT) — dùng được làm đối số vùng của SUM...
     func callReference(_ name: String, _ args: [FormulaExpr]) -> EvalValue? {
-        guard name == "INDEX" || name == "CHOOSE" else { return nil }
+        guard name == "INDEX" || name == "CHOOSE" || name == "INDIRECT" else { return nil }
         do {
-            return name == "INDEX" ? try index(args) : try choose(args)
+            switch name {
+            case "INDEX": return try index(args)
+            case "CHOOSE": return try choose(args)
+            default: return try indirect(args)
+            }
         } catch let a as Abort {
             return .scalar(a.value)
         } catch {
@@ -520,6 +524,129 @@ extension FormulaEvaluator {
         let i = try nm(a[0]).rounded(.towardZero)
         guard i >= 1, Int(i) < a.count else { throw fail(FormulaErrors.value) }
         return eval(a[Int(i)])
+    }
+
+    // MARK: INDIRECT (M7 lát 41, INBOX-MAC #17)
+
+    /// INDIRECT(văn_bản_tham_chiếu, [kiểu_a1=TRUE]): dựng tham chiếu từ chuỗi.
+    /// - Kiểu A1 (mặc định): chuỗi phải phân tích được thành đúng một ô/vùng/tên
+    ///   (dùng chung FormulaParser: "A1", "Data!B2", "'Du lieu'!A1:B2", "A:A",
+    ///   tên định nghĩa); biểu thức khác ("1+1", "SUM(A1)") → #REF!.
+    /// - Kiểu R1C1 (a1=FALSE): chỉ nhận cú pháp R<hàng>C<cột>, "R"/"C" trần hoặc
+    ///   "R[±n]"/"C[±n]" tương đối so với ô công thức (neo = intersectAnchor).
+    /// Trả về `.ref` nên dùng được làm đối số vùng của SUM/AVERAGE/...; tên không
+    /// tồn tại, sheet không tồn tại, tọa độ ngoài giới hạn → #REF! (Excel cũng
+    /// trả #REF! cho tên lạ qua INDIRECT, khác #NAME? của tham chiếu trực tiếp).
+    /// Lỗi trong đối số lan truyền nguyên vẹn; đối số a1 không ép được kiểu bool
+    /// → #VALUE!. Chưa mô phỏng tính volatile của Excel (engine tính lại toàn
+    /// bộ công thức mỗi lần recalculate nên không ảnh hưởng kết quả).
+    private func indirect(_ a: [FormulaExpr]) throws -> EvalValue {
+        try need(a, 1...2)
+        let refText = try tx(a[0])
+        let a1 = a.count > 1 ? try bl(a[1]) : true
+        if a1 {
+            let expr: FormulaExpr
+            do { expr = try FormulaParser.parse(refText) } catch { throw fail(FormulaErrors.ref) }
+            switch expr {
+            case .cell(let sh, let r):
+                guard let s = context.resolveSheet(sh) else { throw fail(FormulaErrors.ref) }
+                return .ref(sheet: s, range: CellRange(r, r))
+            case .range(let sh, let r):
+                guard let s = context.resolveSheet(sh) else { throw fail(FormulaErrors.ref) }
+                return .ref(sheet: s, range: r)
+            case .name(let n):
+                if let (sh, r) = context.definedNameTarget(n) {
+                    guard let s = context.resolveSheet(sh) else { throw fail(FormulaErrors.ref) }
+                    return .ref(sheet: s, range: r)
+                }
+                if context.definedNameExpr(n) != nil { return eval(expr) }
+                throw fail(FormulaErrors.ref)
+            default:
+                throw fail(FormulaErrors.ref)
+            }
+        }
+        let trimmed = refText.trimmingCharacters(in: .whitespaces)
+        let (sheetName, body) = Self.splitSheetPrefix(trimmed)
+        let parts = body.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 1 || parts.count == 2 else { throw fail(FormulaErrors.ref) }
+        let anchor = intersectAnchor ?? position
+        guard let first = Self.parseR1C1Endpoint(parts[0], anchor: anchor) else { throw fail(FormulaErrors.ref) }
+        let last = parts.count == 2 ? Self.parseR1C1Endpoint(parts[1], anchor: anchor) : first
+        guard let last else { throw fail(FormulaErrors.ref) }
+        guard let s = context.resolveSheet(sheetName) else { throw fail(FormulaErrors.ref) }
+        return .ref(sheet: s, range: CellRange(first, last))
+    }
+
+    /// Tách tiền tố sheet "Tên!" / "'Tên có khoảng trắng'!" khỏi chuỗi tham chiếu
+    /// (dấu ! trong cặp nháy đơn không tính). Trả (tên sheet đã bỏ trích, phần còn lại).
+    private static func splitSheetPrefix(_ s: String) -> (String?, String) {
+        var inQuotes = false
+        var idx = s.startIndex
+        while idx < s.endIndex {
+            let ch = s[idx]
+            if ch == "'" {
+                let nxt = s.index(after: idx)
+                if inQuotes, nxt < s.endIndex, s[nxt] == "'" { idx = s.index(after: nxt); continue }
+                inQuotes.toggle()
+            } else if ch == "!", !inQuotes {
+                var name = String(s[..<idx])
+                if name.hasPrefix("'"), name.hasSuffix("'"), name.count >= 2 {
+                    name = String(name.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
+                }
+                return (name, String(s[s.index(after: idx)...]))
+            }
+            idx = s.index(after: idx)
+        }
+        return (nil, s)
+    }
+
+    /// Một đầu mút R1C1: "R<hàng>C<cột>" tuyệt đối; "R"/"C" trần = cùng hàng/cột
+    /// với ô công thức; "R[±n]"/"C[±n]" = lệch tương đối so với ô công thức
+    /// (cần neo; không có neo → nil). Ngoài giới hạn hàng/cột → nil.
+    private static func parseR1C1Endpoint(_ s: String, anchor: CellReference?) -> CellReference? {
+        let u = s.uppercased()
+        guard u.hasPrefix("R") else { return nil }
+        var i = u.index(after: u.startIndex)
+        var row: Int
+        if i < u.endIndex, u[i] == "[" {
+            guard let close = u[i...].firstIndex(of: "]"),
+                  let d = Int(u[u.index(after: i)..<close]),
+                  let a = anchor else { return nil }
+            row = a.row + d
+            i = u.index(after: close)
+        } else {
+            var digits = ""
+            while i < u.endIndex, u[i].isNumber { digits.append(u[i]); i = u.index(after: i) }
+            if digits.isEmpty {
+                guard let a = anchor else { return nil }
+                row = a.row
+            } else if let d = Int(digits) {
+                row = d
+            } else { return nil }
+        }
+        guard i < u.endIndex, u[i] == "C" else { return nil }
+        i = u.index(after: i)
+        var col: Int
+        if i < u.endIndex, u[i] == "[" {
+            guard let close = u[i...].firstIndex(of: "]"),
+                  let d = Int(u[u.index(after: i)..<close]),
+                  let a = anchor else { return nil }
+            col = a.column + d
+            i = u.index(after: close)
+        } else {
+            var digits = ""
+            while i < u.endIndex, u[i].isNumber { digits.append(u[i]); i = u.index(after: i) }
+            if digits.isEmpty {
+                guard let a = anchor else { return nil }
+                col = a.column
+            } else if let d = Int(digits) {
+                col = d
+            } else { return nil }
+        }
+        guard i == u.endIndex,
+              (1...CellReference.maxRow).contains(row),
+              (1...CellReference.maxColumn).contains(col) else { return nil }
+        return CellReference(column: col, row: row)
     }
 
     // MARK: Văn bản

@@ -17,6 +17,7 @@ import XCTest
 /// M7 lát 38: GROUPBY (INBOX-MAC #17).
 /// M7 lát 39: PIVOTBY (INBOX-MAC #17).
 /// M7 lát 40: ARRAYTOTEXT / VALUETOTEXT (INBOX-MAC #17).
+/// M7 lát 41: INDIRECT (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -1273,6 +1274,95 @@ final class FormulaDynamicArrayTests: XCTestCase {
     func testTextBeforeAfterTruncatesInstance() {
         XCTAssertEqual(calc(engine(), "=TEXTBEFORE(\"a,b,c\",\",\",1.9)"), .string("a"),
                        "lần 1.9 cắt về 1")
+    }
+
+    // MARK: INDIRECT (M7 lát 41, INBOX-MAC #17)
+
+    func testIndirectSingleCell() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=INDIRECT(\"A1\")"), .number(1))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"B2\")"), .number(4))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"Data!B1\")"), .number(2))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"$A$1\")"), .number(1), "dấu $ bỏ qua")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"a1\")"), .number(1), "không phân biệt hoa/thường")
+    }
+
+    func testIndirectQuotedSheet() {
+        let e = engine()
+        e.addSheet("Du lieu")
+        e.setValue(.number(7), sheet: "Du lieu", at: "A1")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"'Du lieu'!A1\")"), .number(7))
+    }
+
+    func testIndirectRangeAsFunctionArg() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"A1:B2\"))"), .number(10))
+        XCTAssertEqual(calc(e, "=AVERAGE(INDIRECT(\"A1:A2\"))"), .number(2))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"A1:B2\")"), .error("#VALUE!"),
+                       "vùng nhiều ô ở vị trí scalar → #VALUE!")
+    }
+
+    func testIndirectRangeViaCSE() {
+        XCTAssertEqual(cse(engine(), "=INDIRECT(\"A1:B2\")", "D1:E2"),
+                       [.number(1), .number(2), .number(3), .number(4)])
+    }
+
+    func testPlainRangeCSEMapsByOffset() {
+        // Hồi quy cho sửa scalar() lát 41: vùng thường trong CSE cũng ánh xạ
+        // theo độ lệch gốc vùng mảng (trước đây trả #VALUE! ở cả 4 ô).
+        XCTAssertEqual(cse(engine(), "=A1:B2", "D1:E2"),
+                       [.number(1), .number(2), .number(3), .number(4)])
+    }
+
+    func testIndirectR1C1Absolute() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=INDIRECT(\"R1C1\",FALSE)"), .number(1))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"R2C2\",FALSE)"), .number(4))
+        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"R1C1:R2C2\",FALSE))"), .number(10))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"r2c1\",FALSE)"), .number(3), "R/C không phân biệt hoa/thường")
+    }
+
+    func testIndirectR1C1Relative() {
+        let e = engine()
+        e.setValue(.number(42), sheet: "Data", at: "D4")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"R[-1]C[-1]\",FALSE)", at: "E5"), .number(42),
+                       "tương đối so với ô công thức E5 → D4")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"R1C[-4]\",FALSE)", at: "E5"), .number(1),
+                       "hàng tuyệt đối + cột tương đối → A1")
+    }
+
+    func testIndirectDefinedName() {
+        let e = engine()
+        e.defineName("Tong", sheet: "Data", range: CellRange(CellReference(column: 1, row: 1), CellReference(column: 1, row: 2)))
+        e.defineName("Gia", sheet: "Data", range: CellRange(CellReference(column: 2, row: 1), CellReference(column: 2, row: 1)))
+        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"Tong\"))"), .number(4))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"Gia\")"), .number(2), "tên trỏ một ô → giá trị ô")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"tong\")"), .error("#VALUE!"),
+                       "tên vùng nhiều ô ở vị trí scalar → #VALUE!")
+    }
+
+    func testIndirectInvalid() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=INDIRECT(\"Xyz\")"), .error("#REF!"), "tên không tồn tại")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"1+1\")"), .error("#REF!"), "không phải tham chiếu")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"SUM(A1)\")"), .error("#REF!"), "không tính biểu thức")
+        XCTAssertEqual(calc(e, "=INDIRECT(123)"), .error("#REF!"), "số → chuỗi không phải tham chiếu")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"\")"), .error("#REF!"), "chuỗi rỗng")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"NoSheet!A1\")"), .error("#REF!"), "sheet không tồn tại")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"A1\",FALSE)"), .error("#REF!"), "\"A1\" không phải R1C1")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"R0C1\",FALSE)"), .error("#REF!"), "hàng 0")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"R1C99999\",FALSE)"), .error("#REF!"), "cột vượt XFD")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"B:B\")"), .error("#VALUE!"), "cả cột ở vị trí scalar")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"2:2\")"), .error("#VALUE!"), "cả hàng ở vị trí scalar")
+    }
+
+    func testIndirectErrorPropagationAndBadArgs() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=INDIRECT(1/0)"), .error("#DIV/0!"))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"A1\",\"x\")"), .error("#VALUE!"), "a1 không ép được bool")
+        XCTAssertEqual(calc(e, "=INDIRECT()"), .error("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"A1\",TRUE,1)"), .error("#VALUE!"), "thừa đối số")
+        XCTAssertEqual(calc(e, "=INDIRECT(\"A1\",0)"), .error("#REF!"), "a1=0 → kiểu R1C1, \"A1\" sai")
     }
 
     // MARK: TEXTSPLIT (M7 lát 27, INBOX-MAC #17)

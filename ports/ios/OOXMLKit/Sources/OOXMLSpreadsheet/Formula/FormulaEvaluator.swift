@@ -188,8 +188,17 @@ struct FormulaEvaluator {
             let col = r.start.column == r.end.column ? r.start.column : pos.column
             let row = r.start.row == r.end.row ? r.start.row : pos.row
             let target = CellReference(column: col, row: row)
-            guard r.contains(target) else { return .error(FormulaErrors.value) }
-            return context.cellValue(sheet: sh, ref: target)
+            if r.contains(target) { return context.cellValue(sheet: sh, ref: target) }
+            // M7 lát 41: công thức mảng (CSE) trỏ vùng không chứa ô công thức —
+            // ánh xạ theo độ lệch so với gốc vùng mảng (như nhánh .array):
+            // =A1:B2 đặt tại D1:E2 thì D1←A1, E1←B1, D2←A2, E2←B2.
+            // Ngoài vùng sau ánh xạ → #VALUE! như trước.
+            if let origin = arrayOrigin {
+                let i = pos.row - origin.row, j = pos.column - origin.column
+                let t = CellReference(column: r.start.column + j, row: r.start.row + i)
+                if i >= 0, j >= 0, r.contains(t) { return context.cellValue(sheet: sh, ref: t) }
+            }
+            return .error(FormulaErrors.value)
         case .array(let rows):
             if rows.count == 1, rows[0].count == 1 { return rows[0][0] }
             guard let pos = position, let origin = arrayOrigin else { return .error(FormulaErrors.value) }
