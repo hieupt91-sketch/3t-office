@@ -111,6 +111,28 @@
     break-after: auto !important;
     page-break-after: auto !important;
   }
+  html[data-vno-screen-print="1"] #vno-sheet-print-only,
+  html[data-vno-screen-print="1"] #vno-slides-print-only {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  html[data-vno-screen-print="1"] #vno-sheet-print-only .vno-sheet-print-page,
+  html[data-vno-screen-print="1"] #vno-slides-print-only .vno-slides-print-page {
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+    box-shadow: none !important;
+  }
+  html[data-vno-screen-print="1"] #vno-sheet-print-only .vno-sheet-print-page:last-child,
+  html[data-vno-screen-print="1"] #vno-slides-print-only .vno-slides-print-page:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
 }
 @media (max-width: 760px) {
   .vno-print-dialog-overlay { padding: 8px; }

@@ -245,10 +245,15 @@ export async function openPrintDialog({
   const rangeModeInputs = [...overlay.querySelectorAll("input[name='rangeMode']")];
 
   const screenPrintForCurrentOptions = () => {
-    if (!screenPrint?.container || !screenPrint?.pageSelector) return null;
     if (appKind === "sheet" && state.sheetScope !== "active") return null;
     if (appKind === "slides" && state.slidesPrintMode !== "slides") return null;
-    return screenPrint;
+    const source = typeof screenPrint === "function" ? screenPrint() : screenPrint;
+    if (!source?.container || !source?.pageSelector) return null;
+    const pageCount = Number(source.pageCount ?? source.result?.totalPages)
+      || source.container.querySelectorAll?.(source.pageSelector)?.length
+      || 0;
+    if (!pageCount || !source.container.querySelectorAll?.(source.pageSelector)?.length) return null;
+    return { ...source, pageCount };
   };
 
   const screenPrintPages = (source) => source?.container?.querySelectorAll?.(source.pageSelector) || [];
