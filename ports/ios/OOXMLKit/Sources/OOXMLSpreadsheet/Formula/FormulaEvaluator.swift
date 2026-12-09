@@ -1373,9 +1373,44 @@ struct FormulaEvaluator {
         case .bool(let b): return b ? "TRUE" : "FALSE"
         case .error(let e): return e
         case .number(let d):
-            if d == d.rounded(), abs(d) < 1e15 { return String(Int64(d)) }
-            return String(format: "%.15g", d)
+            return FormulaEvaluator.generalNumberString(d)
         }
+    }
+
+    /// Định dạng số theo General của Excel, 15 chữ số có nghĩa (M7 lát 30,
+    /// golden-batch13/14): dạng thường nếu viết thường ≤ 20 ký tự, còn lại
+    /// dạng khoa học với "E" hoa, mũ có dấu và ít nhất 2 chữ số
+    /// ("1E+20", "9.5367431640625E-07", "1.18059162071741E+21").
+    static func generalNumberString(_ d: Double) -> String {
+        if d == 0 { return "0" }
+        if !d.isFinite { return String(d) }
+        let sign = d < 0 ? "-" : ""
+        // "%.14e" cho 15 chữ số có nghĩa đã làm tròn: "-1.234567890123457e+17".
+        let sci = String(format: "%.14e", abs(d))
+        guard let ePos = sci.firstIndex(of: "e") else { return String(d) }
+        let exp = Int(sci[sci.index(after: ePos)...]) ?? 0
+        var digits = String(sci[..<ePos]).replacingOccurrences(of: ".", with: "")
+        while digits.count > 1, digits.hasSuffix("0") { digits.removeLast() }
+        let s = digits.count
+        let plainLen: Int
+        if exp >= 0 {
+            plainLen = s <= exp + 1 ? exp + 1 : s + 1
+        } else {
+            plainLen = s - exp + 1
+        }
+        if plainLen <= 20 {
+            if exp >= 0 {
+                if s <= exp + 1 {
+                    return sign + digits + String(repeating: "0", count: exp + 1 - s)
+                }
+                let idx = digits.index(digits.startIndex, offsetBy: exp + 1)
+                return sign + digits[..<idx] + "." + digits[idx...]
+            }
+            return sign + "0." + String(repeating: "0", count: -exp - 1) + digits
+        }
+        let mantissa = s == 1 ? digits : String(digits.prefix(1)) + "." + String(digits.dropFirst())
+        let expText = (exp >= 0 ? "+" : "-") + String(format: "%02d", abs(exp))
+        return sign + mantissa + "E" + expText
     }
 
     // MARK: Toán tử

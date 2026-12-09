@@ -489,7 +489,8 @@ final class FormulaEvaluatorTests: XCTestCase {
 
     func testRoundHelperFallbackAndFormat() {
         XCTAssertEqual(FormulaEvaluator.round(1e20, digits: 0), 1e20)
-        XCTAssertEqual(FormulaEvaluator.text(.number(1e20)), "1e+20")
+        // M7 lát 30: Excel General viết "1E+20" (E hoa, mũ có dấu) — golden-batch14.
+        XCTAssertEqual(FormulaEvaluator.text(.number(1e20)), "1E+20")
         XCTAssertEqual(FormulaEvaluator.text(.number(-3)), "-3")
         XCTAssertEqual(FormulaEvaluator.text(.empty), "")
         XCTAssertEqual(FormulaEvaluator.text(.error("#N/A")), "#N/A")

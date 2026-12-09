@@ -63,7 +63,7 @@ public enum FormulaTokenizer {
                         i = j
                     }
                 }
-                guard let d = Double(String(s[start..<i])) else {
+                guard let d = Double(truncateLiteralTo15SignificantDigits(String(s[start..<i]))) else {
                     throw FormulaSyntaxError(message: "số không hợp lệ", position: start)
                 }
                 out.append(.number(d))
@@ -154,5 +154,27 @@ public enum FormulaTokenizer {
             i += 1
         }
         return out
+    }
+
+    /// Cắt literal số về tối đa 15 chữ số có nghĩa, KHÔNG làm tròn lên (M7 lát 30,
+    /// golden-batch13/14): Excel giữ 15 chữ số đầu rồi đệm 0 —
+    /// `123456789012345678` → 123456789012345000, `0.9999999999999999` → 0.999999999999999.
+    /// Áp dụng cho literal trong công thức; giá trị ô đọc từ tệp không qua đây.
+    static func truncateLiteralTo15SignificantDigits(_ text: String) -> String {
+        var mantissa = text
+        var exp = 0
+        if let ePos = text.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+            mantissa = String(text[..<ePos])
+            exp = Int(text[text.index(after: ePos)...]) ?? 0
+        }
+        let parts = mantissa.split(separator: ".", omittingEmptySubsequences: false)
+        let intPart = parts.first.map(String.init) ?? ""
+        let fracPart = parts.count > 1 ? String(parts[1]) : ""
+        let digits = intPart + fracPart
+        guard let firstNZ = digits.firstIndex(where: { $0 != "0" }) else { return "0" }
+        let offset = digits.distance(from: digits.startIndex, to: firstNZ)
+        let kept = String(digits[firstNZ...].prefix(15))
+        let newExp = exp - fracPart.count + (digits.count - offset - kept.count)
+        return "\(kept)e\(newExp)"
     }
 }
