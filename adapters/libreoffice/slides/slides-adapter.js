@@ -335,8 +335,8 @@ export class SlidesAdapter {
     globalCommandBus.bindHandler("slides.animation.add", () => this.canvas.showAnimationDialog ? this.canvas.showAnimationDialog() : false);
     globalCommandBus.bindHandler("slides.animation.addEffect", (arg) => this._hintIfFalse(() => this.canvas.addObjectAnimation({ type: String(arg || "") }), "Hãy chọn một đối tượng (hình, ảnh, khung chữ) trước, rồi chọn hiệu ứng cần thêm."));
     globalCommandBus.bindHandler("slides.animation.trigger", () => this._hintIfFalse(() => this.canvas.openAnimationTriggerDialog(), "Hãy chọn một đối tượng đã có hiệu ứng (hoặc một dòng trong Ngăn hoạt hình), rồi chọn Kích hoạt."));
-    globalCommandBus.bindHandler("slides.table.style", () => false);
-    globalCommandBus.bindHandler("slides.table.shading", () => false);
+    globalCommandBus.bindHandler("slides.table.style", () => this._hintIfFalse(() => this.canvas.setTableStyle("blue"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước khi chọn kiểu."));
+    globalCommandBus.bindHandler("slides.table.shading", () => this._hintIfFalse(() => (this.canvas?._activeTableShape?.() ? this._pickCustomColor("#ffffff", (color) => this.canvas.setTableShading(color)) : false), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước khi tô màu."));
     globalCommandBus.bindHandler("slides.table.setStyle", (arg) => this._hintIfFalse(() => this.canvas.setTableStyle(String(arg || "")), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước khi chọn kiểu."));
     globalCommandBus.bindHandler("slides.table.shadingColor", (arg) => this._hintIfFalse(() => this.canvas.setTableShading(arg), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước khi tô màu."));
     globalCommandBus.bindHandler("slides.table.optHeaderRow", () => this._hintIfFalse(() => this.canvas.toggleTableOption("headerRow"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước."));
@@ -351,7 +351,7 @@ export class SlidesAdapter {
     globalCommandBus.bindHandler("slides.table.alignTop", () => this._hintIfFalse(() => this.canvas.setTableCellAlign("top"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước."));
     globalCommandBus.bindHandler("slides.table.alignMiddle", () => this._hintIfFalse(() => this.canvas.setTableCellAlign("middle"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước."));
     globalCommandBus.bindHandler("slides.table.alignBottom", () => this._hintIfFalse(() => this.canvas.setTableCellAlign("bottom"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước."));
-    globalCommandBus.bindHandler("slides.table.borders", () => false);
+    globalCommandBus.bindHandler("slides.table.borders", () => this._hintIfFalse(() => this.canvas.setTableBorders("all"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước."));
     globalCommandBus.bindHandler("slides.table.bordersAll", () => this._hintIfFalse(() => this.canvas.setTableBorders("all"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước."));
     globalCommandBus.bindHandler("slides.table.bordersOutside", () => this._hintIfFalse(() => this.canvas.setTableBorders("outside"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước."));
     globalCommandBus.bindHandler("slides.table.bordersInside", () => this._hintIfFalse(() => this.canvas.setTableBorders("inside"), "Hãy chọn một bảng hoặc đặt con trỏ vào một ô của bảng trước."));
@@ -361,7 +361,7 @@ export class SlidesAdapter {
     globalCommandBus.bindHandler("slides.table.cellSize", () => this._hintIfFalse(() => this.canvas.openTableSizeDialog(), "Hãy đặt con trỏ vào một ô của bảng trước."));
     globalCommandBus.bindHandler("slides.media.autoplay", () => this._hintIfFalse(() => this.canvas.toggleMediaOption("mediaAutoplay"), "Hãy chọn một video hoặc âm thanh trên trang chiếu trước."));
     globalCommandBus.bindHandler("slides.media.loop", () => this._hintIfFalse(() => this.canvas.toggleMediaOption("mediaLoop"), "Hãy chọn một video hoặc âm thanh trên trang chiếu trước."));
-    globalCommandBus.bindHandler("slides.chart.type", () => false);
+    globalCommandBus.bindHandler("slides.chart.type", () => this._hintIfFalse(() => this.canvas.editChart(), "Hãy chọn một biểu đồ trên trang chiếu trước."));
     globalCommandBus.bindHandler("slides.chart.setType", (arg) => this._hintIfFalse(() => this.canvas.setChartType(String(arg || "")), "Hãy chọn một biểu đồ trên trang chiếu trước."));
     globalCommandBus.bindHandler("slides.chart.editData", () => this._hintIfFalse(() => this.canvas.editChart(), "Hãy chọn một biểu đồ trên trang chiếu trước."));
     globalCommandBus.bindHandler("slides.animation.painter", () => this._hintIfFalse(() => this.canvas.animationPainter(), "Hãy chọn một đối tượng đã có hiệu ứng để lấy, rồi chọn đối tượng đích và nhấn lại Sao chép hoạt ảnh."));
