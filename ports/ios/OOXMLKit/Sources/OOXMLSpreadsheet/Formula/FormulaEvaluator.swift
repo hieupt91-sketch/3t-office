@@ -413,6 +413,7 @@ struct FormulaEvaluator {
         case "MUNIT": return munit(args)
         case "EXPAND": return expandArray(args)
         case "GROUPBY": return groupBy(args)
+        case "PIVOTBY": return pivotBy(args)
         default: return nil
         }
     }
@@ -732,6 +733,32 @@ struct FormulaEvaluator {
         }
     }
 
+    /// Phân tích đối số function của GROUPBY/PIVOTBY (M7 lát 39, INBOX-MAC #17):
+    /// tên trần, biến LET/tên định nghĩa chứa lambda, hoặc biểu thức LAMBDA.
+    /// Trả (nil, lỗi) khi lỗi cần lan truyền nguyên vẹn (tên lạ → #NAME? như
+    /// Excel, qua eval); (nil, nil) = đối số không dùng được → #VALUE!.
+    private func parseGroupAggregate(_ expr: FormulaExpr) -> (agg: GroupAggregate?, error: CellValue?) {
+        if case .name(let n) = expr {
+            let key = n.uppercased()
+            if let v = env[key] {
+                guard case .lambda(let p, let b, let c) = v else { return (nil, nil) }
+                return (.lambda(params: p, body: b, captured: c), nil)
+            } else if let canon = Self.groupAggregates[key] {
+                return (.builtin(canon), nil)
+            } else {
+                let v = eval(expr)
+                if case .scalar(let c) = v, case .error = c { return (nil, c) }
+                guard case .lambda(let p, let b, let c) = v else { return (nil, nil) }
+                return (.lambda(params: p, body: b, captured: c), nil)
+            }
+        } else {
+            let (lam, lamErr) = lambdaFromArg(expr)
+            if let e = lamErr { return (nil, e) }
+            guard let lam, lam.params.count == 1 else { return (nil, nil) }
+            return (.lambda(params: lam.params, body: lam.body, captured: lam.captured), nil)
+        }
+    }
+
     /// GROUPBY(row_fields, values, function, [field_headers], [total_depth],
     /// [sort_order], [filter_array], [field_relationship]) — tóm tắt dữ liệu theo
     /// nhóm (ngữ nghĩa theo Microsoft Support "GROUPBY function" + Ablebits/
@@ -772,26 +799,9 @@ struct FormulaEvaluator {
         guard keyGrid.count == valGrid.count else { return bad }
 
         // Đối số function: tên trần, biến LET/tên định nghĩa chứa lambda, hoặc LAMBDA.
-        let agg: GroupAggregate
-        if case .name(let n) = args[2] {
-            let key = n.uppercased()
-            if let v = env[key] {
-                guard case .lambda(let p, let b, let c) = v else { return bad }
-                agg = .lambda(params: p, body: b, captured: c)
-            } else if let canon = Self.groupAggregates[key] {
-                agg = .builtin(canon)
-            } else {
-                let v = eval(args[2])
-                if case .scalar(let c) = v, case .error = c { return .scalar(c) }
-                guard case .lambda(let p, let b, let c) = v else { return bad }
-                agg = .lambda(params: p, body: b, captured: c)
-            }
-        } else {
-            let (lam, lamErr) = lambdaFromArg(args[2])
-            if let e = lamErr { return .scalar(e) }
-            guard let lam, lam.params.count == 1 else { return bad }
-            agg = .lambda(params: lam.params, body: lam.body, captured: lam.captured)
-        }
+        let (aggOpt, aggErr) = parseGroupAggregate(args[2])
+        if let e = aggErr { return .scalar(e) }
+        guard let agg = aggOpt else { return bad }
 
         // field_headers.
         var hasHeaders = false, showHeaders = false
@@ -999,6 +1009,299 @@ struct FormulaEvaluator {
         }
         if totalDepth > 0 { out.append(grandRow) }
         guard out.count * (keyCols + valCols) <= Self.maxElementwiseCells else {
+            return .scalar(.error(FormulaErrors.calc))
+        }
+        return .array(out)
+    }
+
+    /// PIVOTBY(row_fields, col_fields, values, [function], [field_headers],
+    /// [row_total_depth], [row_sort_order], [col_total_depth], [col_sort_order],
+    /// [filter_array], [relative_to]) — bảng tổng hợp 2 chiều (ngữ nghĩa theo
+    /// Microsoft Support "PIVOTBY function"; đối chiếu COM thật là việc của
+    /// Windows ở cổng M1 #11). Dùng chung máy tổng hợp với GROUPBY (lát 38):
+    /// cùng tập hàm (SUM…VARP, PERCENTOF, LAMBDA 1 tham số), cùng field_headers
+    /// 0/1/2/3 + tự đoán, cùng filter_array, cùng quy tắc lỗi theo ô.
+    /// - function bỏ trống = SUM. Tên lạ → #NAME? như Excel.
+    /// - row_total_depth / col_total_depth: 0 = không tổng; ±1 = tổng chung
+    ///   (cuối/đầu); ±2 = thêm tổng phụ sau/trước mỗi khối tiền tố (cần ≥ 2 cột
+    ///   khóa trên trục đó, không thì #VALUE!); |n| > 2 → #VALUE!. Mặc định 1/1.
+    /// - row_sort_order / col_sort_order: bỏ trống = tăng dần theo các cột khóa
+    ///   của trục; số = cột khóa (âm = giảm dần); mảng 1 chiều = sắp nhiều cột
+    ///   khóa; số ngoài phạm vi cột khóa → #VALUE!.
+    /// - filter_array: như GROUPBY (dài bằng số hàng của row_fields, kể cả hàng
+    ///   tiêu đề nếu có; lọc hết hàng → #CALC!).
+    /// - relative_to: chỉ có nghĩa với PERCENTOF: 0/bỏ trống = theo tổng chung,
+    ///   1 = theo tổng hàng, 2 = theo tổng cột; khác → #VALUE!; hàm khác bỏ qua.
+    /// Bố cục kết quả (tự định nghĩa, ghi rõ để đối chiếu COM sau):
+    /// - Cột: [cột khóa hàng] + [mỗi nhóm cột × mỗi cột giá trị] + [tổng phụ cột
+    ///   (nếu |col_total_depth| = 2)] + [cột tổng chung (nếu col_total_depth ≠ 0)].
+    /// - Hàng: [hàng tiêu đề (nếu hiện)] + [mỗi nhóm hàng] + [hàng tổng phụ
+    ///   (nếu |row_total_depth| = 2)] + [hàng tổng chung (nếu row_total_depth ≠ 0)].
+    /// - Hàng tiêu đề (khi hiện): colCols hàng mức khóa cột (ô góc chỉ ghi tên
+    ///   trường hàng ở hàng mức đầu, các mức sau để trống; mỗi nhóm cột ghi giá
+    ///   trị khóa mức đó ở ô giá trị đầu, các ô giá trị còn lại để trống) + 1 hàng
+    ///   tên giá trị (ô góc = tên trường hàng, mỗi nhóm cột lặp tên cột giá trị,
+    ///   cột tổng/tổng phụ = "Total").
+    /// - Hàng tổng chung: "Total" ở cột khóa hàng đầu, trống ở các cột khóa còn
+    ///   lại. Cột tổng chung: tổng theo hàng. Góc tổng chung = tổng toàn bộ.
+    /// - Lát này chưa hỗ trợ row_fields/col_fields rỗng (cần ít nhất 1 cột khóa
+    ///   mỗi trục) — trả #VALUE!.
+    private func pivotBy(_ args: [FormulaExpr]) -> EvalValue {
+        let bad = EvalValue.scalar(.error(FormulaErrors.value))
+        guard (3...11).contains(args.count) else { return bad }
+        guard args[0] != .empty, args[1] != .empty else { return bad }
+        guard let rowGrid = materialize(eval(args[0])), !rowGrid.isEmpty,
+              let rowCols = rowGrid.first?.count, rowCols > 0,
+              rowGrid.allSatisfy({ $0.count == rowCols }) else { return bad }
+        guard let colGrid = materialize(eval(args[1])), !colGrid.isEmpty,
+              let colCols = colGrid.first?.count, colCols > 0,
+              colGrid.allSatisfy({ $0.count == colCols }) else { return bad }
+        guard let valGrid = materialize(eval(args[2])), !valGrid.isEmpty,
+              let valCols = valGrid.first?.count, valCols > 0,
+              valGrid.allSatisfy({ $0.count == valCols }) else { return bad }
+        guard rowGrid.count == colGrid.count, rowGrid.count == valGrid.count else { return bad }
+
+        // function: bỏ trống = SUM.
+        let agg: GroupAggregate
+        if args.count >= 4, args[3] != .empty {
+            let (aggOpt, aggErr) = parseGroupAggregate(args[3])
+            if let e = aggErr { return .scalar(e) }
+            guard let aggOpt else { return bad }
+            agg = aggOpt
+        } else {
+            agg = .builtin("SUM")
+        }
+
+        // field_headers (như GROUPBY, tự đoán trên valGrid; chỉ hiện khi ≥ 2 cột khóa).
+        var hasHeaders = false, showHeaders = false
+        if args.count >= 5, args[4] != .empty {
+            let v = scalar(eval(args[4]))
+            if case .error(let e) = v { return .scalar(.error(e)) }
+            guard let n = number(v), n.isFinite, n == n.rounded(.towardZero),
+                  (0...3).contains(Int(n)) else { return bad }
+            switch Int(n) {
+            case 1: hasHeaders = true
+            case 2: showHeaders = true
+            case 3: hasHeaders = true; showHeaders = true
+            default: break
+            }
+        } else if valGrid.count >= 2, case .string = valGrid[0][0], case .number = valGrid[1][0] {
+            hasHeaders = true
+            showHeaders = rowCols >= 2 || colCols >= 2
+        }
+
+        // row_total_depth / col_total_depth (mặc định 1).
+        var rowDepth = 1
+        if args.count >= 6, args[5] != .empty {
+            let v = scalar(eval(args[5]))
+            if case .error(let e) = v { return .scalar(.error(e)) }
+            guard let n = number(v), n.isFinite, n == n.rounded(.towardZero),
+                  [-2, -1, 0, 1, 2].contains(Int(n)) else { return bad }
+            rowDepth = Int(n)
+        }
+        if abs(rowDepth) == 2, rowCols < 2 { return bad }
+        var colDepth = 1
+        if args.count >= 8, args[7] != .empty {
+            let v = scalar(eval(args[7]))
+            if case .error(let e) = v { return .scalar(.error(e)) }
+            guard let n = number(v), n.isFinite, n == n.rounded(.towardZero),
+                  [-2, -1, 0, 1, 2].contains(Int(n)) else { return bad }
+            colDepth = Int(n)
+        }
+        if abs(colDepth) == 2, colCols < 2 { return bad }
+
+        // sort_order cho một trục: số = cột khóa (âm = giảm dần), mảng 1 chiều
+        // = sắp nhiều cột khóa; bỏ trống = tăng dần theo mọi cột khóa.
+        func parseSort(_ idx: Int, _ keyCols: Int) -> (keys: [(col: Int, ascending: Bool)]?, error: CellValue?) {
+            if args.count <= idx || args[idx] == .empty {
+                return ((0..<keyCols).map { ($0, true) }, nil)
+            }
+            guard let sg = materialize(eval(args[idx])), !sg.isEmpty else { return (nil, nil) }
+            let flat: [CellValue]
+            if sg.count == 1 { flat = sg[0] }
+            else if sg[0].count == 1 { flat = sg.map { $0[0] } }
+            else { return (nil, nil) }
+            guard !flat.isEmpty else { return (nil, nil) }
+            var keys: [(col: Int, ascending: Bool)] = []
+            for c in flat {
+                if case .error(let e) = c { return (nil, .error(e)) }
+                guard let n = number(c), n.isFinite, n == n.rounded(.towardZero),
+                      n != 0, abs(n) <= Double(keyCols) else { return (nil, nil) }
+                keys.append((col: Int(abs(n)) - 1, ascending: n > 0))
+            }
+            return (keys, nil)
+        }
+        let (rowSort, rowSortErr) = parseSort(6, rowCols)
+        if let e = rowSortErr { return .scalar(e) }
+        guard let rowSort else { return bad }
+        let (colSort, colSortErr) = parseSort(8, colCols)
+        if let e = colSortErr { return .scalar(e) }
+        guard let colSort else { return bad }
+
+        // Dữ liệu (bỏ hàng tiêu đề nếu có) + filter (như GROUPBY).
+        let dataStart = hasHeaders ? 1 : 0
+        guard rowGrid.count > dataStart else { return .scalar(.error(FormulaErrors.calc)) }
+        let dataRows = rowGrid.count - dataStart
+        var rowFlags = [Bool](repeating: true, count: dataRows)
+        if args.count >= 10, args[9] != .empty {
+            guard let fg = materialize(eval(args[9])), !fg.isEmpty else { return bad }
+            let flags: [CellValue]
+            if fg.count == 1 { flags = fg[0] }
+            else if fg[0].count == 1 { flags = fg.map { $0[0] } }
+            else { return bad }
+            guard flags.count == rowGrid.count else { return bad }
+            for i in 0..<dataRows {
+                switch flags[dataStart + i] {
+                case .bool(let b): rowFlags[i] = b
+                case .empty: rowFlags[i] = false
+                case .error(let e): return .scalar(.error(e))
+                default: return bad
+                }
+            }
+        }
+
+        // relative_to (chỉ có nghĩa với PERCENTOF).
+        var relativeTo = 0
+        if args.count >= 11, args[10] != .empty {
+            let v = scalar(eval(args[10]))
+            if case .error(let e) = v { return .scalar(.error(e)) }
+            guard let n = number(v), n.isFinite, n == n.rounded(.towardZero),
+                  (0...2).contains(Int(n)) else { return bad }
+            relativeTo = Int(n)
+        }
+
+        // Nhóm theo khóa trên một trục (giữ thứ tự xuất hiện đầu tiên).
+        func groupAxis(_ grid: [[CellValue]]) -> (keys: [[CellValue]], rows: [[Int]]) {
+            var keys: [[CellValue]] = []
+            var rows: [[Int]] = []
+            var index: [String: Int] = [:]
+            for i in 0..<dataRows where rowFlags[i] {
+                let r = dataStart + i
+                let sig = grid[r].map { Self.groupKey($0) }.joined(separator: "\u{1F}")
+                if let gi = index[sig] {
+                    rows[gi].append(r)
+                } else {
+                    index[sig] = keys.count
+                    keys.append(grid[r])
+                    rows.append([r])
+                }
+            }
+            return (keys, rows)
+        }
+        let (rowKeysRaw, rowRowsRaw) = groupAxis(rowGrid)
+        let (colKeysRaw, colRowsRaw) = groupAxis(colGrid)
+        guard !rowKeysRaw.isEmpty, !colKeysRaw.isEmpty else { return .scalar(.error(FormulaErrors.calc)) }
+
+        // Sắp xếp các nhóm (ổn định).
+        func sortedGroups(_ keys: [[CellValue]], _ rows: [[Int]],
+                          _ sortKeys: [(col: Int, ascending: Bool)]) -> (keys: [[CellValue]], rows: [[Int]]) {
+            let order = keys.indices.sorted { a, b in
+                for (col, asc) in sortKeys {
+                    let c = Self.compareSortKey(keys[a][col], keys[b][col], ascending: asc)
+                    if c != 0 { return c < 0 }
+                }
+                return a < b
+            }
+            return (order.map { keys[$0] }, order.map { rows[$0] })
+        }
+        let (rowKeys, rowRows) = sortedGroups(rowKeysRaw, rowRowsRaw, rowSort)
+        let (colKeys, colRows) = sortedGroups(colKeysRaw, colRowsRaw, colSort)
+        let allRows = rowRows.flatMap { $0 }
+
+        // Đoạn hàng/cột: (nhãn, hàng nguồn, tổng phụ?, tổng chung?).
+        typealias Segment = (label: [CellValue], rows: [Int], isSubtotal: Bool, isGrand: Bool)
+        func buildSegments(_ keys: [[CellValue]], _ rows: [[Int]], _ keyCols: Int, _ depth: Int) -> [Segment] {
+            var segs: [Segment] = []
+            if abs(depth) == 2 {
+                var i = 0
+                while i < keys.count {
+                    var k = i + 1
+                    while k < keys.count,
+                          keys[k].prefix(keyCols - 1).map({ Self.groupKey($0) })
+                            == keys[i].prefix(keyCols - 1).map({ Self.groupKey($0) }) {
+                        k += 1
+                    }
+                    let blockRows = rows[i..<k].flatMap { $0 }
+                    let sub: Segment = (label: Array(keys[i].prefix(keyCols - 1)) + [.empty],
+                                        rows: blockRows, isSubtotal: true, isGrand: false)
+                    if depth == -2 { segs.append(sub) }
+                    for g in i..<k { segs.append((label: keys[g], rows: rows[g], isSubtotal: false, isGrand: false)) }
+                    if depth == 2 { segs.append(sub) }
+                    i = k
+                }
+            } else {
+                for g in keys.indices {
+                    segs.append((label: keys[g], rows: rows[g], isSubtotal: false, isGrand: false))
+                }
+            }
+            if depth != 0 {
+                let grand: Segment = (label: [.string("Total")] + [CellValue](repeating: .empty, count: keyCols - 1),
+                                      rows: rows.flatMap { $0 }, isSubtotal: false, isGrand: true)
+                if depth < 0 { segs.insert(grand, at: 0) } else { segs.append(grand) }
+            }
+            return segs
+        }
+        let rowSegs = buildSegments(rowKeys, rowRows, rowCols, rowDepth)
+        let colSegs = buildSegments(colKeys, colRows, colCols, colDepth)
+
+        // Tổng hợp một ô: giao của hàng nguồn của đoạn hàng và đoạn cột.
+        // PERCENTOF tính như SUM rồi chia cho mẫu số theo relative_to.
+        func pivotCell(_ rSeg: Segment, _ cSeg: Segment, _ j: Int) -> CellValue {
+            let cSet = Set(cSeg.rows)
+            let rows = rSeg.rows.filter { cSet.contains($0) }
+            let v = groupAggregateColumn(agg, valGrid, j, rows)
+            guard case .builtin("PERCENTOF") = agg else { return v }
+            if case .error(let e) = v { return .error(e) }
+            let denomRows: [Int]
+            switch relativeTo {
+            case 1: denomRows = rSeg.rows
+            case 2: denomRows = cSeg.rows
+            default: denomRows = allRows
+            }
+            let d = groupAggregateColumn(.builtin("SUM"), valGrid, j, denomRows)
+            if case .error(let e) = d { return .error(e) }
+            guard case .number(let total) = d, total != 0 else { return .error(FormulaErrors.div0) }
+            guard case .number(let s) = v else { return .error(FormulaErrors.div0) }
+            return .number(s / total)
+        }
+
+        let rowHeaderNames: [CellValue] = hasHeaders ? rowGrid[0]
+            : (1...rowCols).map { CellValue.string("Row Field \($0)") }
+        let valHeaderNames: [CellValue] = hasHeaders ? valGrid[0]
+            : (1...valCols).map { CellValue.string("Value \($0)") }
+
+        // Lắp kết quả.
+        var out: [[CellValue]] = []
+        if showHeaders {
+            for h in 0..<colCols {
+                var line: [CellValue] = h == 0 ? rowHeaderNames
+                    : [CellValue](repeating: .empty, count: rowCols)
+                for cSeg in colSegs {
+                    line.append(cSeg.isGrand ? .empty : cSeg.label[h])
+                    line.append(contentsOf: [CellValue](repeating: .empty, count: valCols - 1))
+                }
+                out.append(line)
+            }
+            var line: [CellValue] = rowHeaderNames
+            for cSeg in colSegs {
+                if cSeg.isGrand || cSeg.isSubtotal {
+                    line.append(contentsOf: [CellValue](repeating: .string("Total"), count: valCols))
+                } else {
+                    line.append(contentsOf: valHeaderNames)
+                }
+            }
+            out.append(line)
+        }
+        for rSeg in rowSegs {
+            var line: [CellValue] = rSeg.label
+            for cSeg in colSegs {
+                for j in 0..<valCols {
+                    line.append(pivotCell(rSeg, cSeg, j))
+                }
+            }
+            out.append(line)
+        }
+        guard out.count * (rowCols + colSegs.count * valCols) <= Self.maxElementwiseCells else {
             return .scalar(.error(FormulaErrors.calc))
         }
         return .array(out)

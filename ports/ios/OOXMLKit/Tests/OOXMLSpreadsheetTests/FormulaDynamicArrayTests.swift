@@ -15,6 +15,7 @@ import XCTest
 /// M7 lát 36: toán tử giao ngầm "@" (INBOX-MAC #17).
 /// M7 lát 37: toán tử tràn "#" (INBOX-MAC #17).
 /// M7 lát 38: GROUPBY (INBOX-MAC #17).
+/// M7 lát 39: PIVOTBY (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -2449,6 +2450,307 @@ final class FormulaDynamicArrayTests: XCTestCase {
         XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,LAMBDA(x,y,x),0,0)"), .error("#VALUE!"),
                        "lambda tổng hợp phải nhận đúng 1 tham số")
         XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0,,B2:B7=\"West\")"),
+                       .error("#CALC!"), "không hàng nào khớp → #CALC!")
+    }
+
+    // MARK: PIVOTBY (M7 lát 39, INBOX-MAC #17)
+
+    /// Fixture PIVOTBY: A = mặt hàng, B = vùng, C = số tiền, D = năm.
+    private func pivotEngine() -> FormulaEngine {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        for (col, name) in ["A": "Item", "B": "Region", "C": "Amount", "D": "Year"] {
+            e.setValue(.string(name), sheet: "Data", at: "\(col)1")
+        }
+        let keys = ["Cable", "Hub", "Cable", "Stand", "Hub", "Cable"]
+        let regions = ["North", "North", "South", "North", "South", "South"]
+        let amounts = [30.0, 40.0, 20.0, 50.0, 10.0, 25.0]
+        let years = [2024.0, 2024.0, 2025.0, 2024.0, 2025.0, 2025.0]
+        for i in 0..<6 {
+            e.setValue(.string(keys[i]), sheet: "Data", at: "A\(i + 2)")
+            e.setValue(.string(regions[i]), sheet: "Data", at: "B\(i + 2)")
+            e.setValue(.number(amounts[i]), sheet: "Data", at: "C\(i + 2)")
+            e.setValue(.number(years[i]), sheet: "Data", at: "D\(i + 2)")
+        }
+        return e
+    }
+
+    /// Fixture PIVOTBY 2 cột khóa cột: A = mặt hàng, B = vùng, C = năm, D = số tiền.
+    private func pivotEngine2() -> FormulaEngine {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        for (col, name) in ["A": "Item", "B": "Region", "C": "Year", "D": "Amount"] {
+            e.setValue(.string(name), sheet: "Data", at: "\(col)1")
+        }
+        let keys = ["Cable", "Hub", "Cable", "Stand", "Hub", "Cable"]
+        let regions = ["North", "North", "South", "North", "South", "South"]
+        let years = [2024.0, 2024.0, 2025.0, 2024.0, 2025.0, 2025.0]
+        let amounts = [30.0, 40.0, 20.0, 50.0, 10.0, 25.0]
+        for i in 0..<6 {
+            e.setValue(.string(keys[i]), sheet: "Data", at: "A\(i + 2)")
+            e.setValue(.string(regions[i]), sheet: "Data", at: "B\(i + 2)")
+            e.setValue(.number(years[i]), sheet: "Data", at: "C\(i + 2)")
+            e.setValue(.number(amounts[i]), sheet: "Data", at: "D\(i + 2)")
+        }
+        return e
+    }
+
+    func testPivotBySumDefault() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM)", "D1:G4"),
+                       [.string("Cable"), .number(30), .number(45), .number(75),
+                        .string("Hub"), .number(40), .number(10), .number(50),
+                        .string("Stand"), .number(50), .number(0), .number(50),
+                        .string("Total"), .number(120), .number(55), .number(175)],
+                       "mặc định: function SUM, tổng chung cả 2 trục; ô giao rỗng = 0")
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7)", "D1:G4"),
+                       [.string("Cable"), .number(30), .number(45), .number(75),
+                        .string("Hub"), .number(40), .number(10), .number(50),
+                        .string("Stand"), .number(50), .number(0), .number(50),
+                        .string("Total"), .number(120), .number(55), .number(175)],
+                       "function bỏ trống = SUM")
+    }
+
+    func testPivotByNoTotals() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,,0)", "D1:F3"),
+                       [.string("Cable"), .number(30), .number(45),
+                        .string("Hub"), .number(40), .number(10),
+                        .string("Stand"), .number(50), .number(0)],
+                       "row_total_depth 0 + col_total_depth 0: không hàng/cột tổng")
+    }
+
+    func testPivotByRowTotalTop() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,-1)", "D1:G4"),
+                       [.string("Total"), .number(120), .number(55), .number(175),
+                        .string("Cable"), .number(30), .number(45), .number(75),
+                        .string("Hub"), .number(40), .number(10), .number(50),
+                        .string("Stand"), .number(50), .number(0), .number(50)],
+                       "row_total_depth -1: hàng tổng chung lên đầu")
+    }
+
+    func testPivotByHeadersShow() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A1:A7,B1:B7,C1:C7,SUM,3,0,,0)", "D1:F5"),
+                       [.string("Item"), .string("North"), .string("South"),
+                        .string("Item"), .string("Amount"), .string("Amount"),
+                        .string("Cable"), .number(30), .number(45),
+                        .string("Hub"), .number(40), .number(10),
+                        .string("Stand"), .number(50), .number(0)],
+                       "field_headers 3: hàng mức khóa cột + hàng tên giá trị")
+    }
+
+    func testPivotByHeadersGenerated() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,2,0,,0)", "D1:F5"),
+                       [.string("Row Field 1"), .string("North"), .string("South"),
+                        .string("Row Field 1"), .string("Value 1"), .string("Value 1"),
+                        .string("Cable"), .number(30), .number(45),
+                        .string("Hub"), .number(40), .number(10),
+                        .string("Stand"), .number(50), .number(0)],
+                       "field_headers 2: sinh \"Row Field 1\"/\"Value 1\"")
+    }
+
+    func testPivotByHeadersAuto() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A1:A7,B1:B7,C1:C7,SUM,,0,,0)", "D1:F3"),
+                       [.string("Cable"), .number(30), .number(45),
+                        .string("Hub"), .number(40), .number(10),
+                        .string("Stand"), .number(50), .number(0)],
+                       "tự đoán: 1 cột khóa mỗi trục → có tiêu đề nhưng không hiện")
+        let e2 = pivotEngine()
+        XCTAssertEqual(cse(e2, "=PIVOTBY(A1:B7,D1:D7,C1:C7,SUM)", "F1:J8"),
+                       [.string("Item"), .string("Region"), .number(2024), .number(2025), .empty,
+                        .string("Item"), .string("Region"), .string("Amount"), .string("Amount"), .string("Total"),
+                        .string("Cable"), .string("North"), .number(30), .number(0), .number(30),
+                        .string("Cable"), .string("South"), .number(0), .number(45), .number(45),
+                        .string("Hub"), .string("North"), .number(40), .number(0), .number(40),
+                        .string("Hub"), .string("South"), .number(0), .number(10), .number(10),
+                        .string("Stand"), .string("North"), .number(50), .number(0), .number(50),
+                        .string("Total"), .empty, .number(120), .number(55), .number(175)],
+                       "tự đoán: 2 cột khóa hàng → hiện tiêu đề, cột tổng ghi \"Total\"")
+    }
+
+    func testPivotByMultiKeyRows() {
+        let e = pivotEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:B7,D2:D7,C2:C7,SUM,0)", "F1:J6"),
+                       [.string("Cable"), .string("North"), .number(30), .number(0), .number(30),
+                        .string("Cable"), .string("South"), .number(0), .number(45), .number(45),
+                        .string("Hub"), .string("North"), .number(40), .number(0), .number(40),
+                        .string("Hub"), .string("South"), .number(0), .number(10), .number(10),
+                        .string("Stand"), .string("North"), .number(50), .number(0), .number(50),
+                        .string("Total"), .empty, .number(120), .number(55), .number(175)],
+                       "2 cột khóa hàng (Item, Region) × cột khóa năm")
+    }
+
+    func testPivotBySubtotalsRow() {
+        let e = pivotEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:B7,D2:D7,C2:C7,SUM,0,2)", "F1:J9"),
+                       [.string("Cable"), .string("North"), .number(30), .number(0), .number(30),
+                        .string("Cable"), .string("South"), .number(0), .number(45), .number(45),
+                        .string("Cable"), .empty, .number(30), .number(45), .number(75),
+                        .string("Hub"), .string("North"), .number(40), .number(0), .number(40),
+                        .string("Hub"), .string("South"), .number(0), .number(10), .number(10),
+                        .string("Hub"), .empty, .number(40), .number(10), .number(50),
+                        .string("Stand"), .string("North"), .number(50), .number(0), .number(50),
+                        .string("Stand"), .empty, .number(50), .number(0), .number(50),
+                        .string("Total"), .empty, .number(120), .number(55), .number(175)],
+                       "row_total_depth 2: tổng phụ sau mỗi khối tiền tố (cột khóa sâu để trống)")
+    }
+
+    func testPivotBySubtotalsCol() {
+        let e = pivotEngine2()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:C7,D2:D7,SUM,0,0,,2)", "F1:K3"),
+                       [.string("Cable"), .number(30), .number(30), .number(45), .number(45), .number(75),
+                        .string("Hub"), .number(40), .number(40), .number(10), .number(10), .number(50),
+                        .string("Stand"), .number(50), .number(50), .number(0), .number(0), .number(50)],
+                       "col_total_depth 2: chỉ nhóm cột quan sát được ((North,2024), (South,2025)) mới thành cột; cột tổng phụ sau mỗi khối tiền tố vùng + cột tổng chung")
+    }
+
+    func testPivotByAverageCount() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,AVERAGE,0,0,,0)", "D1:F3"),
+                       [.string("Cable"), .number(30), .number(22.5),
+                        .string("Hub"), .number(40), .number(10),
+                        .string("Stand"), .number(50), .error("#DIV/0!")],
+                       "AVERAGE: giao rỗng → #DIV/0! chỉ ở ô đó")
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,COUNT,0,0,,0)", "D1:F3"),
+                       [.string("Cable"), .number(1), .number(2),
+                        .string("Hub"), .number(1), .number(1),
+                        .string("Stand"), .number(1), .number(0)],
+                       "COUNT: giao rỗng = 0")
+    }
+
+    func testPivotByPercentOfGrand() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,PERCENTOF,0,0)", "D1:G3"),
+                       [.string("Cable"), .number(30.0 / 175.0), .number(45.0 / 175.0), .number(75.0 / 175.0),
+                        .string("Hub"), .number(40.0 / 175.0), .number(10.0 / 175.0), .number(50.0 / 175.0),
+                        .string("Stand"), .number(50.0 / 175.0), .number(0), .number(50.0 / 175.0)],
+                       "PERCENTOF mặc định (relative_to 0): tỉ lệ trên tổng chung 175; row_depth 0 nên không có hàng Total")
+    }
+
+    func testPivotByPercentOfRow() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,PERCENTOF,0,0,,,,,1)", "D1:G3"),
+                       [.string("Cable"), .number(30.0 / 75.0), .number(45.0 / 75.0), .number(1),
+                        .string("Hub"), .number(40.0 / 50.0), .number(10.0 / 50.0), .number(1),
+                        .string("Stand"), .number(1), .number(0), .number(1)],
+                       "PERCENTOF relative_to 1: tỉ lệ trên tổng hàng; row_depth 0 nên không có hàng Total")
+    }
+
+    func testPivotByPercentOfCol() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,PERCENTOF,0,0,,,,,2)", "D1:G3"),
+                       [.string("Cable"), .number(30.0 / 120.0), .number(45.0 / 55.0), .number(75.0 / 175.0),
+                        .string("Hub"), .number(40.0 / 120.0), .number(10.0 / 55.0), .number(50.0 / 175.0),
+                        .string("Stand"), .number(50.0 / 120.0), .number(0), .number(50.0 / 175.0)],
+                       "PERCENTOF relative_to 2: tỉ lệ trên tổng cột; row_depth 0 nên không có hàng Total")
+    }
+
+    func testPivotBySortOrders() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,,,,-1)", "D1:G4"),
+                       [.string("Cable"), .number(45), .number(30), .number(75),
+                        .string("Hub"), .number(10), .number(40), .number(50),
+                        .string("Stand"), .number(0), .number(50), .number(50),
+                        .string("Total"), .number(55), .number(120), .number(175)],
+                       "col_sort_order -1: cột South trước North")
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,,-1)", "D1:G4"),
+                       [.string("Stand"), .number(50), .number(0), .number(50),
+                        .string("Hub"), .number(40), .number(10), .number(50),
+                        .string("Cable"), .number(30), .number(45), .number(75),
+                        .string("Total"), .number(120), .number(55), .number(175)],
+                       "row_sort_order -1: hàng Stand, Hub, Cable")
+    }
+
+    func testPivotByFilter() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,,,,B2:B7=\"North\")", "D1:F3"),
+                       [.string("Cable"), .number(30), .number(30),
+                        .string("Hub"), .number(40), .number(40),
+                        .string("Stand"), .number(50), .number(50)],
+                       "filter chỉ giữ hàng North: nhóm cột South biến mất; row_depth 0 nên không có hàng Total")
+    }
+
+    func testPivotByLambda() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,LAMBDA(x,SUM(x)*2),0,0,,0)", "D1:F3"),
+                       [.string("Cable"), .number(60), .number(90),
+                        .string("Hub"), .number(80), .number(20),
+                        .string("Stand"), .number(100), .number(0)],
+                       "lambda nhận cột giá trị của từng ô giao")
+    }
+
+    func testPivotByLambdaDefinedName() throws {
+        let e = groupEngine()
+        e.defineNameExpression("DOUBLE_SUM", expr: try FormulaParser.parse("LAMBDA(x, SUM(x)*2)"))
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,DOUBLE_SUM,0,0,,0)", "D1:F3"),
+                       [.string("Cable"), .number(60), .number(90),
+                        .string("Hub"), .number(80), .number(20),
+                        .string("Stand"), .number(100), .number(0)],
+                       "tên định nghĩa chứa lambda dùng làm hàm tổng hợp")
+    }
+
+    func testPivotByCaseSensitiveKeys() {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        for (i, k) in ["Apple", "apple", "Apple"].enumerated() {
+            e.setValue(.string(k), sheet: "Data", at: "A\(i + 2)")
+            e.setValue(.string("North"), sheet: "Data", at: "B\(i + 2)")
+            e.setValue(.number(Double(i + 1)), sheet: "Data", at: "C\(i + 2)")
+        }
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A4,B2:B4,C2:C4,SUM,0,0)", "D1:F2"),
+                       [.string("Apple"), .number(4), .number(4),
+                        .string("apple"), .number(2), .number(2)],
+                       "PIVOTBY phân biệt hoa/thường: Apple ≠ apple (như GROUPBY); row_depth 0 nên không có hàng Total")
+    }
+
+    func testPivotByValueErrorPerCell() {
+        let e = groupEngine()
+        e.setFormula("=1/0", sheet: "Data", at: "C4")
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,,0)", "D1:F3"),
+                       [.string("Cable"), .number(30), .error("#DIV/0!"),
+                        .string("Hub"), .number(40), .number(10),
+                        .string("Stand"), .number(50), .number(0)],
+                       "lỗi trong giá trị chỉ nằm ở ô giao của nhóm đó")
+        XCTAssertEqual(cse(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM)", "D1:G4"),
+                       [.string("Cable"), .number(30), .error("#DIV/0!"), .error("#DIV/0!"),
+                        .string("Hub"), .number(40), .number(10), .number(50),
+                        .string("Stand"), .number(50), .number(0), .number(50),
+                        .string("Total"), .number(120), .error("#DIV/0!"), .error("#DIV/0!")],
+                       "lỗi lan sang cột tổng của hàng đó và hàng tổng của cột đó, không phá cả bảng")
+    }
+
+    func testPivotByErrors() {
+        let e = groupEngine()
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7)"), .error("#VALUE!"), "thiếu values")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,0,0,0,0,0,0)"), .error("#VALUE!"),
+                       "thừa đối số (12)")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A6,B2:B7,C2:C7,SUM)"), .error("#VALUE!"),
+                       "lệch số hàng row_fields/values")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,FOO)"), .error("#NAME?"),
+                       "tên hàm lạ → #NAME? như Excel")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,9)"), .error("#VALUE!"),
+                       "field_headers ngoài 0-3")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,3)"), .error("#VALUE!"),
+                       "row_total_depth |n| > 2")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,2)"), .error("#VALUE!"),
+                       "row_total_depth 2 với 1 cột khóa hàng → #VALUE!")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,,2)"), .error("#VALUE!"),
+                       "col_total_depth 2 với 1 cột khóa cột → #VALUE!")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,5)"), .error("#VALUE!"),
+                       "row_sort_order vượt số cột khóa hàng")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,,,,B2:B6=\"North\")"),
+                       .error("#VALUE!"), "filter sai dài")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,PERCENTOF,0,0,,,,,3)"),
+                       .error("#VALUE!"), "relative_to ngoài 0-2")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,LAMBDA(x,y,x),0,0)"), .error("#VALUE!"),
+                       "lambda tổng hợp phải nhận đúng 1 tham số")
+        XCTAssertEqual(calc(e, "=PIVOTBY(,B2:B7,C2:C7,SUM)"), .error("#VALUE!"),
+                       "row_fields rỗng chưa hỗ trợ")
+        XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,,,,B2:B7=\"West\")"),
                        .error("#CALC!"), "không hàng nào khớp → #CALC!")
     }
 }
