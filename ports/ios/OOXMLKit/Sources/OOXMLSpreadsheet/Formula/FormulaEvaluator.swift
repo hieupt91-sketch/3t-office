@@ -317,6 +317,7 @@ struct FormulaEvaluator {
         case "MAKEARRAY": return makeArray(args)
         case "MMULT": return mmult(args)
         case "MUNIT": return munit(args)
+        case "EXPAND": return expandArray(args)
         default: return nil
         }
     }
@@ -455,6 +456,59 @@ struct FormulaEvaluator {
         for i in 0..<n {
             var line: [CellValue] = Array(repeating: .number(0), count: n)
             line[i] = .number(1)
+            out.append(line)
+        }
+        return .array(out)
+    }
+
+    /// EXPAND(mảng, hàng, [cột], [đệm]): mở rộng mảng tới hàng×cột, ô mới
+    /// đệm bằng đệm (mặc định #N/A); cột bỏ trống giữ nguyên số cột gốc.
+    /// Hàng/cột phải ≥ kích thước hiện tại, nếu không → #VALUE!; cắt phần
+    /// lẻ về nguyên như SEQUENCE; đối số không phải số → #VALUE!; lỗi
+    /// trong đối số lan truyền nguyên vẹn; ô nguồn (kể cả ô lỗi, ô rỗng)
+    /// đi qua nguyên vẹn; kết quả vượt giới hạn phần tử → #CALC!.
+    private func expandArray(_ args: [FormulaExpr]) -> EvalValue {
+        guard (2...4).contains(args.count) else { return .scalar(.error(FormulaErrors.value)) }
+        guard let grid = materialize(eval(args[0])), !grid.isEmpty,
+              let srcCols = grid.first?.count, srcCols > 0,
+              grid.allSatisfy({ $0.count == srcCols }) else {
+            return .scalar(.error(FormulaErrors.value))
+        }
+        let srcRows = grid.count
+        let rv = scalar(eval(args[1]))
+        if case .error(let e) = rv { return .scalar(.error(e)) }
+        guard let rows = intFromScalar(rv), rows >= 1 else {
+            return .scalar(.error(FormulaErrors.value))
+        }
+        var cols = srcCols
+        if args.count >= 3, args[2] != .empty {
+            let cv = scalar(eval(args[2]))
+            if case .error(let e) = cv { return .scalar(.error(e)) }
+            guard let c = intFromScalar(cv), c >= 1 else {
+                return .scalar(.error(FormulaErrors.value))
+            }
+            cols = c
+        }
+        var pad: CellValue = .error(FormulaErrors.na)
+        if args.count == 4, args[3] != .empty {
+            let pv = scalar(eval(args[3]))
+            if case .error(let e) = pv { return .scalar(.error(e)) }
+            pad = pv
+        }
+        guard rows >= srcRows, cols >= srcCols else {
+            return .scalar(.error(FormulaErrors.value))
+        }
+        guard Double(rows) * Double(cols) <= Double(Self.maxElementwiseCells) else {
+            return .scalar(.error(FormulaErrors.calc))
+        }
+        var out: [[CellValue]] = []
+        out.reserveCapacity(rows)
+        for i in 0..<rows {
+            var line: [CellValue] = []
+            line.reserveCapacity(cols)
+            for j in 0..<cols {
+                line.append(i < srcRows && j < srcCols ? grid[i][j] : pad)
+            }
             out.append(line)
         }
         return .array(out)

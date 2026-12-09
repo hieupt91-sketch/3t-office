@@ -11,6 +11,7 @@ import XCTest
 /// M7 lát 28: LAMBDA — giá trị hàm, gọi trực tiếp, qua LET, qua tên định nghĩa (đệ quy).
 /// M7 lát 29: MAP / BYROW / BYCOL / SCAN / REDUCE / MAKEARRAY (INBOX-MAC #17).
 /// M7 lát 34: MMULT / MUNIT (INBOX-MAC #17).
+/// M7 lát 35: EXPAND (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -1868,6 +1869,87 @@ final class FormulaDynamicArrayTests: XCTestCase {
                        "đơn vị nhân vào giữ nguyên ma trận")
         XCTAssertEqual(calc(engine(), "=SUM(MMULT(A1:B2,MUNIT(2)))"), .number(10),
                        "nhân phải cũng giữ nguyên: 1+2+3+4")
+    }
+
+    // MARK: EXPAND (lát 35)
+
+    func testExpandBasicViaCSE() {
+        XCTAssertEqual(cse(engine(), "=EXPAND(A1:B2,3,3)", "D1:F3"),
+                       [.number(1), .number(2), .error("#N/A"),
+                        .number(3), .number(4), .error("#N/A"),
+                        .error("#N/A"), .error("#N/A"), .error("#N/A")],
+                       "2x2 mở thành 3x3, ô mới đệm #N/A mặc định")
+    }
+
+    func testExpandWithPadValue() {
+        XCTAssertEqual(cse(engine(), "=EXPAND(A1:B2,3,3,0)", "D1:F3"),
+                       [.number(1), .number(2), .number(0),
+                        .number(3), .number(4), .number(0),
+                        .number(0), .number(0), .number(0)],
+                       "đệm 0 thay cho #N/A")
+        XCTAssertEqual(cse(engine(), "=EXPAND(A1:B2,2,3,\"x\")", "D1:F2"),
+                       [.number(1), .number(2), .string("x"),
+                        .number(3), .number(4), .string("x")],
+                       "đệm chuỗi cũng được")
+    }
+
+    func testExpandRowsOnlyKeepsColumns() {
+        XCTAssertEqual(cse(engine(), "=EXPAND(A1:B2,4)", "D1:E4"),
+                       [.number(1), .number(2),
+                        .number(3), .number(4),
+                        .error("#N/A"), .error("#N/A"),
+                        .error("#N/A"), .error("#N/A")],
+                       "chỉ cho hàng: giữ nguyên 2 cột")
+        XCTAssertEqual(cse(engine(), "=EXPAND(A1:B2,2,2)", "D1:E2"),
+                       [.number(1), .number(2), .number(3), .number(4)],
+                       "cùng kích thước giữ nguyên mảng")
+    }
+
+    func testExpandTruncatesAndRejects() {
+        XCTAssertEqual(cse(engine(), "=EXPAND(A1:B2,2.7,2.9)", "D1:E2"),
+                       [.number(1), .number(2), .number(3), .number(4)],
+                       "2.7/2.9 cắt về 2 như SEQUENCE")
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1:B2,1,2)"), .error("#VALUE!"),
+                       "hàng nhỏ hơn gốc")
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1:B2,2,1)"), .error("#VALUE!"),
+                       "cột nhỏ hơn gốc")
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1:B2,0,2)"), .error("#VALUE!"),
+                       "hàng 0")
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1:B2,\"x\",2)"), .error("#VALUE!"),
+                       "hàng không phải số")
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1:B2)"), .error("#VALUE!"),
+                       "thiếu đối số")
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1:B2,3,3,0,0)"), .error("#VALUE!"),
+                       "thừa đối số")
+    }
+
+    func testExpandErrorPropagatesAndSourcePassesThrough() {
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1:B2,1/0,2)"), .error("#DIV/0!"),
+                       "lỗi trong đối số hàng lan nguyên vẹn")
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1:B2,3,3,1/0)"), .error("#DIV/0!"),
+                       "lỗi trong đối số đệm lan nguyên vẹn")
+        let e = engine()
+        e.setFormula("=1/0", sheet: "Data", at: "C1")
+        e.setValue(.number(6), sheet: "Data", at: "D1")
+        XCTAssertEqual(cse(e, "=EXPAND(C1:D1,2,2)", "F1:G2"),
+                       [.error("#DIV/0!"), .number(6),
+                        .error("#N/A"), .error("#N/A")],
+                       "ô lỗi trong mảng nguồn đi qua nguyên vẹn")
+    }
+
+    func testExpandOversizeIsCalcError() {
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1,2000,2000)"), .error("#CALC!"),
+                       "2000x2000 = 4.000.000 ô vượt giới hạn 1.000.000 phần tử")
+    }
+
+    func testExpandCombined() {
+        XCTAssertEqual(calc(engine(), "=SUM(EXPAND(A1:B2,3,3,0))"), .number(10),
+                       "1+2+3+4, đệm 0 không đổi tổng")
+        XCTAssertEqual(cse(engine(), "=EXPAND(SEQUENCE(2,2),3,3,9)", "D1:F3"),
+                       [.number(1), .number(2), .number(9),
+                        .number(3), .number(4), .number(9),
+                        .number(9), .number(9), .number(9)],
+                       "SEQUENCE {1,2;3,4} mở thành 3x3 đệm 9")
     }
 
     // MARK: Kết hợp (lát 29)
