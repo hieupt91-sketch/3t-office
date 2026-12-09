@@ -81,6 +81,15 @@ extension FormulaEvaluator {
         case "TEXTJOIN": return try textjoin(a)
         case "TEXTBEFORE": return try textBeforeAfter(before: true, a)
         case "TEXTAFTER": return try textBeforeAfter(before: false, a)
+        case "CLEAN": try need(a, 1...1); return .string(cleanText(try tx(a[0])))
+        case "PROPER": try need(a, 1...1); return .string(properText(try tx(a[0])))
+        case "REPT": return try rept(a)
+        case "T": return try tFn(a[0])
+        case "CODE": return try codePoint(a, unicode: false)
+        case "CHAR": return try charFromCode(a, unicode: false)
+        case "UNICODE": return try codePoint(a, unicode: true)
+        case "UNICHAR": return try charFromCode(a, unicode: true)
+        case "NUMBERVALUE": return try numberValue(a)
         // Ngày giờ
         case "DATE": return try date(a)
         case "YEAR", "MONTH", "DAY": return try ymd(name, a)
@@ -867,6 +876,114 @@ extension FormulaEvaluator {
         }
         guard let ms = start, let me = end else { return try textNotFound(a) }
         return .string(str(before ? text[..<ms] : text[me...]))
+    }
+
+    /// M7 lát 44: CLEAN/PROPER/REPT/T/CODE/CHAR/UNICODE/UNICHAR/NUMBERVALUE.
+    /// CLEAN bỏ ký tự điều khiển 0–31 (giữ 127); PROPER viết hoa chữ cái đầu
+    /// mỗi từ — ký tự không phải chữ là ranh giới từ, như Excel ("don't" →
+    /// "Don'T"); REPT lặp chuỗi, số lần < 0 hoặc kết quả > 32.767 ký tự →
+    /// #VALUE!; T chỉ giữ lại chuỗi, mọi kiểu khác → ""; CODE/CHAR theo bảng
+    /// Windows-1252 (ký tự ngoài bảng lấy mã Unicode; đối chiếu COM thật là
+    /// việc của Windows ở cổng M1 #11); UNICODE/UNICHAR theo mã điểm Unicode
+    /// đầy đủ (loại dải surrogate); NUMBERVALUE đổi chuỗi thành số theo dấu
+    /// thập phân/nhóm cho trước (mặc định "." / ","), chuỗi rỗng → 0.
+    private func cleanText(_ s: String) -> String {
+        String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value >= 32 }))
+    }
+
+    private func properText(_ s: String) -> String {
+        var out = "", prevLetter = false
+        for sc in s.unicodeScalars {
+            let isLetter = CharacterSet.letters.contains(sc)
+            if isLetter {
+                out += prevLetter ? String(sc).lowercased() : String(sc).uppercased()
+            } else {
+                out.unicodeScalars.append(sc)
+            }
+            prevLetter = isLetter
+        }
+        return out
+    }
+
+    private func rept(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let s = try tx(a[0])
+        if s.isEmpty { return .string("") }
+        let n = try nm(a[1]).rounded(.towardZero)
+        guard n.isFinite, n >= 0, n <= 32_767 else { throw fail(FormulaErrors.value) }
+        guard us(s).count * Int(n) <= 32_767 else { throw fail(FormulaErrors.value) }
+        return .string(String(repeating: s, count: Int(n)))
+    }
+
+    private func tFn(_ e: FormulaExpr) throws -> CellValue {
+        if case .string(let s) = try sc(e) { return .string(s) }
+        return .string("")
+    }
+
+    /// Dấu câu Windows-1252 ở 128–159 (không có trong Latin-1).
+    private static let win1252Punct: [UInt32: UInt32] = [
+        0x20AC: 128, 0x201A: 130, 0x0192: 131, 0x201E: 132, 0x2026: 133,
+        0x2020: 134, 0x2021: 135, 0x02C6: 136, 0x2030: 137, 0x0160: 138,
+        0x2039: 139, 0x0152: 140, 0x017D: 142, 0x2018: 145, 0x2019: 146,
+        0x201C: 147, 0x201D: 148, 0x2022: 149, 0x2013: 150, 0x2014: 151,
+        0x02DC: 152, 0x2122: 153, 0x0161: 154, 0x203A: 155, 0x0153: 156,
+        0x017E: 158, 0x0178: 159,
+    ]
+
+    private func codePoint(_ a: [FormulaExpr], unicode: Bool) throws -> CellValue {
+        try need(a, 1...1)
+        guard let first = us(try tx(a[0])).first else { throw fail(FormulaErrors.value) }
+        if unicode { return .number(Double(first.value)) }
+        if first.value <= 255 { return .number(Double(first.value)) }
+        if let b = Self.win1252Punct[first.value] { return .number(Double(b)) }
+        return .number(Double(first.value))
+    }
+
+    private func charFromCode(_ a: [FormulaExpr], unicode: Bool) throws -> CellValue {
+        try need(a, 1...1)
+        let n = try nm(a[0]).rounded(.towardZero)
+        guard n.isFinite else { throw fail(FormulaErrors.value) }
+        if unicode {
+            guard n >= 1, n <= 0x10FFFF else { throw fail(FormulaErrors.value) }
+            let v = UInt32(n)
+            guard !(0xD800...0xDFFF).contains(v), let sc = Unicode.Scalar(v) else {
+                throw fail(FormulaErrors.value)
+            }
+            return .string(String(sc))
+        }
+        guard n >= 1, n <= 255 else { throw fail(FormulaErrors.value) }
+        let v = UInt32(n)
+        if let cp = Self.win1252Punct.first(where: { $0.value == v })?.key,
+           let sc = Unicode.Scalar(cp) { return .string(String(sc)) }
+        guard let sc = Unicode.Scalar(v) else { throw fail(FormulaErrors.value) }
+        return .string(String(sc))
+    }
+
+    private func numberValue(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...3)
+        let raw = try tx(a[0]).trimmingCharacters(in: .whitespaces)
+        if raw.isEmpty { return .number(0) }
+        var dec: Unicode.Scalar? = "."
+        var grp: Unicode.Scalar? = ","
+        if a.count >= 2, a[1] != .empty {
+            let s = us(try tx(a[1]))
+            guard s.count == 1 else { throw fail(FormulaErrors.value) }
+            dec = s[0]
+        }
+        if a.count >= 3, a[2] != .empty {
+            let s = us(try tx(a[2]))
+            guard s.count == 1 else { throw fail(FormulaErrors.value) }
+            grp = s[0]
+        }
+        if dec == grp { throw fail(FormulaErrors.value) }
+        var body = raw, scale = 1.0
+        if body.hasSuffix("%") { body.removeLast(); scale = 0.01 }
+        if let g = grp { body = body.replacingOccurrences(of: String(g), with: "") }
+        if let d = dec, d != "." { body = body.replacingOccurrences(of: String(d), with: ".") }
+        guard FormulaCriterion.isPlainNumber(body), let v = Double(body), v.isFinite else {
+            throw fail(FormulaErrors.value)
+        }
+        return .number(v * scale)
     }
 
     // MARK: Ngày giờ

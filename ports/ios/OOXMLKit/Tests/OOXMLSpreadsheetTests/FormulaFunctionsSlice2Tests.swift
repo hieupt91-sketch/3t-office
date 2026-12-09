@@ -249,6 +249,76 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("TEXTJOIN(\",\",TRUE)"), err("#VALUE!"))
     }
 
+    // MARK: M7 lát 44 — CLEAN/PROPER/REPT/T/CODE/CHAR/UNICODE/UNICHAR/NUMBERVALUE
+
+    func testTextCleanProperReptT() {
+        XCTAssertEqual(calc("CLEAN(\"a\u{0001}b\u{0007}c\")"), s("abc"))
+        XCTAssertEqual(calc("CLEAN(\"a\u{007F}b\")"), s("a\u{007F}b"), "127 không phải ký tự điều khiển 0–31")
+        XCTAssertEqual(calc("CLEAN(123)"), s("123"))
+        XCTAssertEqual(calc("CLEAN(\"\")"), s(""))
+        XCTAssertEqual(calc("CLEAN(\"a\",\"b\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("PROPER(\"hello world\")"), s("Hello World"))
+        XCTAssertEqual(calc("PROPER(\"don't stop\")"), s("Don'T Stop"), "Excel: dấu ' là ranh giới từ")
+        XCTAssertEqual(calc("PROPER(\"HELLO-WORLD\")"), s("Hello-World"))
+        XCTAssertEqual(calc("PROPER(\"abc123def\")"), s("Abc123Def"))
+        XCTAssertEqual(calc("PROPER(123)"), s("123"))
+        XCTAssertEqual(calc("REPT(\"ab\",3)"), s("ababab"))
+        XCTAssertEqual(calc("REPT(\"x\",0)"), s(""))
+        XCTAssertEqual(calc("REPT(\"\",5)"), s(""))
+        XCTAssertEqual(calc("REPT(\"ab\",2.9)"), s("abab"), "cắt về nguyên")
+        XCTAssertEqual(calc("REPT(\"a\",-1)"), err("#VALUE!"))
+        XCTAssertEqual(calc("REPT(\"ab\",20000)"), err("#VALUE!"), "kết quả 40.000 > 32.767 ký tự")
+        XCTAssertEqual(calc("REPT(\"a\",32767)"), s(String(repeating: "a", count: 32767)))
+        XCTAssertEqual(calc("REPT(\"a\",32768)"), err("#VALUE!"))
+        XCTAssertEqual(calc("T(\"abc\")"), s("abc"))
+        XCTAssertEqual(calc("T(123)"), s(""))
+        XCTAssertEqual(calc("T(TRUE)"), s(""))
+        XCTAssertEqual(calc("T(\"\")"), s(""))
+        XCTAssertEqual(calc("T(1/0)"), err("#DIV/0!"), "lỗi lan truyền")
+    }
+
+    func testCodeCharUnicodeUnichar() {
+        XCTAssertEqual(calc("CODE(\"A\")"), n(65))
+        XCTAssertEqual(calc("CODE(\"abc\")"), n(97), "chỉ ký tự đầu")
+        XCTAssertEqual(calc("CODE(\"\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("CODE(\"€\")"), n(128), "Windows-1252")
+        XCTAssertEqual(calc("CODE(\"ñ\")"), n(241))
+        XCTAssertEqual(calc("CODE(65)"), n(54), "ép thành \"65\" rồi lấy '6'")
+        XCTAssertEqual(calc("CHAR(65)"), s("A"))
+        XCTAssertEqual(calc("CHAR(97)"), s("a"))
+        XCTAssertEqual(calc("CHAR(10)"), s("\n"))
+        XCTAssertEqual(calc("CHAR(128)"), s("€"))
+        XCTAssertEqual(calc("CHAR(65.9)"), s("A"), "cắt về nguyên")
+        XCTAssertEqual(calc("CHAR(0)"), err("#VALUE!"))
+        XCTAssertEqual(calc("CHAR(256)"), err("#VALUE!"))
+        XCTAssertEqual(calc("UNICODE(\"A\")"), n(65))
+        XCTAssertEqual(calc("UNICODE(\"€\")"), n(8364))
+        XCTAssertEqual(calc("UNICODE(\"😀\")"), n(128512))
+        XCTAssertEqual(calc("UNICODE(\"\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("UNICHAR(65)"), s("A"))
+        XCTAssertEqual(calc("UNICHAR(8364)"), s("€"))
+        XCTAssertEqual(calc("UNICHAR(128512)"), s("😀"))
+        XCTAssertEqual(calc("UNICHAR(65.9)"), s("A"))
+        XCTAssertEqual(calc("UNICHAR(0)"), err("#VALUE!"))
+        XCTAssertEqual(calc("UNICHAR(55296)"), err("#VALUE!"), "surrogate cao D800")
+        XCTAssertEqual(calc("UNICHAR(1114112)"), err("#VALUE!"), "vượt 10FFFF")
+    }
+
+    func testNumberValue() {
+        XCTAssertEqual(calc("NUMBERVALUE(\"1234.5\")"), n(1234.5))
+        XCTAssertEqual(calc("NUMBERVALUE(\"1,234.5\")"), n(1234.5))
+        XCTAssertEqual(calc("NUMBERVALUE(\"1.234,5\",\",\",\".\")"), n(1234.5))
+        XCTAssertEqual(calc("NUMBERVALUE(\"12%\")"), n(0.12))
+        XCTAssertEqual(calc("NUMBERVALUE(\"\")"), n(0))
+        XCTAssertEqual(calc("NUMBERVALUE(\" 42 \")"), n(42))
+        XCTAssertEqual(calc("NUMBERVALUE(\"-1,234.5\")"), n(-1234.5))
+        XCTAssertEqual(calc("NUMBERVALUE(123)"), n(123))
+        XCTAssertEqual(calc("NUMBERVALUE(\"abc\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("NUMBERVALUE(\"1,234.5\",\",\",\",\")"), err("#VALUE!"), "hai dấu trùng nhau")
+        XCTAssertEqual(calc("NUMBERVALUE(\"1,234.5\",\"..\",\",\")"), err("#VALUE!"), "dấu phải 1 ký tự")
+        XCTAssertEqual(calc("NUMBERVALUE(\"1.234.5\")"), err("#VALUE!"))
+    }
+
     // MARK: Ngày giờ
 
     func testDateSerialsAnd1900Bug() {
