@@ -1271,6 +1271,13 @@ struct FormulaEvaluator {
         sub.spillProbe = spillProbe
         sub.spillInProgress.insert(anchorAddr)
         switch sub.eval(expr) {
+        case .scalar(.error(let e)) where e == FormulaErrors.calc:
+            // M7 lat 419: neo la ham dong tra mang rong (#CALC!, vd
+            // FILTER khong khop) thi tham chieu tran lan #CALC! nhu
+            // Excel (SUM(AB10#) = #CALC!); truoc day roi xuong default
+            // thanh #VALUE!. Loi vo huong khac cua neo (vd =1/0) van
+            // #VALUE! vi neo khong tran.
+            return .scalar(.error(e))
         case .array(let rows):
             // M7 lát 111: neo bị chặn tràn → #SPILL! lan qua toán tử "#"
             // (như Excel: SUM(D1#) = #SPILL! khi D1 đang #SPILL!).
@@ -4907,6 +4914,95 @@ struct FormulaEvaluator {
         return nil
     }
 
+    /// O cua luoi tham chieu xep chong (M7 lat 418): o nguon that, o loi
+    /// (vung loi trong hop nhat, vd. giao rong #NULL!), hoac o dem trong
+    /// (cot vuot chieu rong vung chua hang).
+    enum StackedRefCell {
+        case cell(sheet: String, ref: CellReference)
+        case error(String)
+        case pad
+    }
+
+    /// Luoi o nguon cua tham chieu da vung (hop nhat / cau truc nhieu
+    /// vung roi) xep chong doc dem .pad toi chieu rong lon nhat — cung
+    /// hinh voi luoi gia tri `.areas`. Phan loi vo huong (giao rong, cot
+    /// la) thanh mot hang o loi; phan 0 hang (bang khong du lieu) khong
+    /// dong nao. nil khi mot phan khong phai tham chieu truy duoc (giu
+    /// duong cu). Dung cho ISFORMULA/FORMULATEXT nang theo o trong CSE.
+    func stackedRefGrid(of e: FormulaExpr) -> [[StackedRefCell]]? {
+        func flatten(_ d: ReferenceDescriptor) -> [(sheet: String, range: CellRange)] {
+            switch d {
+            case .single(let s, let rg): return [(s, rg)]
+            case .multi(let sheets, let rg): return sheets.map { ($0, rg) }
+            case .union(let parts): return parts.flatMap(flatten)
+            case .spill3D(let windows): return windows
+            }
+        }
+        func areaRows(sheet: String, range: CellRange) -> [[StackedRefCell]] {
+            (range.start.row...range.end.row).map { row in
+                (range.start.column...range.end.column).map {
+                    .cell(sheet: sheet, ref: CellReference(column: $0, row: row))
+                }
+            }
+        }
+        func partRows(_ p: FormulaExpr) -> [[StackedRefCell]]? {
+            if let d = multiAreaDescriptor(of: p) {
+                return flatten(d).flatMap { areaRows(sheet: $0.sheet, range: $0.range) }
+            }
+            switch eval(p) {
+            case .ref(let sh, let r):
+                return areaRows(sheet: sh, range: r)
+            case .scalar(let cv):
+                if case .error(let err) = cv { return [[.error(err)]] }
+                // M7 lat 418: phan cau truc 0 hang du lieu danh gia ra
+                // o trong vo huong — la vung 0 hang trong luoi xep
+                // chong, khong phai phan khong truy duoc.
+                if case .empty = cv, case .structuredRef = p { return [] }
+                return nil
+            case .areas(let rows, _):
+                return rows.isEmpty ? [] : nil
+            default:
+                return nil
+            }
+        }
+        let parts: [FormulaExpr]
+        if case .union(let ps) = e { parts = ps } else { parts = [e] }
+        var rows: [[StackedRefCell]] = []
+        for p in parts {
+            guard let pr = partRows(p) else { return nil }
+            rows += pr
+        }
+        let w = rows.map(\.count).max() ?? 0
+        guard w > 0, rows.count * w <= Self.maxElementwiseCells else { return nil }
+        return rows.map { $0 + Array(repeating: .pad, count: w - $0.count) }
+    }
+
+    /// Loi tham chieu vo huong dau tien trong luoi xep chong (M7 lat
+    /// 418): phan hop nhat khong phai vung that (giao rong #NULL!,
+    /// cot la #REF!) thanh o `.error` trong luoi — phan biet voi o
+    /// loi du lieu nam trong vung that (o `.cell`). Ham can mot
+    /// mang/vung nguyen ven (GROUPBY/PIVOTBY/TRIMRANGE) lan loi nay
+    /// thay vi nhom/cat tren luoi chua hang loi.
+    func firstStackedRefError(of e: FormulaExpr) -> String? {
+        guard let grid = stackedRefGrid(of: e) else { return nil }
+        for row in grid {
+            for c in row {
+                if case .error(let err) = c { return err }
+            }
+        }
+        return nil
+    }
+
+    /// Danh gia doi so duoc tieu thu nhu mot mang nguyen ven (M7 lat
+    /// 418): bo neo CSE de INDEX voi chi so mang nang ca luoi thay
+    /// vi anh xa theo o CSE dang tinh — HSTACK/MMULT/MDETERM/
+    /// MINVERSE doc toan bo doi so, ke ca trong CSE.
+    func evalWholeArray(_ e: FormulaExpr) -> EvalValue {
+        var sub = self
+        sub.arrayOrigin = nil
+        return sub.eval(e)
+    }
+
     private func liftIsRefFormula(_ name: String, _ args: [FormulaExpr]) -> EvalValue? {
         guard args.count == 1 else { return nil }
         let isRef = name == "ISREF"
@@ -4937,6 +5033,11 @@ struct FormulaEvaluator {
         if case .union = args[0] {
             switch eval(args[0]) {
             case .areas:
+                // M7 lat 418: giu #VALUE! ca trong CSE nhu khoa lat
+                // 275/305/394 (tham chieu da vung khong phai o don) —
+                // nang theo o luoi xep chong da thu va pha 13 khoa
+                // lat 305-394; hanh vi Excel that cho ISFORMULA CSE
+                // tren hop nhat cau truc dua vao phieu P1 cau 51.
                 return isRef ? .scalar(.bool(true)) : .scalar(.error(FormulaErrors.value))
             case .scalar(let cv):
                 if case .error(let e) = cv {
@@ -5009,6 +5110,8 @@ struct FormulaEvaluator {
         // ISREF → TRUE, ISFORMULA → #VALUE! (không phải ô đơn), như
         // hợp nhất lát 275.
         if case .areas = eval(args[0]) {
+            // M7 lat 418: giu #VALUE! ca trong CSE nhu khoa lat
+            // 396/305 (xem nhanh hop nhat o tren; P1 cau 51).
             return isRef ? .scalar(.bool(true)) : .scalar(.error(FormulaErrors.value))
         }
         // (1) Cửa sổ một sheet qua các đường đã có (spillWindow theo được
@@ -5282,6 +5385,10 @@ struct FormulaEvaluator {
             }
             return .array(out)
         }
+        // M7 lat 418: tham chieu da vung trong CSE giu #VALUE! nhu
+        // khoa lat 325/383/394 (nang theo o luoi xep chong da thu va
+        // pha khoa cu; hanh vi Excel that dua vao phieu P1 cau 52) —
+        // roi xuong duong thuong ben duoi.
         // (2) Cửa sổ tràn 3D đã dịch/chọn → #VALUE! (như ISFORMULA lát 247).
         if threeDSpillWindows(of: args[0]) != nil {
             return .scalar(.error(FormulaErrors.value))
@@ -5915,7 +6022,7 @@ struct FormulaEvaluator {
     /// vẹn; kết quả vượt giới hạn phần tử → #CALC!, tràn số → #NUM!.
     private func mmult(_ args: [FormulaExpr]) -> EvalValue {
         guard args.count == 2 else { return .scalar(.error(FormulaErrors.value)) }
-        guard let a = materialize(eval(args[0])), let b = materialize(eval(args[1])),
+        guard let a = materialize(evalWholeArray(args[0])), let b = materialize(evalWholeArray(args[1])),
               !a.isEmpty, !b.isEmpty,
               let aCols = a.first?.count, aCols > 0,
               let bCols = b.first?.count, bCols > 0,
@@ -6479,6 +6586,8 @@ struct FormulaEvaluator {
         // ô CSE thứ hai trở đi nhận #N/A thay vì lỗi gốc.
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let srcCols = grid.first?.count, srcCols > 0,
               grid.allSatisfy({ $0.count == srcCols }) else {
@@ -6768,12 +6877,17 @@ struct FormulaEvaluator {
         // cột lạ #REF!) lan nguyên vẹn như Excel, không bị ép thành
         // lưới 1 ô rồi #VALUE! lệch hàng.
         if case .scalar(let kc) = keyV, case .error(let e) = kc { return .scalar(.error(e)) }
+        // M7 lat 418: hop nhat chua phan loi tham chieu (giao rong
+        // #NULL!, cot la #REF!) lan loi do — nhu doi so vo huong o
+        // tren; o loi du lieu trong vung that van nhom theo o.
+        if let e = firstStackedRefError(of: args[0]) { return .scalar(.error(e)) }
         if isPlain3DBlocked(keyV, args[0]) { return bad }
         guard let keyGrid = materialize(keyV), !keyGrid.isEmpty,
               let keyCols = keyGrid.first?.count, keyCols > 0,
               keyGrid.allSatisfy({ $0.count == keyCols }) else { return bad }
         let valV = eval(args[1])
         if case .scalar(let vc) = valV, case .error(let e) = vc { return .scalar(.error(e)) }
+        if let e = firstStackedRefError(of: args[1]) { return .scalar(.error(e)) }
         if isPlain3DBlocked(valV, args[1]) { return bad }
         guard let valGrid = materialize(valV), !valGrid.isEmpty,
               let valCols = valGrid.first?.count, valCols > 0,
@@ -7049,18 +7163,23 @@ struct FormulaEvaluator {
         let rowV = eval(args[0])
         // M7 lát 403: đối số lỗi vô hướng lan nguyên vẹn (như GROUPBY).
         if case .scalar(let rc) = rowV, case .error(let e) = rc { return .scalar(.error(e)) }
+        // M7 lat 418: hop nhat chua phan loi tham chieu lan loi do
+        // (nhu GROUPBY lat 418).
+        if let e = firstStackedRefError(of: args[0]) { return .scalar(.error(e)) }
         if isPlain3DBlocked(rowV, args[0]) { return bad }
         guard let rowGrid = materialize(rowV), !rowGrid.isEmpty,
               let rowCols = rowGrid.first?.count, rowCols > 0,
               rowGrid.allSatisfy({ $0.count == rowCols }) else { return bad }
         let colV = eval(args[1])
         if case .scalar(let cc) = colV, case .error(let e) = cc { return .scalar(.error(e)) }
+        if let e = firstStackedRefError(of: args[1]) { return .scalar(.error(e)) }
         if isPlain3DBlocked(colV, args[1]) { return bad }
         guard let colGrid = materialize(colV), !colGrid.isEmpty,
               let colCols = colGrid.first?.count, colCols > 0,
               colGrid.allSatisfy({ $0.count == colCols }) else { return bad }
         let valV = eval(args[2])
         if case .scalar(let vc) = valV, case .error(let e) = vc { return .scalar(.error(e)) }
+        if let e = firstStackedRefError(of: args[2]) { return .scalar(.error(e)) }
         if isPlain3DBlocked(valV, args[2]) { return bad }
         guard let valGrid = materialize(valV), !valGrid.isEmpty,
               let valCols = valGrid.first?.count, valCols > 0,
@@ -7376,6 +7495,20 @@ struct FormulaEvaluator {
     /// cột khóa (hoặc cột theo hàng khóa khi theo_cột=TRUE), ổn định. Chỉ mục ngoài
     /// phạm vi, không phải số nguyên ≥ 1, thứ tự khác ±1 → #VALUE!; lỗi trong đối
     /// số lan truyền nguyên vẹn.
+    /// M7 lat 419: tham chieu cau truc 0 hang du lieu danh gia ra o
+    /// trong vo huong (lat 103: SUM = 0) nhung lam doi so mang cho ham
+    /// dong thi la mang rong -> Excel #CALC! (SORT/UNIQUE/TAKE... tren
+    /// bang khong co hang du lieu); materialize rut o trong thanh luoi
+    /// 1x1 nen phai bat truoc khi materialize. `.areas` rong (hop nhat
+    /// toan phan rong) cung la mang rong.
+    private func isEmptyStructuredArrayInput(_ v: EvalValue, _ e: FormulaExpr) -> Bool {
+        // Chi tham chieu cau truc truc tiep 0 hang: hop nhat da vung
+        // (.areas) giu #VALUE! nhu khoa lat 415 (ham dong tu choi tham
+        // chieu da vung), khong doi thanh #CALC!.
+        guard case .scalar(.empty) = v, case .structuredRef = e else { return false }
+        return true
+    }
+
     private func sortArray(_ args: [FormulaExpr]) -> EvalValue {
         let bad = EvalValue.scalar(.error(FormulaErrors.value))
         guard (1...4).contains(args.count) else { return bad }
@@ -7384,6 +7517,8 @@ struct FormulaEvaluator {
         // (cùng mẫu lát 129 cho TAKE/DROP/…).
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         var sortIndex = 1.0, sortOrder = 1.0, byCol = false
@@ -7431,6 +7566,8 @@ struct FormulaEvaluator {
         // M7 lát 130: lỗi vô hướng của đầu vào lan nguyên vẹn (như sortArray).
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         guard let inc = materialize(eval(args[1])), !inc.isEmpty,
@@ -7499,6 +7636,8 @@ struct FormulaEvaluator {
         // M7 lát 130: lỗi vô hướng của đầu vào lan nguyên vẹn (như sortArray).
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         var byCol = false, exactlyOnce = false
@@ -7556,6 +7695,8 @@ struct FormulaEvaluator {
         // (3 ≠ 1) trả #VALUE! thay vì #SPILL!.
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         let rows = grid.count
@@ -7609,6 +7750,8 @@ struct FormulaEvaluator {
         // lan nguyên vẹn, không bị tạo hình nuốt mất.
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         let rows = grid.count
@@ -7649,6 +7792,8 @@ struct FormulaEvaluator {
         // DROP biến #SPILL! (lưới 1×1) thành #CALC! vì bỏ mất hàng duy nhất.
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         let rows = grid.count
@@ -7686,6 +7831,8 @@ struct FormulaEvaluator {
         // M7 lát 129: lỗi vô hướng của đầu vào lan nguyên vẹn.
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         let rows = grid.count
@@ -7707,6 +7854,8 @@ struct FormulaEvaluator {
         // M7 lát 129: lỗi vô hướng của đầu vào lan nguyên vẹn.
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         let rows = grid.count
@@ -7738,6 +7887,8 @@ struct FormulaEvaluator {
         // M7 lát 129: lỗi vô hướng của đầu vào lan nguyên vẹn.
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         var ignore = 0
@@ -7785,7 +7936,7 @@ struct FormulaEvaluator {
         var grids: [[[CellValue]]] = []
         grids.reserveCapacity(args.count)
         for a in args {
-            let v = eval(a)
+            let v = evalWholeArray(a)
             if case .scalar(let c) = v, case .error(let e) = c { return .scalar(.error(e)) }
             guard let g = materialize(v), !g.isEmpty, (g.first?.count ?? 0) > 0 else { return bad }
             grids.append(g)
@@ -7904,6 +8055,8 @@ struct FormulaEvaluator {
         // M7 lát 129: lỗi vô hướng của đầu vào lan nguyên vẹn.
         let v0 = eval(args[0])
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
+        if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
         guard let grid = materialize(v0), !grid.isEmpty,
               let cols = grid.first?.count, cols > 0 else { return bad }
         let rows = grid.count
@@ -8518,7 +8671,14 @@ struct FormulaEvaluator {
     /// phần tử → #CALC!.
     private func squareNumericMatrix(_ args: [FormulaExpr]) -> (matrix: [[Double]]?, error: String?) {
         guard args.count == 1 else { return (nil, FormulaErrors.value) }
-        guard let grid = materialize(eval(args[0])) else { return (nil, FormulaErrors.calc) }
+        guard let grid = materialize(evalWholeArray(args[0])) else { return (nil, FormulaErrors.calc) }
+        // M7 lat 418: phan loi THAM CHIEU cua hop nhat (giao rong
+        // #NULL!, cot la #REF!) lan nguyen ven truoc kiem chieu —
+        // MDETERM/MINVERSE tren hop nhat chua vung loi cho dung loi
+        // do thay vi #VALUE!. O loi DU LIEU trong vung that giu thu
+        // tu khoa lat 403: kiem vuong truoc, roi quet o theo thu tu
+        // (o trong/chu -> #VALUE!, o loi -> lan loi do).
+        if let e = firstStackedRefError(of: args[0]) { return (nil, e) }
         guard !grid.isEmpty, let n = grid.first?.count, n > 0, grid.count == n,
               grid.allSatisfy({ $0.count == n }) else { return (nil, FormulaErrors.value) }
         var m: [[Double]] = []
@@ -8722,6 +8882,21 @@ struct FormulaEvaluator {
         }
     }
 
+    /// Loi vo huong cua vung dau tien trong hop nhat (M7 lat 418, cho
+    /// CELL): phan dau (de quy qua hop nhat long nhau) danh gia ra loi
+    /// vo huong thi tra loi do; phan dau la tham chieu/vung that thi nil
+    /// de duong neo vung dau nhu cu.
+    private func firstUnionPartError(_ e: FormulaExpr) -> String? {
+        switch e {
+        case .union(let parts):
+            guard let first = parts.first else { return nil }
+            return firstUnionPartError(first)
+        default:
+            if case .scalar(let cv) = eval(e), case .error(let err) = cv { return err }
+            return nil
+        }
+    }
+
     private func cellFn(_ args: [FormulaExpr]) -> CellValue {
         guard (1...2).contains(args.count) else { return .error(FormulaErrors.value) }
         let t = scalar(eval(args[0]))
@@ -8763,6 +8938,12 @@ struct FormulaEvaluator {
                 if let desc = multiAreaDescriptor(of: args[1]), let (sh, box) = desc.firstAreaIncludingUnion {
                     sheet = context.resolveSheet(sh) ?? sh
                     ref = box.start
+                } else if let e = firstUnionPartError(args[1]) {
+                    // M7 lat 418: vung dau cua hop nhat la loi vo huong
+                    // (giao rong #NULL!, cot la #REF!, bang 0 hang
+                    // #VALUE!) thi CELL lan loi do (quy tac vung dau
+                    // tien cua Excel) thay vi #VALUE! chung.
+                    return .error(e)
                 } else {
                     guard let (sh, anchor) = firstUnionAnchor(args[1]) else { return .error(FormulaErrors.value) }
                     sheet = context.resolveSheet(sh) ?? sh
@@ -9991,6 +10172,16 @@ struct FormulaEvaluator {
 
     private func count(_ args: [FormulaExpr], nonEmptyOnly: Bool) -> CellValue {
         guard !args.isEmpty else { return .error(FormulaErrors.value) }
+        // M7 lat 419: doi so la tham chieu tran ma neo loi (#CALC!/
+        // #SPILL!/#VALUE! khong tran) thi tham chieu khong hop le ->
+        // lan loi do nhu Excel (COUNT(AB10#) = #CALC!), khac o loi
+        // trong vung that (COUNT bo qua). flatten rut loi vo huong
+        // thanh mot gia tri loi roi COUNT bo qua -> 0 sai.
+        for a in args {
+            do { _ = try spillRange(a) } catch {
+                if case .scalar(.error(let e)) = eval(a) { return .error(e) }
+            }
+        }
         var n = 0
         for (v, direct) in flatten(args) {
             if nonEmptyOnly {

@@ -1223,6 +1223,44 @@ extension FormulaEvaluator {
             let areas: [(sheet: String, range: CellRange)]
             if let d = multiAreaDescriptor(of: a[0]) {
                 areas = flatten(d)
+            } else if case .union(let parts) = a[0] {
+                // M7 lat 418: hop nhat co phan khong co mo ta vi vung
+                // rong (tham chieu cau truc 0 hang du lieu) — mo ta toan
+                // hop nhat nil nhung cac phan con lai van chon duoc theo
+                // area_num (Excel: INDEX((T3[Gia],B2:B6),0,0,2) tra vung
+                // 2). Phan rong giu mot suat vung (range nil); chon dung
+                // suat rong -> #REF!. Phan khong phai tham chieu -> giu
+                // #VALUE! nhu cu.
+                var slots: [(sheet: String, range: CellRange?)] = []
+                for p in parts {
+                    if let d = multiAreaDescriptor(of: p) {
+                        slots += flatten(d).map { (sheet: $0.sheet, range: Optional($0.range)) }
+                    } else {
+                        switch eval(p) {
+                        case .areas(let rows, _):
+                            guard rows.isEmpty else { throw fail(FormulaErrors.value) }
+                            slots.append((sheet: context.currentSheet, range: nil))
+                        case .scalar(let v):
+                            if case .error = v { throw Abort(value: v) }
+                            // Phan cau truc 0 hang du lieu danh gia ra
+                            // o trong — giu mot suat vung rong nhu
+                            // nhanh `.areas` o tren.
+                            if case .empty = v, case .structuredRef = p {
+                                slots.append((sheet: context.currentSheet, range: nil))
+                            } else {
+                                throw fail(FormulaErrors.value)
+                            }
+                        case .ref(let sh, let rg):
+                            slots.append((sheet: sh, range: rg))
+                        case .lambda, .omitted, .array:
+                            throw fail(FormulaErrors.value)
+                        }
+                    }
+                }
+                guard Int(area) <= slots.count else { throw fail(FormulaErrors.ref) }
+                let slot = slots[Int(area) - 1]
+                guard let rg = slot.range else { throw fail(FormulaErrors.ref) }
+                return try indexInRef(sheet: slot.sheet, range: rg, row: r, col: c)
             } else {
                 switch eval(a[0]) {
                 case .scalar(let v):
@@ -1246,6 +1284,24 @@ extension FormulaEvaluator {
         case .array(let rows), .areas(let rows, _):
             let nr = rows.count, nc = rows.first?.count ?? 0
             var row = Int(r), col = c.map { Int($0) }
+            // M7 lat 419: INDEX tren vung tran (neo#) chon mot o tra THAM
+            // CHIEU toi o tran do nhu Excel (INDEX la ham tra tham chieu
+            // khi nguon la tham chieu — ROW(INDEX(U10#,3)) = hang cua o
+            // tran thu 3); truoc day nhanh .array chi tra gia tri vo
+            // huong nen ROW/COLUMN tren INDEX tran -> #VALUE!. Hang/cot
+            // 0 giu mang gia tri nhu cu (ca cot/hang tran duoi dang
+            // mang, khoa lat 91/413).
+            if case .array = raw0, let sr = try? spillRange(a[0]) {
+                var srow = row, scol = col
+                if scol == nil {
+                    if nr == 1 && nc > 1 { scol = srow; srow = 1 } else if nc == 1 { scol = 1 } else { scol = 0 }
+                }
+                if srow > 0, let sc = scol, sc > 0 {
+                    guard srow <= nr, sc <= nc else { throw fail(FormulaErrors.ref) }
+                    let cell = CellReference(column: sr.range.start.column + sc - 1, row: sr.range.start.row + srow - 1)
+                    return .ref(sheet: sr.sheet, range: CellRange(cell, cell))
+                }
+            }
             if col == nil {
                 if nr == 1 && nc > 1 { col = row; row = 1 } else if nc == 1 { col = 1 } else { col = 0 }
             }
@@ -6388,6 +6444,9 @@ extension FormulaEvaluator {
     /// thật — cần #11).
     private func trimRange(_ a: [FormulaExpr]) throws -> EvalValue {
         try need(a, 1...3)
+        // M7 lat 418: hop nhat chua phan loi tham chieu (giao rong
+        // #NULL!, cot la #REF!) lan loi do truoc chan da vung.
+        if let e = firstStackedRefError(of: a[0]) { throw Abort(value: .error(e)) }
         if case .union = a[0] { throw fail(FormulaErrors.value) }
         let trimRows = a.count > 1 ? try nm(a[1]).rounded(.towardZero) : 3
         let trimCols = a.count > 2 ? try nm(a[2]).rounded(.towardZero) : 3
