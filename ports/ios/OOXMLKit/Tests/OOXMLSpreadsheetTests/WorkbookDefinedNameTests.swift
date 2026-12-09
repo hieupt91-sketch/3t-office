@@ -36,6 +36,34 @@ final class WorkbookDefinedNameTests: XCTestCase {
                              name: "m7-lat31-define-range.xlsx")
     }
 
+    func testWholeColumnDefinedNameRoundTrip() throws {
+        // M7 lát 33: tên vùng trỏ tới cả cột / cả hàng — lưu/mở lại rồi SUM/AVERAGE/COUNT qua tên.
+        let wb = try Workbook(data: try Fixtures.data(rich))
+        let data = try wb.worksheet(named: "Dữ liệu")
+        try data.setValue(10.0, at: "B1")
+        try data.setValue(20.0, at: "B2")
+        try data.setValue(30.0, at: "B3")
+        try data.setValue(1.0, at: "A1")
+        try wb.defineName("CotB", formula: "'Dữ liệu'!$B:$B")
+        try wb.defineName("Hang1", formula: "'Dữ liệu'!$1:$1")
+        let saved = try wb.save()
+        XCTAssertEqual(PackageValidator.validate(saved), [])
+        let re = try Workbook(data: saved)
+        XCTAssertEqual(re.definedNames.first { $0.name == "CotB" }?.formula, "'Dữ liệu'!$B:$B")
+        XCTAssertEqual(re.definedNames.first { $0.name == "Hang1" }?.formula, "'Dữ liệu'!$1:$1")
+        let tong = try re.worksheet(named: "Tổng hợp")
+        try tong.setFormula("=SUM(CotB)", at: "Z1")
+        try tong.setFormula("=AVERAGE(CotB)", at: "Z2")
+        try tong.setFormula("=COUNT(CotB)", at: "Z3")
+        try tong.setFormula("=SUM(Hang1)", at: "Z4")
+        let e = try FormulaEngine(workbook: re)
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z1"), .number(60), "SUM qua tên vùng cả cột")
+        XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z2"), .number(20), "AVERAGE qua tên vùng cả cột")
+        XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z3"), .number(3), "COUNT qua tên vùng cả cột")
+        XCTAssertEqual(e.value(sheet: "Tổng hợp", at: "Z4"), .number(11), "SUM qua tên vùng cả hàng (A1=1 + B1=10)")
+    }
+
     func testDefineNameValidationRejectsBadNames() throws {
         let wb = try Workbook(data: try Fixtures.data(rich))
         for bad in ["", "A1", "a1", "XFD1048576", "R1C1", "RC", "C", "R", "Tong DoanhThu",

@@ -72,13 +72,31 @@ public enum FormulaParser {
             return (c1, c2)
         }
 
-        /// Tại vị trí hiện tại (đang trỏ vào .number) có mẫu "<hàng>:<hàng>" hay không; nếu có trả hai số hàng.
+        /// Số hàng của một token: `.number` nguyên trong giới hạn, hoặc `.name` dạng
+        /// "$1" (tokenizer cho `$` đầu hàng thành tên vì `$` mở định danh).
+        func rowNumber(_ token: FormulaToken) -> Int? {
+            switch token {
+            case .number(let d):
+                guard d == d.rounded(), (1...Double(CellReference.maxRow)).contains(d) else { return nil }
+                return Int(d)
+            case .name(let s):
+                let digits = s.replacingOccurrences(of: "$", with: "")
+                guard !digits.isEmpty, digits.allSatisfy({ $0.isNumber }),
+                      let r = Int(digits), (1...CellReference.maxRow).contains(r) else { return nil }
+                return r
+            default:
+                return nil
+            }
+        }
+
+        /// Tại vị trí hiện tại (đang trỏ vào .number hoặc .name "$<số>") có mẫu
+        /// "<hàng>:<hàng>" hay không; nếu có trả hai số hàng.
         func wholeRowPair() -> (Int, Int)? {
             guard pos + 2 < tokens.count,
-                  case .number(let a) = tokens[pos], a == a.rounded(), (1...Double(CellReference.maxRow)).contains(a),
+                  let r1 = rowNumber(tokens[pos]),
                   case .colon = tokens[pos + 1],
-                  case .number(let b) = tokens[pos + 2], b == b.rounded(), (1...Double(CellReference.maxRow)).contains(b) else { return nil }
-            return (Int(a), Int(b))
+                  let r2 = rowNumber(tokens[pos + 2]) else { return nil }
+            return (r1, r2)
         }
 
         static func columnRange(_ c1: Int, _ c2: Int) -> CellRange {
@@ -165,6 +183,7 @@ public enum FormulaParser {
             case .error(let e): pos += 1; return .error(e)
             case .name(let n):
                 if let (c1, c2) = wholeColumnPair() { pos += 3; return .range(sheet: nil, range: Parser.columnRange(c1, c2)) }
+                if let (r1, r2) = wholeRowPair() { pos += 3; return .range(sheet: nil, range: Parser.rowRange(r1, r2)) }
                 pos += 1; return .name(n)
             case .lbrace:
                 pos += 1
