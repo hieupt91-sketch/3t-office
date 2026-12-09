@@ -66,6 +66,9 @@ struct FormulaEvaluator {
     /// bật giao ngầm (implicit intersection) trong scalar(). Công thức thường: nil -> giữ #VALUE!.
     var position: CellReference? = nil
     var arrayOrigin: CellReference? = nil
+    /// Vị trí ô chứa công thức thường — chỉ dùng cho toán tử "@" (M7 lát 36);
+    /// engine đặt luôn (khác `position` chỉ đặt cho công thức mảng CSE).
+    var intersectAnchor: CellReference? = nil
     /// Tên hằng/công thức đang được mở (M7 lát 17): chặn vòng tên A→B→A thành #REF!.
     var nameStack: Set<String> = []
     /// Độ sâu lồng gọi lambda đang chạy (M7 lát 28): chặn đệ quy vô hạn tràn ngăn xếp.
@@ -135,6 +138,8 @@ struct FormulaEvaluator {
             if case .error = v { return .scalar(v) }
             guard let n = number(v) else { return .scalar(.error(FormulaErrors.value)) }
             return .scalar(.number(n / 100))
+        case .intersect(let x):
+            return .scalar(intersectValue(eval(x)))
         case .binary(let op, let a, let b):
             let l = eval(a), r = eval(b)
             if let arr = elementwise(op, l, r) { return arr }
@@ -178,6 +183,46 @@ struct FormulaEvaluator {
             let i = pos.row - origin.row, j = pos.column - origin.column
             guard rows.indices.contains(i), rows[i].indices.contains(j) else { return .error(FormulaErrors.value) }
             return rows[i][j]
+        }
+    }
+
+    /// Ép một giá trị mảng/vùng về một ô theo vị trí ô công thức (toán tử "@",
+    /// M7 lát 36, INBOX-MAC #17). Quy tắc Excel:
+    /// - scalar giữ nguyên; lambda trần → #VALUE!.
+    /// - vùng 1 ô → giá trị ô đó; vùng 1 cột → ô cùng hàng với ô công thức;
+    ///   vùng 1 hàng → ô cùng cột; vùng nhiều hàng × nhiều cột → chính ô công
+    ///   thức nếu nằm trong vùng; ngoài vùng → #VALUE!.
+    /// - mảng hằng/kết quả hàm: 1 ô → giá trị đó; nhiều ô → phần tử góc trên-trái
+    ///   (mỏ neo của mảng tràn chính là ô công thức), trừ công thức mảng CSE thì
+    ///   lấy theo vị trí từng ô như scalar().
+    /// - không có vị trí ô công thức (dùng evaluator trực tiếp): vùng/mảng
+    ///   nhiều ô → #VALUE!, như scalar().
+    func intersectValue(_ v: EvalValue) -> CellValue {
+        switch v {
+        case .scalar(let c): return c
+        case .lambda: return .error(FormulaErrors.value)
+        case .ref(let sh, let r):
+            if r.start == r.end { return context.cellValue(sheet: sh, ref: r.start) }
+            guard let anchor = intersectAnchor else { return .error(FormulaErrors.value) }
+            let target: CellReference
+            if r.start.column == r.end.column {
+                target = CellReference(column: r.start.column, row: anchor.row)
+            } else if r.start.row == r.end.row {
+                target = CellReference(column: anchor.column, row: r.start.row)
+            } else {
+                target = anchor
+            }
+            guard r.contains(target) else { return .error(FormulaErrors.value) }
+            return context.cellValue(sheet: sh, ref: target)
+        case .array(let rows):
+            if rows.count == 1, rows[0].count == 1 { return rows[0][0] }
+            if let pos = position, let origin = arrayOrigin {
+                let i = pos.row - origin.row, j = pos.column - origin.column
+                guard rows.indices.contains(i), rows[i].indices.contains(j) else { return .error(FormulaErrors.value) }
+                return rows[i][j]
+            }
+            guard intersectAnchor != nil else { return .error(FormulaErrors.value) }
+            return rows[0][0]
         }
     }
 

@@ -391,7 +391,7 @@ public final class FormulaEngine {
         switch e {
         case .cell(let s, let r): return [(s, CellRange(r, r))]
         case .range(let s, let r): return [(s, r)]
-        case .unary(_, let x), .percent(let x):
+        case .unary(_, let x), .percent(let x), .intersect(let x):
             return expandedReferences(x, currentSheet: currentSheet, bound: bound, expanding: expanding)
         case .binary(_, let a, let b):
             return expandedReferences(a, currentSheet: currentSheet, bound: bound, expanding: expanding)
@@ -461,6 +461,7 @@ public final class FormulaEngine {
     private func evaluate(_ addr: CellAddress, node: Node) -> CellValue {
         guard let expr = node.expr else { return .error(FormulaErrors.name) }
         var ev = FormulaEvaluator(context: Context(engine: self, current: addr.sheet))
+        ev.intersectAnchor = addr.ref // M7 lát 36: toán tử "@" dùng vị trí ô công thức
         ev.stackBudget = lambdaStackBudget
         if let arr = arrayMembership[addr] { ev.position = addr.ref; ev.arrayOrigin = arr.start }
         // Ô có công thức đơn không bao giờ "trống": =Z9 (Z9 trống) hiện 0 như Excel (issue #11, lỗi 3).

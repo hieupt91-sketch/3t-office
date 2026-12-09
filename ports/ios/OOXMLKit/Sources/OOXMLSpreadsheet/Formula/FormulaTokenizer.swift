@@ -18,6 +18,7 @@ public enum FormulaToken: Equatable {
     case function(String)     // tên hàm (viết hoa), đứng trước "("
     case op(String)           // + - * / ^ & = <> < > <= >=
     case percent
+    case at // toán tử giao ngầm "@" (M7 lát 36)
     case lparen, rparen, comma, colon, lbrace, rbrace, semicolon
 }
 
@@ -139,6 +140,7 @@ public enum FormulaTokenizer {
             case "}": out.append(.rbrace)
             case ";": out.append(.semicolon)
             case "%": out.append(.percent)
+            case "@": out.append(.at)
             case "+", "-", "*", "/", "^", "&", "=":
                 out.append(.op(String(c)))
             case "<":

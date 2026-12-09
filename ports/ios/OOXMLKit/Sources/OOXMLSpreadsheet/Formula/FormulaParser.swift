@@ -10,6 +10,7 @@ public indirect enum FormulaExpr: Equatable {
     case range(sheet: String?, range: CellRange)
     case name(String)
     case unary(String, FormulaExpr)          // "-" hoặc "+"
+    case intersect(FormulaExpr) // toán tử giao ngầm "@" (M7 lát 36): ép mảng/vùng về một ô theo vị trí ô công thức
     case percent(FormulaExpr)
     case binary(String, FormulaExpr, FormulaExpr)
     case call(String, [FormulaExpr])
@@ -24,7 +25,7 @@ public indirect enum FormulaExpr: Equatable {
         switch self {
         case .cell(let s, let r): return [(s, CellRange(r, r))]
         case .range(let s, let r): return [(s, r)]
-        case .unary(_, let e), .percent(let e): return e.references
+        case .unary(_, let e), .percent(let e), .intersect(let e): return e.references
         case .binary(_, let a, let b): return a.references + b.references
         case .empty, .array: return []
         case .call(_, let args): return args.flatMap { $0.references }
@@ -139,6 +140,7 @@ public enum FormulaParser {
         }
         mutating func parseUnary() throws -> FormulaExpr {
             if let o = matchOp(["-", "+"]) { return .unary(o, try parseUnary()) }
+            if case .at? = peek { pos += 1; return .intersect(try parseUnary()) }
             return try parsePostfix()
         }
         mutating func parsePostfix() throws -> FormulaExpr {

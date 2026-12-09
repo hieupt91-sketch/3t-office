@@ -12,6 +12,7 @@ import XCTest
 /// M7 lát 29: MAP / BYROW / BYCOL / SCAN / REDUCE / MAKEARRAY (INBOX-MAC #17).
 /// M7 lát 34: MMULT / MUNIT (INBOX-MAC #17).
 /// M7 lát 35: EXPAND (INBOX-MAC #17).
+/// M7 lát 36: toán tử giao ngầm "@" (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -1950,6 +1951,96 @@ final class FormulaDynamicArrayTests: XCTestCase {
                         .number(3), .number(4), .number(9),
                         .number(9), .number(9), .number(9)],
                        "SEQUENCE {1,2;3,4} mở thành 3x3 đệm 9")
+    }
+
+    // MARK: Toán tử giao ngầm "@" (M7 lát 36, INBOX-MAC #17)
+    /// Quy tắc Excel: vùng 1 cột lấy ô cùng hàng, vùng 1 hàng lấy ô cùng cột,
+    /// vùng nhiều hàng × nhiều cột lấy chính ô công thức (phải nằm trong vùng),
+    /// mảng tràn lấy phần tử góc trên-trái; ngoài vùng → #VALUE!;
+    /// giao nhau tại chính ô công thức → tham chiếu vòng → #REF!.
+
+    func testAtSingleColumnRangePicksRow() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=@A1:A2", at: "B2"), .number(3), "cột A, hàng 2 → A2 = 3")
+        XCTAssertEqual(calc(e, "=@A1:A2", at: "B1"), .number(1), "cột A, hàng 1 → A1 = 1")
+        XCTAssertEqual(calc(e, "=@A1:A2", at: "B5"), .error("#VALUE!"), "hàng 5 ngoài vùng")
+    }
+
+    func testAtSingleRowRangePicksColumn() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=@A1:B1", at: "B2"), .number(2), "hàng 1, cột B → B1 = 2")
+        XCTAssertEqual(calc(e, "=@A1:B1", at: "A2"), .number(1), "hàng 1, cột A → A1 = 1")
+        XCTAssertEqual(calc(e, "=@A1:B1", at: "C1"), .error("#VALUE!"), "cột C ngoài vùng")
+    }
+
+    func testAtRectangularRangeSelfIntersectIsCircular() {
+        XCTAssertEqual(calc(engine(), "=@A1:B2", at: "B2"), .error("#REF!"),
+                       "giao nhau tại chính ô công thức B2 → tham chiếu vòng")
+        XCTAssertEqual(calc(engine(), "=@A1:B2", at: "A1"), .error("#REF!"),
+                       "A1 cũng tự tham chiếu")
+        XCTAssertEqual(calc(engine(), "=@A1:B2", at: "A3"), .error("#VALUE!"), "hàng 3 ngoài vùng")
+        XCTAssertEqual(calc(engine(), "=@A1:B2", at: "C2"), .error("#VALUE!"), "cột C ngoài vùng")
+    }
+
+    func testAtSingleCellScalarAndDouble() {
+        XCTAssertEqual(calc(engine(), "=@A1"), .number(1), "vùng 1 ô → chính nó")
+        XCTAssertEqual(calc(engine(), "=@5"), .number(5), "scalar giữ nguyên")
+        XCTAssertEqual(calc(engine(), "=@@A1"), .number(1), "@ kép vô hại")
+        XCTAssertEqual(calc(engine(), "=@"), .error("#NAME?"), "@ trơ trọi → lỗi cú pháp")
+    }
+
+    func testAtSpilledFunctionReturnsTopLeft() {
+        XCTAssertEqual(calc(engine(), "=@SEQUENCE(3)"), .number(1), "mảng tràn: mỏ neo là ô công thức → phần tử đầu")
+        XCTAssertEqual(calc(engine(), "=@SORT({3;1;2})"), .number(1), "SORT {1;2;3} → góc trên-trái = 1")
+        XCTAssertEqual(calc(engine(), "=@{10,20;30,40}"), .number(10), "hằng mảng 2x2 → 10")
+    }
+
+    func testAtWholeColumnAndRow() {
+        let e = engine()
+        e.setValue(.number(9), sheet: "Data", at: "A3")
+        XCTAssertEqual(calc(e, "=@A:A", at: "B3"), .number(9), "cả cột A, hàng 3 → A3 = 9")
+        XCTAssertEqual(calc(e, "=@1:1", at: "B2"), .number(2), "cả hàng 1, cột B → B1 = 2")
+    }
+
+    func testAtCrossSheet() {
+        let e = engine()
+        e.addSheet("Other")
+        e.setFormula("=@Data!A1:B2", sheet: "Other", at: "B2")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Other", at: "B2"), .number(4),
+                       "giao ngầm dùng hàng/cột ô công thức dù vùng ở sheet khác")
+    }
+
+    func testAtPropagatesErrorCell() {
+        let e = engine()
+        e.setFormula("=1/0", sheet: "Data", at: "A1")
+        XCTAssertEqual(calc(e, "=@A1:A2", at: "B1"), .error("#DIV/0!"), "ô giao nhau bị lỗi lan nguyên vẹn")
+    }
+
+    func testAtInsideFunctionAndBinary() {
+        let e = engine()
+        XCTAssertEqual(calc(e, "=SUM(@A1:A2)", at: "B2"), .number(3), "@ trong đối số hàm → SUM(3)")
+        XCTAssertEqual(calc(e, "=@A1:A2+10", at: "B1"), .number(11), "1 + 10")
+        XCTAssertEqual(calc(e, "=@A1:A2+1", at: "Z99"), .error("#VALUE!"), "không giao nhau → lỗi lan qua phép +")
+    }
+
+    func testAtRecalculatesOnDependencyChange() {
+        let e = engine()
+        e.setFormula("=6*7", sheet: "Data", at: "B2")
+        XCTAssertEqual(calc(e, "=@B1:B3", at: "A2"), .number(42),
+                       "B2 là ô công thức xếp sau A2: chỉ tính đúng khi cạnh phụ thuộc @ được theo dõi")
+        e.setFormula("=6*8", sheet: "Data", at: "B2")
+        e.recalculate()
+        XCTAssertEqual(e.value(sheet: "Data", at: "A2"), .number(48), "đổi B2 → @B1:B3 tại A2 tính lại")
+    }
+
+    func testAtInsideCSE() {
+        let e = engine()
+        XCTAssertEqual(cse(e, "=@A1:A2", "D1:D2"), [.number(1), .number(3)],
+                       "CSE: mỗi ô lấy hàng của chính nó trong cột A")
+        XCTAssertEqual(cse(e, "=@SEQUENCE(2,2)", "D1:E2"),
+                       [.number(1), .number(2), .number(3), .number(4)],
+                       "CSE: @ trên mảng lấy theo vị trí từng ô")
     }
 
     // MARK: Kết hợp (lát 29)
