@@ -727,6 +727,108 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("ROWS(#N/A)", data), err("#N/A"), "lỗi lan truyền")
     }
 
+    // MARK: Hàm thông tin (M7 lát 46)
+
+    func testInformationFunctions() {
+        let cells: [String: CellValue] = [
+            "A1": n(10), "B1": s("x"), "C1": .bool(true), "D1": err("#DIV/0!"), "E1": err("#N/A"),
+            "F1": s("5"), "G1": n(0),
+        ]
+        // ISBLANK: chỉ ô thật sự trống; H1 không đặt giá trị
+        XCTAssertEqual(calc("ISBLANK(H1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISBLANK(A1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISBLANK(\"\")", cells), .bool(false), "chuỗi rỗng không phải trống")
+        XCTAssertEqual(calc("ISBLANK(0)", cells), .bool(false))
+        XCTAssertEqual(calc("ISBLANK(D1)", cells), err("#DIV/0!"), "lỗi lan truyền")
+        XCTAssertEqual(calc("ISBLANK(A1:B1)", cells), err("#VALUE!"), "vùng nhiều ô")
+        XCTAssertEqual(calc("ISBLANK()", cells), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("ISBLANK(A1,B1)", cells), err("#VALUE!"), "thừa đối số")
+        // ISERR / ISERROR / ISNA
+        XCTAssertEqual(calc("ISERR(D1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISERR(E1)", cells), .bool(false), "ISERR trừ #N/A")
+        XCTAssertEqual(calc("ISERR(A1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISERROR(D1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISERROR(E1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISERROR(A1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISERROR(H1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISERROR(1/0)", cells), .bool(true))
+        XCTAssertEqual(calc("ISNA(E1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISNA(D1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISNA(A1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISNA(NA())", cells), .bool(true))
+        // ISNUMBER / ISTEXT / ISLOGICAL / ISNONTEXT
+        XCTAssertEqual(calc("ISNUMBER(A1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISNUMBER(B1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISNUMBER(\"5\")", cells), .bool(false), "chuỗi số không phải số")
+        XCTAssertEqual(calc("ISNUMBER(D1)", cells), .bool(false), "lỗi → FALSE")
+        XCTAssertEqual(calc("ISNUMBER(H1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISTEXT(B1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISTEXT(F1)", cells), .bool(true), "chuỗi \"5\" vẫn là văn bản")
+        XCTAssertEqual(calc("ISTEXT(A1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISTEXT(D1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISLOGICAL(C1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISLOGICAL(1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISLOGICAL(D1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISNONTEXT(A1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISNONTEXT(B1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISNONTEXT(\"\")", cells), .bool(false))
+        XCTAssertEqual(calc("ISNONTEXT(H1)", cells), .bool(true), "ô trống không phải văn bản")
+        XCTAssertEqual(calc("ISNONTEXT(D1)", cells), .bool(true), "lỗi không phải văn bản")
+        // ISREF
+        XCTAssertEqual(calc("ISREF(A1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISREF(A1:B1)", cells), .bool(true))
+        XCTAssertEqual(calc("ISREF(1)", cells), .bool(false))
+        XCTAssertEqual(calc("ISREF(\"A1\")", cells), .bool(false))
+        XCTAssertEqual(calc("ISREF(NA())", cells), .bool(false), "lỗi không phải tham chiếu")
+        XCTAssertEqual(calc("ISREF(INDIRECT(\"A1\"))", cells), .bool(true))
+        // TYPE: số 1, chuỗi 2, logic 4, lỗi 16, mảng/vùng nhiều ô 64
+        XCTAssertEqual(calc("TYPE(A1)", cells), n(1))
+        XCTAssertEqual(calc("TYPE(B1)", cells), n(2))
+        XCTAssertEqual(calc("TYPE(C1)", cells), n(4))
+        XCTAssertEqual(calc("TYPE(D1)", cells), n(16))
+        XCTAssertEqual(calc("TYPE(H1)", cells), n(1), "ô trống → 1")
+        XCTAssertEqual(calc("TYPE(A1:B1)", cells), n(64))
+        XCTAssertEqual(calc("TYPE(\"x\")", cells), n(2))
+        XCTAssertEqual(calc("TYPE(1/0)", cells), n(16), "lỗi → 16, không lan truyền")
+        XCTAssertEqual(calc("TYPE({1,2})", cells), n(64))
+        XCTAssertEqual(calc("TYPE({5})", cells), n(1))
+        XCTAssertEqual(calc("TYPE()", cells), err("#VALUE!"))
+        // N
+        XCTAssertEqual(calc("N(A1)", cells), n(10))
+        XCTAssertEqual(calc("N(B1)", cells), n(0), "chuỗi → 0 kể cả chuỗi số")
+        XCTAssertEqual(calc("N(F1)", cells), n(0))
+        XCTAssertEqual(calc("N(C1)", cells), n(1))
+        XCTAssertEqual(calc("N(FALSE)", cells), n(0))
+        XCTAssertEqual(calc("N(\"5\")", cells), n(0))
+        XCTAssertEqual(calc("N(H1)", cells), n(0))
+        XCTAssertEqual(calc("N(D1)", cells), err("#DIV/0!"), "lỗi lan truyền")
+        XCTAssertEqual(calc("N(A1:B1)", cells), err("#VALUE!"), "vùng nhiều ô")
+        XCTAssertEqual(calc("N()", cells), err("#VALUE!"))
+    }
+
+    func testIsFormula() {
+        let e = FormulaEngine()
+        e.addSheet("Sheet1")
+        e.timeZone = TimeZone(secondsFromGMT: 0)!
+        e.setFormula("1+1", sheet: "Sheet1", at: "A1")
+        e.setValue(n(5), sheet: "Sheet1", at: "A2")
+        e.setFormula("\"\"", sheet: "Sheet1", at: "A3")
+        func at(_ f: String) -> CellValue {
+            e.setFormula(f, sheet: "Sheet1", at: "Z99")
+            e.recalculate()
+            return e.value(sheet: "Sheet1", at: "Z99")
+        }
+        XCTAssertEqual(at("ISFORMULA(A1)"), .bool(true))
+        XCTAssertEqual(at("ISFORMULA(A2)"), .bool(false), "ô hằng")
+        XCTAssertEqual(at("ISFORMULA(A3)"), .bool(true), "công thức trả chuỗi rỗng vẫn là công thức")
+        XCTAssertEqual(at("ISFORMULA(A4)"), .bool(false), "ô trống")
+        XCTAssertEqual(at("ISBLANK(A3)"), .bool(false), "công thức trả \"\" không phải trống")
+        XCTAssertEqual(at("ISFORMULA(A1:A2)"), err("#VALUE!"), "vùng nhiều ô")
+        XCTAssertEqual(at("ISFORMULA(1)"), err("#VALUE!"), "không phải tham chiếu")
+        XCTAssertEqual(at("ISFORMULA(NA())"), err("#N/A"), "lỗi lan truyền")
+        XCTAssertEqual(at("ISFORMULA()"), err("#VALUE!"))
+    }
+
     /// E-3: định dạng số nâng cao của TEXT (giá trị khớp LibreOffice 24.2 trong bộ oracle, Excel cùng kết quả).
     func testTextAdvancedNumberFormats() {
         XCTAssertEqual(calc("TEXT(1234567,\"#,##0,\")"), s("1,235"), "dấu phẩy cuối chia 1000")
