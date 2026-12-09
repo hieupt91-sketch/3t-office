@@ -412,6 +412,7 @@ struct FormulaEvaluator {
         case "MMULT": return mmult(args)
         case "MUNIT": return munit(args)
         case "EXPAND": return expandArray(args)
+        case "GROUPBY": return groupBy(args)
         default: return nil
         }
     }
@@ -604,6 +605,401 @@ struct FormulaEvaluator {
                 line.append(i < srcRows && j < srcCols ? grid[i][j] : pad)
             }
             out.append(line)
+        }
+        return .array(out)
+    }
+
+    // MARK: Hàm mảng động — GROUPBY (M7 lát 38, INBOX-MAC #17)
+
+    /// Hàm tổng hợp của GROUPBY: tên hàm có sẵn (eta-reduced lambda như SUM)
+    /// hoặc lambda 1 tham số nhận cột giá trị của nhóm.
+    private enum GroupAggregate {
+        case builtin(String)
+        case lambda(params: [String], body: FormulaExpr, captured: [String: EvalValue])
+    }
+
+    /// Tên hàm tổng hợp có sẵn của GROUPBY (Microsoft Support, "GROUPBY
+    /// function"): tên viết hoa → tên chuẩn. STDEV/VAR chấp nhận cả dạng rút
+    /// gọn (STDEV = STDEV.S, VAR = VAR.S).
+    private static let groupAggregates: [String: String] = [
+        "SUM": "SUM", "AVERAGE": "AVERAGE", "COUNT": "COUNT", "COUNTA": "COUNTA",
+        "MAX": "MAX", "MIN": "MIN", "PRODUCT": "PRODUCT", "MEDIAN": "MEDIAN",
+        "PERCENTOF": "PERCENTOF",
+        "STDEV": "STDEV", "STDEV.S": "STDEV", "STDEVP": "STDEVP", "STDEV.P": "STDEVP",
+        "VAR": "VAR", "VAR.S": "VAR", "VARP": "VARP", "VAR.P": "VARP",
+    ]
+
+    /// Khóa nhóm của GROUPBY: như uniqueKey nhưng chuỗi PHÂN BIỆT hoa/thường
+    /// (Excel: "Cable" và "cable" là hai nhóm khác nhau — khác UNIQUE).
+    private static func groupKey(_ v: CellValue) -> String {
+        switch v {
+        case .empty: return "E"
+        case .number(let d): return "N\(d == 0 ? 0 : d)"
+        case .string(let s): return "S\(s)"
+        case .bool(let b): return "B\(b)"
+        case .error(let e): return "X\(e)"
+        }
+    }
+
+    private static func sampleStdev(_ xs: [Double]) -> Double {
+        let mean = xs.reduce(0, +) / Double(xs.count)
+        let ss = xs.reduce(0) { $0 + ($1 - mean) * ($1 - mean) }
+        return (ss / Double(xs.count - 1)).squareRoot()
+    }
+
+    private static func populationStdev(_ xs: [Double]) -> Double {
+        let mean = xs.reduce(0, +) / Double(xs.count)
+        let ss = xs.reduce(0) { $0 + ($1 - mean) * ($1 - mean) }
+        return (ss / Double(xs.count)).squareRoot()
+    }
+
+    /// Tổng hợp một cột giá trị của GROUPBY (ngữ nghĩa như aggregate() với
+    /// đối số từ vùng: chữ/logic/rỗng bị bỏ qua, trừ COUNT/COUNTA; lỗi trong
+    /// giá trị trả về như ô lỗi để tầng trên giữ nguyên trong lưới). PERCENTOF
+    /// không xử lý ở đây (cần tổng chung, xem groupBy).
+    private static func groupAggregate(_ fn: String, _ vals: [CellValue]) -> CellValue {
+        var nums: [Double] = []
+        var nonEmpty = 0
+        var firstError: CellValue? = nil
+        for v in vals {
+            switch v {
+            case .error:
+                if firstError == nil { firstError = v }
+                nonEmpty += 1
+            case .number(let d): nums.append(d); nonEmpty += 1
+            case .bool, .string: nonEmpty += 1
+            case .empty: break
+            }
+        }
+        switch fn {
+        case "SUM":
+            if let e = firstError { return e }
+            return .number(nums.reduce(0, +))
+        case "AVERAGE":
+            if let e = firstError { return e }
+            guard !nums.isEmpty else { return .error(FormulaErrors.div0) }
+            return .number(nums.reduce(0, +) / Double(nums.count))
+        case "COUNT": return .number(Double(nums.count))
+        case "COUNTA": return .number(Double(nonEmpty))
+        case "MAX":
+            if let e = firstError { return e }
+            return .number(nums.max() ?? 0)
+        case "MIN":
+            if let e = firstError { return e }
+            return .number(nums.min() ?? 0)
+        case "PRODUCT":
+            if let e = firstError { return e }
+            return .number(nums.reduce(1, *))
+        case "MEDIAN":
+            if let e = firstError { return e }
+            guard !nums.isEmpty else { return .error(FormulaErrors.num) }
+            let s = nums.sorted()
+            let m = s.count / 2
+            return .number(s.count % 2 == 1 ? s[m] : (s[m - 1] + s[m]) / 2)
+        case "STDEV", "STDEV.S":
+            if let e = firstError { return e }
+            guard nums.count >= 2 else { return .error(FormulaErrors.div0) }
+            return .number(Self.sampleStdev(nums))
+        case "STDEVP", "STDEV.P":
+            if let e = firstError { return e }
+            guard !nums.isEmpty else { return .error(FormulaErrors.div0) }
+            return .number(Self.populationStdev(nums))
+        case "VAR", "VAR.S":
+            if let e = firstError { return e }
+            guard nums.count >= 2 else { return .error(FormulaErrors.div0) }
+            let s = Self.sampleStdev(nums); return .number(s * s)
+        case "VARP", "VAR.P":
+            if let e = firstError { return e }
+            guard !nums.isEmpty else { return .error(FormulaErrors.div0) }
+            let s = Self.populationStdev(nums); return .number(s * s)
+        default: return .error(FormulaErrors.value)
+        }
+    }
+
+    /// Tổng hợp một cột giá trị của một nhóm/tổng trên một tập hàng (dùng cho
+    /// GROUPBY). PERCENTOF tính như SUM ở bước này, chia cho tổng chung sau.
+    private func groupAggregateColumn(_ agg: GroupAggregate, _ valGrid: [[CellValue]],
+                                      _ col: Int, _ rows: [Int]) -> CellValue {
+        switch agg {
+        case .builtin(let fn):
+            let vals = rows.map { valGrid[$0][col] }
+            return Self.groupAggregate(fn == "PERCENTOF" ? "SUM" : fn, vals)
+        case .lambda(let p, let b, let c):
+            let column = rows.map { [valGrid[$0][col]] }
+            let r = applyLambdaValues(params: p, body: b, captured: c, values: [.array(column)])
+            guard let cell = singleCellValue(r) else { return .error(FormulaErrors.value) }
+            return cell
+        }
+    }
+
+    /// GROUPBY(row_fields, values, function, [field_headers], [total_depth],
+    /// [sort_order], [filter_array], [field_relationship]) — tóm tắt dữ liệu theo
+    /// nhóm (ngữ nghĩa theo Microsoft Support "GROUPBY function" + Ablebits/
+    /// Exceljet; đối chiếu COM thật là việc của Windows ở cổng M1 #11):
+    /// - function: tên hàm tổng hợp trần (SUM, AVERAGE, COUNT, COUNTA, MAX, MIN,
+    ///   PRODUCT, MEDIAN, PERCENTOF, STDEV/STDEV.S, STDEVP/STDEV.P, VAR/VAR.S,
+    ///   VARP/VAR.P) hoặc LAMBDA 1 tham số nhận cột giá trị của nhóm. Tên lạ
+    ///   → #NAME? như Excel; vector nhiều hàm (HSTACK(SUM, AVERAGE)) → #VALUE!
+    ///   (lát sau — cần lambda sống được trong mảng).
+    /// - field_headers: bỏ trống = tự đoán (giá trị đầu là chữ và giá trị thứ
+    ///   hai là số → có tiêu đề; tiêu đề chỉ hiện khi có ≥ 2 cột khóa); 0 =
+    ///   không tiêu đề; 1 = có, không hiện; 2 = không có, sinh "Row Field i"/
+    ///   "Value j"; 3 = có, hiện.
+    /// - total_depth: bỏ trống = 1 (tổng chung cuối); 0 = không tổng; 1 = tổng
+    ///   chung cuối ("Total"); -1 = tổng chung đầu; 2/-2 = thêm tổng phụ sau/
+    ///   trước mỗi nhóm tiền tố (cần ≥ 2 cột khóa, không thì #VALUE!; cột khóa
+    ///   sâu hơn để trống). Độ sâu |n| > 2 → #VALUE! (lát sau).
+    /// - sort_order: bỏ trống = tăng dần theo các cột khóa; số = cột kết quả
+    ///   (khóa rồi giá trị), âm = giảm dần; mảng 1 chiều = sắp nhiều cột khóa.
+    /// - filter_array: mảng logic 1 chiều dài bằng số hàng của row_fields
+    ///   (kể cả hàng tiêu đề nếu có — cờ của hàng tiêu đề bị bỏ qua); rỗng =
+    ///   FALSE; lỗi lan ra; sai hình/dài → #VALUE!; lọc hết hàng → #CALC!.
+    /// - field_relationship: chỉ nhận 0/bỏ trống (Hierarchy); 1 (Table) →
+    ///   #VALUE! (lát sau).
+    /// Nhóm theo đúng giá trị khóa (chuỗi phân biệt hoa/thường); khóa lỗi giữ
+    /// nguyên ô lỗi trong kết quả; lỗi trong cột giá trị chỉ nằm ở ô tổng hợp
+    /// của nhóm đó (như MAP giữ lỗi theo ô), không phá cả công thức; lệch số
+    /// hàng giữa row_fields và values → #VALUE!.
+    private func groupBy(_ args: [FormulaExpr]) -> EvalValue {
+        let bad = EvalValue.scalar(.error(FormulaErrors.value))
+        guard (3...8).contains(args.count) else { return bad }
+        guard let keyGrid = materialize(eval(args[0])), !keyGrid.isEmpty,
+              let keyCols = keyGrid.first?.count, keyCols > 0,
+              keyGrid.allSatisfy({ $0.count == keyCols }) else { return bad }
+        guard let valGrid = materialize(eval(args[1])), !valGrid.isEmpty,
+              let valCols = valGrid.first?.count, valCols > 0,
+              valGrid.allSatisfy({ $0.count == valCols }) else { return bad }
+        guard keyGrid.count == valGrid.count else { return bad }
+
+        // Đối số function: tên trần, biến LET/tên định nghĩa chứa lambda, hoặc LAMBDA.
+        let agg: GroupAggregate
+        if case .name(let n) = args[2] {
+            let key = n.uppercased()
+            if let v = env[key] {
+                guard case .lambda(let p, let b, let c) = v else { return bad }
+                agg = .lambda(params: p, body: b, captured: c)
+            } else if let canon = Self.groupAggregates[key] {
+                agg = .builtin(canon)
+            } else {
+                let v = eval(args[2])
+                if case .scalar(let c) = v, case .error = c { return .scalar(c) }
+                guard case .lambda(let p, let b, let c) = v else { return bad }
+                agg = .lambda(params: p, body: b, captured: c)
+            }
+        } else {
+            let (lam, lamErr) = lambdaFromArg(args[2])
+            if let e = lamErr { return .scalar(e) }
+            guard let lam, lam.params.count == 1 else { return bad }
+            agg = .lambda(params: lam.params, body: lam.body, captured: lam.captured)
+        }
+
+        // field_headers.
+        var hasHeaders = false, showHeaders = false
+        if args.count >= 4, args[3] != .empty {
+            let v = scalar(eval(args[3]))
+            if case .error(let e) = v { return .scalar(.error(e)) }
+            guard let n = number(v), n.isFinite, n == n.rounded(.towardZero),
+                  (0...3).contains(Int(n)) else { return bad }
+            switch Int(n) {
+            case 1: hasHeaders = true
+            case 2: showHeaders = true
+            case 3: hasHeaders = true; showHeaders = true
+            default: break
+            }
+        } else if valGrid.count >= 2, case .string = valGrid[0][0], case .number = valGrid[1][0] {
+            hasHeaders = true
+            showHeaders = keyCols >= 2
+        }
+
+        // total_depth.
+        var totalDepth = 1
+        if args.count >= 5, args[4] != .empty {
+            let v = scalar(eval(args[4]))
+            if case .error(let e) = v { return .scalar(.error(e)) }
+            guard let n = number(v), n.isFinite, n == n.rounded(.towardZero),
+                  [-2, -1, 0, 1, 2].contains(Int(n)) else { return bad }
+            totalDepth = Int(n)
+        }
+        if abs(totalDepth) == 2, keyCols < 2 { return bad }
+
+        // sort_order.
+        var sortKeys: [(col: Int, ascending: Bool)] = []
+        if args.count >= 6, args[5] != .empty {
+            guard let sg = materialize(eval(args[5])), !sg.isEmpty else { return bad }
+            let flat: [CellValue]
+            if sg.count == 1 { flat = sg[0] }
+            else if sg[0].count == 1 { flat = sg.map { $0[0] } }
+            else { return bad }
+            guard !flat.isEmpty else { return bad }
+            let totalCols = keyCols + valCols
+            for c in flat {
+                if case .error(let e) = c { return .scalar(.error(e)) }
+                guard let n = number(c), n.isFinite, n == n.rounded(.towardZero),
+                      n != 0, abs(n) <= Double(totalCols) else { return bad }
+                let col = Int(abs(n))
+                if flat.count > 1, col > keyCols { return bad }
+                sortKeys.append((col: col - 1, ascending: n > 0))
+            }
+        } else {
+            sortKeys = (0..<keyCols).map { ($0, true) }
+        }
+
+        // field_relationship (chỉ Hierarchy).
+        if args.count == 8, args[7] != .empty {
+            let v = scalar(eval(args[7]))
+            if case .error(let e) = v { return .scalar(.error(e)) }
+            guard let n = number(v), n == 0 else { return bad }
+        }
+
+        // Dữ liệu (bỏ hàng tiêu đề nếu có) + filter.
+        let dataStart = hasHeaders ? 1 : 0
+        guard keyGrid.count > dataStart else { return .scalar(.error(FormulaErrors.calc)) }
+        let dataRows = keyGrid.count - dataStart
+        var rowFlags = [Bool](repeating: true, count: dataRows)
+        if args.count >= 7, args[6] != .empty {
+            guard let fg = materialize(eval(args[6])), !fg.isEmpty else { return bad }
+            let flags: [CellValue]
+            if fg.count == 1 { flags = fg[0] }
+            else if fg[0].count == 1 { flags = fg.map { $0[0] } }
+            else { return bad }
+            guard flags.count == keyGrid.count else { return bad }
+            for i in 0..<dataRows {
+                switch flags[dataStart + i] {
+                case .bool(let b): rowFlags[i] = b
+                case .empty: rowFlags[i] = false
+                case .error(let e): return .scalar(.error(e))
+                default: return bad
+                }
+            }
+        }
+
+        // Nhóm theo khóa (giữ thứ tự xuất hiện đầu tiên).
+        var groupKeys: [[CellValue]] = []
+        var groupRows: [[Int]] = []
+        var groupIndex: [String: Int] = [:]
+        for i in 0..<dataRows where rowFlags[i] {
+            let r = dataStart + i
+            let sig = keyGrid[r].map { Self.groupKey($0) }.joined(separator: "\u{1F}")
+            if let gi = groupIndex[sig] {
+                groupRows[gi].append(r)
+            } else {
+                groupIndex[sig] = groupKeys.count
+                groupKeys.append(keyGrid[r])
+                groupRows.append([r])
+            }
+        }
+        guard !groupKeys.isEmpty else { return .scalar(.error(FormulaErrors.calc)) }
+        let allRows = groupRows.flatMap { $0 }
+
+        // Tổng hợp từng nhóm.
+        var groupOut: [[CellValue]] = []
+        groupOut.reserveCapacity(groupKeys.count)
+        for g in groupKeys.indices {
+            var line = groupKeys[g]
+            for j in 0..<valCols {
+                line.append(groupAggregateColumn(agg, valGrid, j, groupRows[g]))
+            }
+            groupOut.append(line)
+        }
+
+        // PERCENTOF: chia mỗi tổng nhóm cho tổng chung của cột đó (lỗi/tổng 0
+        // → ô lỗi trong cột, không phá cả công thức).
+        if case .builtin("PERCENTOF") = agg {
+            for j in 0..<valCols {
+                let grand = groupAggregateColumn(agg, valGrid, j, allRows)
+                if case .error(let e) = grand {
+                    for g in groupOut.indices { groupOut[g][keyCols + j] = .error(e) }
+                    continue
+                }
+                guard case .number(let total) = grand, total != 0 else {
+                    for g in groupOut.indices {
+                        groupOut[g][keyCols + j] = .error(FormulaErrors.div0)
+                    }
+                    continue
+                }
+                for g in groupOut.indices {
+                    if case .number(let s) = groupOut[g][keyCols + j] {
+                        groupOut[g][keyCols + j] = .number(s / total)
+                    }
+                }
+            }
+        }
+
+        // Sắp xếp các nhóm (ổn định); tổng/tổng phụ không tham gia sắp.
+        let order = groupOut.indices.sorted { a, b in
+            for (col, asc) in sortKeys {
+                let c = Self.compareSortKey(groupOut[a][col], groupOut[b][col], ascending: asc)
+                if c != 0 { return c < 0 }
+            }
+            return a < b
+        }
+        let sortedOut = order.map { groupOut[$0] }
+        let sortedRows = order.map { groupRows[$0] }
+
+        // Hàng tổng chung (chỉ tính khi cần).
+        var grandRow: [CellValue] = []
+        if totalDepth != 0 {
+            grandRow = [.string("Total")] + [CellValue](repeating: .empty, count: keyCols - 1)
+            for j in 0..<valCols {
+                if case .builtin("PERCENTOF") = agg {
+                    grandRow.append(.number(1))
+                } else {
+                    grandRow.append(groupAggregateColumn(agg, valGrid, j, allRows))
+                }
+            }
+        }
+
+        // Lắp kết quả: tiêu đề, tổng đầu/cuối, nhóm + tổng phụ.
+        var out: [[CellValue]] = []
+        if showHeaders {
+            if hasHeaders {
+                out.append(keyGrid[0] + valGrid[0])
+            } else {
+                out.append((1...keyCols).map { CellValue.string("Row Field \($0)") }
+                    + (1...valCols).map { CellValue.string("Value \($0)") })
+            }
+        }
+        if totalDepth < 0 { out.append(grandRow) }
+        if abs(totalDepth) == 2 {
+            // Tổng phụ sau (2) / trước (-2) mỗi khối cùng tiền tố khóa.
+            var i = 0
+            while i < sortedOut.count {
+                var k = i + 1
+                while k < sortedOut.count,
+                      sortedOut[k].prefix(keyCols - 1).map({ Self.groupKey($0) })
+                        == sortedOut[i].prefix(keyCols - 1).map({ Self.groupKey($0) }) {
+                    k += 1
+                }
+                var subRow: [CellValue] = Array(sortedOut[i].prefix(keyCols - 1))
+                subRow.append(.empty)
+                let blockRows = sortedRows[i..<k].flatMap { $0 }
+                for j in 0..<valCols {
+                    if case .builtin("PERCENTOF") = agg {
+                        var sum = 0.0
+                        var err: CellValue? = nil
+                        for row in sortedOut[i..<k] {
+                            switch row[keyCols + j] {
+                            case .number(let d): sum += d
+                            case .error(let e): if err == nil { err = .error(e) }
+                            default: break
+                            }
+                        }
+                        subRow.append(err ?? .number(sum))
+                    } else {
+                        subRow.append(groupAggregateColumn(agg, valGrid, j, blockRows))
+                    }
+                }
+                if totalDepth == -2 { out.append(subRow) }
+                out.append(contentsOf: sortedOut[i..<k])
+                if totalDepth == 2 { out.append(subRow) }
+                i = k
+            }
+        } else {
+            out.append(contentsOf: sortedOut)
+        }
+        if totalDepth > 0 { out.append(grandRow) }
+        guard out.count * (keyCols + valCols) <= Self.maxElementwiseCells else {
+            return .scalar(.error(FormulaErrors.calc))
         }
         return .array(out)
     }

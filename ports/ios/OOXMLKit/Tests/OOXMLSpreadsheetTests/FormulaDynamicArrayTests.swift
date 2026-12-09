@@ -14,6 +14,7 @@ import XCTest
 /// M7 lát 35: EXPAND (INBOX-MAC #17).
 /// M7 lát 36: toán tử giao ngầm "@" (INBOX-MAC #17).
 /// M7 lát 37: toán tử tràn "#" (INBOX-MAC #17).
+/// M7 lát 38: GROUPBY (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -2169,5 +2170,285 @@ final class FormulaDynamicArrayTests: XCTestCase {
         XCTAssertEqual(cse(e, "=MAP(MAKEARRAY(2,2,LAMBDA(r,c,r+c)), LAMBDA(x, x*10))", "D1:E2"),
                        [.number(20), .number(30), .number(30), .number(40)],
                        "MAKEARRAY {2,3;3,4} → MAP x10")
+    }
+
+    // MARK: GROUPBY (M7 lát 38, INBOX-MAC #17)
+
+    /// Dữ liệu nhóm: A = mặt hàng, B = khu vực, C = doanh số.
+    /// Cable = 30+20+25 = 75; Hub = 40+10 = 50; Stand = 50; tổng chung 175.
+    private func groupEngine() -> FormulaEngine {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        e.setValue(.string("Item"), sheet: "Data", at: "A1")
+        e.setValue(.string("Region"), sheet: "Data", at: "B1")
+        e.setValue(.string("Amount"), sheet: "Data", at: "C1")
+        let keys = ["Cable", "Hub", "Cable", "Stand", "Hub", "Cable"]
+        let regions = ["North", "North", "South", "North", "South", "South"]
+        let amounts = [30.0, 40.0, 20.0, 50.0, 10.0, 25.0]
+        for i in 0..<6 {
+            e.setValue(.string(keys[i]), sheet: "Data", at: "A\(i + 2)")
+            e.setValue(.string(regions[i]), sheet: "Data", at: "B\(i + 2)")
+            e.setValue(.number(amounts[i]), sheet: "Data", at: "C\(i + 2)")
+        }
+        return e
+    }
+
+    func testGroupBySumDefault() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(75), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50)],
+                       "SUM theo mặt hàng, mặc định sắp tăng dần theo khóa")
+    }
+
+    func testGroupBySumGrandTotalDefault() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,SUM,0)", "D1:E4"),
+                       [.string("Cable"), .number(75), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50), .string("Total"), .number(175)],
+                       "total_depth bỏ trống = 1: tổng chung cuối")
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,SUM)", "D1:E4"),
+                       [.string("Cable"), .number(75), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50), .string("Total"), .number(175)],
+                       "mọi đối số tùy chọn bỏ trống vẫn có tổng chung")
+    }
+
+    func testGroupByGrandTotalTop() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,-1)", "D1:E4"),
+                       [.string("Total"), .number(175), .string("Cable"), .number(75),
+                        .string("Hub"), .number(50), .string("Stand"), .number(50)],
+                       "total_depth -1: tổng chung đầu")
+    }
+
+    func testGroupByHeadersShow() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A1:A7,C1:C7,SUM,3,0)", "D1:E4"),
+                       [.string("Item"), .string("Amount"),
+                        .string("Cable"), .number(75), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50)],
+                       "field_headers 3: hiện tiêu đề nguồn")
+    }
+
+    func testGroupByHeadersHidden() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A1:A7,C1:C7,SUM,1,0)", "D1:E3"),
+                       [.string("Cable"), .number(75), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50)],
+                       "field_headers 1: có tiêu đề nhưng không hiện, hàng 1 không thành nhóm")
+    }
+
+    func testGroupByHeadersGenerated() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,SUM,2,0)", "D1:E4"),
+                       [.string("Row Field 1"), .string("Value 1"),
+                        .string("Cable"), .number(75), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50)],
+                       "field_headers 2: sinh tiêu đề chung")
+    }
+
+    func testGroupByHeadersAuto() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A1:A7,C1:C7,SUM,,0)", "D1:E3"),
+                       [.string("Cable"), .number(75), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50)],
+                       "tự đoán: C1 chữ + C2 số → có tiêu đề nhưng 1 cột khóa nên không hiện")
+        XCTAssertEqual(cse(e, "=GROUPBY(A1:B7,C1:C7,SUM,,0)", "D1:F6"),
+                       [.string("Item"), .string("Region"), .string("Amount"),
+                        .string("Cable"), .string("North"), .number(30),
+                        .string("Cable"), .string("South"), .number(45),
+                        .string("Hub"), .string("North"), .number(40),
+                        .string("Hub"), .string("South"), .number(10),
+                        .string("Stand"), .string("North"), .number(50)],
+                       "tự đoán + 2 cột khóa → hiện tiêu đề nguồn")
+    }
+
+    func testGroupByMultiKey() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:B7,C2:C7,SUM,0,0)", "D1:F5"),
+                       [.string("Cable"), .string("North"), .number(30),
+                        .string("Cable"), .string("South"), .number(45),
+                        .string("Hub"), .string("North"), .number(40),
+                        .string("Hub"), .string("South"), .number(10),
+                        .string("Stand"), .string("North"), .number(50)],
+                       "nhóm 2 cột khóa, sắp theo khóa 1 rồi khóa 2")
+    }
+
+    func testGroupBySubtotals() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:B7,C2:C7,SUM,0,2)", "D1:F9"),
+                       [.string("Cable"), .string("North"), .number(30),
+                        .string("Cable"), .string("South"), .number(45),
+                        .string("Cable"), .empty, .number(75),
+                        .string("Hub"), .string("North"), .number(40),
+                        .string("Hub"), .string("South"), .number(10),
+                        .string("Hub"), .empty, .number(50),
+                        .string("Stand"), .string("North"), .number(50),
+                        .string("Stand"), .empty, .number(50),
+                        .string("Total"), .empty, .number(175)],
+                       "total_depth 2: tổng phụ sau mỗi nhóm tiền tố, cột khóa sâu để trống")
+    }
+
+    func testGroupBySubtotalsTop() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:B7,C2:C7,SUM,0,-2)", "D1:F9"),
+                       [.string("Total"), .empty, .number(175),
+                        .string("Cable"), .empty, .number(75),
+                        .string("Cable"), .string("North"), .number(30),
+                        .string("Cable"), .string("South"), .number(45),
+                        .string("Hub"), .empty, .number(50),
+                        .string("Hub"), .string("North"), .number(40),
+                        .string("Hub"), .string("South"), .number(10),
+                        .string("Stand"), .empty, .number(50),
+                        .string("Stand"), .string("North"), .number(50)],
+                       "total_depth -2: tổng chung đầu, tổng phụ trước mỗi khối")
+    }
+
+    func testGroupByAverageCount() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,AVERAGE,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(25), .string("Hub"), .number(25),
+                        .string("Stand"), .number(50)],
+                       "AVERAGE: Cable (30+20+25)/3 = 25")
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,COUNT,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(3), .string("Hub"), .number(2),
+                        .string("Stand"), .number(1)],
+                       "COUNT đếm số")
+    }
+
+    func testGroupByCountaTextValues() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(B2:B7,A2:A7,COUNTA,0,0)", "D1:E2"),
+                       [.string("North"), .number(3), .string("South"), .number(3)],
+                       "COUNTA đếm cả chữ")
+    }
+
+    func testGroupByMedianMax() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,MEDIAN,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(25), .string("Hub"), .number(25),
+                        .string("Stand"), .number(50)],
+                       "MEDIAN: Cable {20,25,30} → 25; Hub {10,40} → 25")
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,MAX,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(30), .string("Hub"), .number(40),
+                        .string("Stand"), .number(50)])
+    }
+
+    func testGroupByStdevPerCellError() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,STDEV,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(5),
+                        .string("Hub"), .number(450.0.squareRoot()),
+                        .string("Stand"), .error("#DIV/0!")],
+                       "STDEV mẫu: Cable 5; Hub √450; Stand 1 giá trị → #DIV/0! chỉ ở ô đó")
+    }
+
+    func testGroupByPercentOf() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,PERCENTOF,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(75.0 / 175.0),
+                        .string("Hub"), .number(50.0 / 175.0),
+                        .string("Stand"), .number(50.0 / 175.0)],
+                       "PERCENTOF: tỉ lệ trên tổng chung 175")
+    }
+
+    func testGroupBySortByValueDesc() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0,-2)", "D1:E3"),
+                       [.string("Cable"), .number(75), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50)],
+                       "sort_order -2: giảm dần theo cột giá trị; hòa 50 giữ thứ tự xuất hiện")
+    }
+
+    func testGroupBySortVector() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:B7,C2:C7,SUM,0,0,{-1,2})", "D1:F5"),
+                       [.string("Stand"), .string("North"), .number(50),
+                        .string("Hub"), .string("North"), .number(40),
+                        .string("Hub"), .string("South"), .number(10),
+                        .string("Cable"), .string("North"), .number(30),
+                        .string("Cable"), .string("South"), .number(45)],
+                       "sort vector {-1,2}: khóa 1 giảm dần, khóa 2 tăng dần")
+    }
+
+    func testGroupByFilter() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0,,B2:B7=\"North\")", "D1:E3"),
+                       [.string("Cable"), .number(30), .string("Hub"), .number(40),
+                        .string("Stand"), .number(50)],
+                       "filter chỉ giữ hàng North")
+    }
+
+    func testGroupByLambda() {
+        let e = groupEngine()
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,LAMBDA(x,SUM(x)*2),0,0)", "D1:E3"),
+                       [.string("Cable"), .number(150), .string("Hub"), .number(100),
+                        .string("Stand"), .number(100)],
+                       "lambda nhận cột giá trị của nhóm")
+    }
+
+    func testGroupByLambdaDefinedName() throws {
+        let e = groupEngine()
+        e.defineNameExpression("DOUBLE_SUM", expr: try FormulaParser.parse("LAMBDA(x, SUM(x)*2)"))
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,DOUBLE_SUM,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(150), .string("Hub"), .number(100),
+                        .string("Stand"), .number(100)],
+                       "tên định nghĩa chứa lambda dùng làm hàm tổng hợp")
+    }
+
+    func testGroupByCaseSensitiveKeys() {
+        let e = FormulaEngine()
+        e.addSheet("Data")
+        for (i, k) in ["Apple", "apple", "Apple"].enumerated() {
+            e.setValue(.string(k), sheet: "Data", at: "A\(i + 2)")
+            e.setValue(.number(Double(i + 1)), sheet: "Data", at: "B\(i + 2)")
+        }
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A4,B2:B4,SUM,0,0)", "D1:E2"),
+                       [.string("Apple"), .number(4), .string("apple"), .number(2)],
+                       "GROUPBY phân biệt hoa/thường: Apple ≠ apple (khác UNIQUE)")
+    }
+
+    func testGroupByValueErrorPerCell() {
+        let e = groupEngine()
+        e.setFormula("=1/0", sheet: "Data", at: "C4")
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0)", "D1:E3"),
+                       [.string("Cable"), .error("#DIV/0!"), .string("Hub"), .number(50),
+                        .string("Stand"), .number(50)],
+                       "lỗi trong giá trị chỉ nằm ở ô tổng hợp của nhóm đó")
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,COUNT,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(2), .string("Hub"), .number(2),
+                        .string("Stand"), .number(1)],
+                       "COUNT bỏ qua ô lỗi")
+        XCTAssertEqual(cse(e, "=GROUPBY(A2:A7,C2:C7,COUNTA,0,0)", "D1:E3"),
+                       [.string("Cable"), .number(3), .string("Hub"), .number(2),
+                        .string("Stand"), .number(1)],
+                       "COUNTA đếm cả ô lỗi")
+    }
+
+    func testGroupByErrors() {
+        let e = groupEngine()
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7)"), .error("#VALUE!"), "thiếu function")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0,0,0,0,0)"), .error("#VALUE!"),
+                       "thừa đối số")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A6,C2:C7,SUM)"), .error("#VALUE!"),
+                       "lệch số hàng row_fields/values")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,FOO)"), .error("#NAME?"),
+                       "tên hàm lạ → #NAME? như Excel")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,9)"), .error("#VALUE!"),
+                       "field_headers ngoài 0-3")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,3)"), .error("#VALUE!"),
+                       "total_depth |n| > 2")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,2)"), .error("#VALUE!"),
+                       "total_depth 2 với 1 cột khóa → #VALUE!")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0,5)"), .error("#VALUE!"),
+                       "sort_order vượt số cột kết quả")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0,0,B2:B6=\"North\")"),
+                       .error("#VALUE!"), "filter sai dài")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0,0,0,1)"), .error("#VALUE!"),
+                       "field_relationship 1 (Table) chưa hỗ trợ")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,LAMBDA(x,y,x),0,0)"), .error("#VALUE!"),
+                       "lambda tổng hợp phải nhận đúng 1 tham số")
+        XCTAssertEqual(calc(e, "=GROUPBY(A2:A7,C2:C7,SUM,0,0,,B2:B7=\"West\")"),
+                       .error("#CALC!"), "không hàng nào khớp → #CALC!")
     }
 }
