@@ -414,6 +414,8 @@ struct FormulaEvaluator {
         case "EXPAND": return expandArray(args)
         case "GROUPBY": return groupBy(args)
         case "PIVOTBY": return pivotBy(args)
+        case "ARRAYTOTEXT": return arrayToText(args)
+        case "VALUETOTEXT": return valueToText(args)
         default: return nil
         }
     }
@@ -2048,6 +2050,73 @@ struct FormulaEvaluator {
             out.append(line)
         }
         return .array(out)
+    }
+
+    // MARK: ARRAYTOTEXT / VALUETOTEXT (M7 lát 40, INBOX-MAC #17)
+
+    /// Một ô thành văn bản theo Excel: concise (0) giữ nguyên chuỗi, strict (1)
+    /// đặt chuỗi trong dấu ngoặc kép (nhân đôi " bên trong); số theo General
+    /// 15 chữ số (lát 30), TRUE/FALSE nguyên dạng, lỗi giữ nguyên mã, ô trống
+    /// → "" ở strict và rỗng ở concise.
+    private static func textOfCell(_ v: CellValue, strict: Bool) -> String {
+        switch v {
+        case .empty: return strict ? "\"\"" : ""
+        case .string(let s):
+            return strict ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
+        case .number(let d): return generalNumberString(d)
+        case .bool(let b): return b ? "TRUE" : "FALSE"
+        case .error(let e): return e
+        }
+    }
+
+    /// Đọc đối số định_dạng (thứ 2, tùy chọn): bỏ trống → 0; phải là số hữu
+    /// hạn, cắt phần lẻ về nguyên, chỉ nhận 0/1, còn lại → #VALUE!. Lỗi
+    /// trong đối số lan truyền nguyên vẹn.
+    private func arrayTextFormat(_ args: [FormulaExpr]) -> (format: Int?, error: CellValue?) {
+        guard args.count >= 2, args[1] != .empty else { return (0, nil) }
+        let v = scalar(eval(args[1]))
+        if case .error(let e) = v { return (nil, .error(e)) }
+        guard let n = number(v), n.isFinite else { return (nil, .error(FormulaErrors.value)) }
+        let m = n.rounded(.towardZero)
+        guard m == 0 || m == 1 else { return (nil, .error(FormulaErrors.value)) }
+        return (Int(m), nil)
+    }
+
+    /// ARRAYTOTEXT(mảng, [định_dạng]): mảng thành "{1,2;3,4}" (dấu phẩy ngăn
+    /// cột, chấm phẩy ngăn hàng); mảng 1 ô trả đúng văn bản của ô đó, không
+    /// ngoặc nhọn. Lỗi scalar lan truyền; lambda trần → #VALUE!; vượt giới
+    /// hạn phần tử → #VALUE!.
+    private func arrayToText(_ args: [FormulaExpr]) -> EvalValue {
+        guard (1...2).contains(args.count) else { return .scalar(.error(FormulaErrors.value)) }
+        let raw = eval(args[0])
+        if case .scalar(let c) = raw, case .error(let e) = c { return .scalar(.error(e)) }
+        if case .lambda = raw { return .scalar(.error(FormulaErrors.value)) }
+        guard let grid = materialize(raw), !grid.isEmpty,
+              let cols = grid.first?.count, cols > 0 else {
+            return .scalar(.error(FormulaErrors.value))
+        }
+        let (format, ferr) = arrayTextFormat(args)
+        if let e = ferr { return .scalar(e) }
+        let strict = format == 1
+        if grid.count == 1, cols == 1 {
+            return .scalar(.string(Self.textOfCell(grid[0][0], strict: strict)))
+        }
+        let rows = grid.map { line in
+            line.map { Self.textOfCell($0, strict: strict) }.joined(separator: ",")
+        }
+        return .scalar(.string("{" + rows.joined(separator: ";") + "}"))
+    }
+
+    /// VALUETOTEXT(giá_trị, [định_dạng]): một giá trị thành văn bản. Dùng
+    /// scalar() như các hàm scalar khác: vùng nhiều ô ngoài công thức mảng
+    /// → #VALUE!, trong CSE giao ngầm theo vị trí.
+    private func valueToText(_ args: [FormulaExpr]) -> EvalValue {
+        guard (1...2).contains(args.count) else { return .scalar(.error(FormulaErrors.value)) }
+        let v = scalar(eval(args[0]))
+        if case .error(let e) = v { return .scalar(.error(e)) }
+        let (format, ferr) = arrayTextFormat(args)
+        if let e = ferr { return .scalar(e) }
+        return .scalar(.string(Self.textOfCell(v, strict: format == 1)))
     }
 
     // MARK: Hàm trợ giúp LAMBDA — MAP / BYROW / BYCOL / SCAN / REDUCE / MAKEARRAY (M7 lát 29, INBOX-MAC #17)

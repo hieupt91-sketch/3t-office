@@ -16,6 +16,7 @@ import XCTest
 /// M7 lát 37: toán tử tràn "#" (INBOX-MAC #17).
 /// M7 lát 38: GROUPBY (INBOX-MAC #17).
 /// M7 lát 39: PIVOTBY (INBOX-MAC #17).
+/// M7 lát 40: ARRAYTOTEXT / VALUETOTEXT (INBOX-MAC #17).
 /// Giá trị kỳ vọng theo Excel: SEQUENCE cắt phần lẻ hàng/cột về nguyên,
 /// TRANSPOSE đổi hàng ↔ cột, ô lỗi đi qua nguyên vẹn; SORT ổn định, rỗng
 /// luôn cuối; FILTER cần bao_gồm logic đúng hình; UNIQUE so trùng không
@@ -2752,5 +2753,101 @@ final class FormulaDynamicArrayTests: XCTestCase {
                        "row_fields rỗng chưa hỗ trợ")
         XCTAssertEqual(calc(e, "=PIVOTBY(A2:A7,B2:B7,C2:C7,SUM,0,0,,,,B2:B7=\"West\")"),
                        .error("#CALC!"), "không hàng nào khớp → #CALC!")
+    }
+
+    // MARK: ARRAYTOTEXT / VALUETOTEXT (M7 lát 40)
+
+    func testValueToTextNumber() {
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(42)"), .string("42"))
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(1.5)"), .string("1.5"))
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(0)"), .string("0"))
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(-7)"), .string("-7"))
+    }
+
+    func testValueToTextGeneral15Digits() {
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(123456789012345)"), .string("123456789012345"),
+                       "15 chữ số giữ dạng thường")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(1234567890123456)"), .string("1234567890123450"),
+                       "16 chữ số: tokenizer cắt về 15 chữ số đầu rồi đệm 0, KHÔNG làm tròn lên (lát 30)")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(100000000000000000000)"), .string("1E+20"),
+                       "vượt 20 ký tự dạng thường → khoa học")
+    }
+
+    func testValueToTextString() {
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(\"abc\")"), .string("abc"), "concise giữ nguyên chuỗi")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(\"abc\",1)"), .string("\"abc\""), "strict đặt trong ngoặc kép")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(\"a\"\"b\",1)"), .string("\"a\"\"b\""),
+                       "strict nhân đôi dấu ngoặc kép bên trong")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(\"abc\",0)"), .string("abc"))
+    }
+
+    func testValueToTextBoolAndError() {
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(TRUE)"), .string("TRUE"))
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(FALSE,1)"), .string("FALSE"))
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(1/0)"), .error("#DIV/0!"), "lỗi lan truyền nguyên vẹn")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(1,1/0)"), .error("#DIV/0!"), "lỗi ở định_dạng lan truyền")
+    }
+
+    func testValueToTextEmptyAndRange() {
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(Z1)"), .string(""), "ô trống → chuỗi rỗng")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(Z1,1)"), .string("\"\""), "ô trống ở strict → \"\"")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(A1)"), .string("1"), "vùng 1 ô")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(A1:B2)"), .error("#VALUE!"),
+                       "vùng nhiều ô ngoài CSE → #VALUE!")
+    }
+
+    func testValueToTextBadFormat() {
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(1,2)"), .error("#VALUE!"), "định_dạng chỉ nhận 0/1")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(1,-1)"), .error("#VALUE!"))
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(1,\"x\")"), .error("#VALUE!"), "định_dạng không phải số")
+        XCTAssertEqual(calc(engine(), "=VALUETOTEXT(1,TRUE)"), .string("1"),
+                       "TRUE ép về 1 → strict; số không thêm ngoặc kép ở strict")
+    }
+
+    func testArrayToTextNumbers() {
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2)"), .string("{1,2;3,4}"),
+                       "phẩy ngăn cột, chấm phẩy ngăn hàng")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2,1)"), .string("{1,2;3,4}"), "số không đổi ở strict")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({1,2,3})"), .string("{1,2,3}"), "1 hàng")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({1;2;3})"), .string("{1;2;3}"), "1 cột")
+    }
+
+    func testArrayToTextStrings() {
+        let e = engine()
+        e.setValue(.string("a"), sheet: "Data", at: "C1")
+        e.setValue(.string("b"), sheet: "Data", at: "C2")
+        XCTAssertEqual(calc(e, "=ARRAYTOTEXT(A1:C2)"), .string("{1,2,a;3,4,b}"))
+        XCTAssertEqual(calc(e, "=ARRAYTOTEXT(A1:C2,1)"), .string("{1,2,\"a\";3,4,\"b\"}"))
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({\"a\",\"b\";\"c\",1})"), .string("{a,b;c,1}"))
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({\"a\",\"b\";\"c\",1},1)"), .string("{\"a\",\"b\";\"c\",1}"))
+    }
+
+    func testArrayToTextSingle() {
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(5)"), .string("5"), "1 ô không ngoặc nhọn")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(\"x\",1)"), .string("\"x\""))
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({9})"), .string("9"))
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1)"), .string("1"))
+    }
+
+    func testArrayToTextEmptyCells() {
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:C1)"), .string("{1,2,}"),
+                       "ô trống concise → rỗng giữa hai dấu phẩy")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:C1,1)"), .string("{1,2,\"\"}"),
+                       "ô trống strict → \"\"")
+    }
+
+    func testArrayToTextBoolAndError() {
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT({TRUE,FALSE})"), .string("{TRUE,FALSE}"))
+        let e = engine()
+        e.setFormula("=1/0", sheet: "Data", at: "C1")
+        XCTAssertEqual(calc(e, "=ARRAYTOTEXT(A1:C1)"), .string("{1,2,#DIV/0!}"),
+                       "ô lỗi trong mảng giữ nguyên mã")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(1/0)"), .error("#DIV/0!"), "lỗi scalar lan truyền")
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(LAMBDA(x,x+1))"), .error("#VALUE!"), "lambda trần")
+    }
+
+    func testArrayToTextBadFormat() {
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2,2)"), .error("#VALUE!"))
+        XCTAssertEqual(calc(engine(), "=ARRAYTOTEXT(A1:B2,\"x\")"), .error("#VALUE!"))
     }
 }
