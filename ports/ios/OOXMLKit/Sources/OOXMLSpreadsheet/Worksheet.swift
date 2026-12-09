@@ -220,6 +220,7 @@ public enum SpreadsheetError: Error, Equatable, CustomStringConvertible {
     case cannotDeleteLastVisibleSheet
     case invalidRowOperation(String)
     case invalidSetting(String)
+    case invalidDefinedName(String)
 
     public var description: String {
         switch self {
@@ -235,6 +236,7 @@ public enum SpreadsheetError: Error, Equatable, CustomStringConvertible {
         case .cannotDeleteLastVisibleSheet: return "Sổ tính phải còn ít nhất một sheet hiển thị"
         case .invalidRowOperation(let m): return "Không chèn/xóa hàng được: \(m)"
         case .invalidSetting(let m): return "Thiết lập bảng tính không hợp lệ: \(m)"
+        case .invalidDefinedName(let m): return "Tên định nghĩa không hợp lệ: \(m)"
         }
     }
 }

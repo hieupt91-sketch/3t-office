@@ -321,6 +321,104 @@ public final class Workbook {
         }
     }
 
+    // MARK: Tên định nghĩa (M7 lát 31)
+
+    /// Thêm hoặc cập nhật một tên định nghĩa (named range) do người dùng đặt, ghi vào
+    /// `xl/workbook.xml` để `save()` giữ lại (mở lại vẫn thấy; `FormulaEngine(workbook:)` nạp để tính).
+    /// - Parameters:
+    ///   - name: tên theo quy tắc Excel (không giống địa chỉ ô, không khoảng trắng, không tiền tố `_xlnm`).
+    ///   - formula: đích của tên — vùng/ô (`Sheet!$A$1:$B$2`), hằng (`1.5`) hay biểu thức;
+    ///     dấu `=` đầu (nếu có) được bỏ. Tham chiếu tới workbook ngoài chưa hỗ trợ nên bị từ chối.
+    ///   - localSheet: tên sheet làm phạm vi cục bộ; `nil` = phạm vi workbook. Cùng tên + cùng
+    ///     phạm vi thì lần định nghĩa sau ghi đè lần trước (như Name Manager của Excel).
+    ///   - hidden: tên ẩn (không hiện trong Name Manager nhưng công thức vẫn tính được).
+    public func defineName(_ name: String, formula: String, localSheet: String? = nil, hidden: Bool = false) throws {
+        let key = try Workbook.validateDefinedName(name)
+        var text = formula.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("=") { text.removeFirst() }
+        guard !text.isEmpty else {
+            throw SpreadsheetError.invalidDefinedName("công thức của tên \"\(key)\" đang trống")
+        }
+        guard (try? FormulaParser.parse(text)) != nil else {
+            throw SpreadsheetError.invalidDefinedName("không phân tích được công thức \"\(text)\" của tên \"\(key)\"")
+        }
+        let localIndex = try localSheetIndex(for: localSheet)
+        let dns = document.root.firstChild(NS.s, "definedNames") ?? {
+            let element = XElement(name: document.root.qualifiedName("definedNames", in: NS.s).name)
+            document.root.insertChild(element, schemaOrder: Workbook.workbookOrder)
+            return element
+        }()
+        if let existing = dns.children(NS.s, "definedName").first(where: {
+            ($0.attribute("name") ?? "").caseInsensitiveCompare(key) == .orderedSame
+                && $0.attribute("localSheetId").flatMap(Int.init) == localIndex
+        }) {
+            existing.setText(text)
+            if hidden { existing.setAttribute("hidden", "1") } else { existing.removeAttribute("hidden") }
+        } else {
+            var attrs = [XAttribute(name: "name", value: key)]
+            if let li = localIndex { attrs.append(XAttribute(name: "localSheetId", value: String(li))) }
+            if hidden { attrs.append(XAttribute(name: "hidden", value: "1")) }
+            let element = XElement(name: document.root.qualifiedName("definedName", in: NS.s).name, attributes: attrs)
+            element.setText(text)
+            dns.append(element)
+        }
+        package.markModified(workbookPart)
+    }
+
+    /// Gỡ một tên định nghĩa (phạm vi workbook hoặc cục bộ `localSheet`).
+    public func removeDefinedName(_ name: String, localSheet: String? = nil) throws {
+        let key = try Workbook.validateDefinedName(name)
+        let localIndex = try localSheetIndex(for: localSheet)
+        guard let dns = document.root.firstChild(NS.s, "definedNames"),
+              let element = dns.children(NS.s, "definedName").first(where: {
+                  ($0.attribute("name") ?? "").caseInsensitiveCompare(key) == .orderedSame
+                      && $0.attribute("localSheetId").flatMap(Int.init) == localIndex
+              }) else {
+            throw SpreadsheetError.invalidDefinedName("không có tên \"\(key)\"\(localSheet.map { " trên sheet \"\($0)\"" } ?? "") để gỡ")
+        }
+        element.removeFromParent()
+        if dns.elements.isEmpty { dns.removeFromParent() }
+        package.markModified(workbookPart)
+    }
+
+    /// Chỉ số sheet của tên cục bộ (`nil` = phạm vi workbook).
+    private func localSheetIndex(for localSheet: String?) throws -> Int? {
+        guard let localSheet else { return nil }
+        guard let index = sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(localSheet) == .orderedSame }) else {
+            throw SpreadsheetError.sheetNotFound(localSheet)
+        }
+        return index
+    }
+
+    /// Kiểm tra tên định nghĩa theo quy tắc Excel; trả về tên gốc khi hợp lệ.
+    public static func validateDefinedName(_ name: String) throws -> String {
+        let lower = name.lowercased()
+        guard !name.isEmpty, name.count <= 255 else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" phải dài 1–255 ký tự")
+        }
+        guard !lower.hasPrefix("_xlnm") else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" dùng tiền tố hệ thống _xlnm")
+        }
+        guard lower != "c" && lower != "r" else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" trùng với hàng/cột hiện tại (C/R)")
+        }
+        if name.range(of: "^[A-Za-z]{1,3}[0-9]+$", options: .regularExpression) != nil {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" trông giống địa chỉ ô (dạng A1)")
+        }
+        if name.range(of: "^R[0-9]*C[0-9]*$", options: [.regularExpression, .caseInsensitive]) != nil {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" trông giống địa chỉ ô (dạng R1C1)")
+        }
+        guard let first = name.unicodeScalars.first,
+              CharacterSet.letters.contains(first) || first == "_" || first == "\\" else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" phải bắt đầu bằng chữ, _ hoặc \\")
+        }
+        let allowed = CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: "_.\\"))
+        guard name.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" chỉ được chứa chữ, số, _ . \\")
+        }
+        return name
+    }
+
     static let workbookOrder = ["fileVersion", "fileSharing", "workbookPr", "workbookProtection", "bookViews", "sheets",
                                 "functionGroups", "externalReferences", "definedNames", "calcPr", "oleSize",
                                 "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing",
