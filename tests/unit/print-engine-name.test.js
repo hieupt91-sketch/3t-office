@@ -1,5 +1,5 @@
 // Kiem tra nhan bo dung trang in khong lo ten thu vien ben trong.
-import { engineDisplayName } from "../../platform/print/print-dialog.js";
+import { engineDisplayName, waitForScreenPrintReady } from "../../platform/print/print-dialog.js";
 
 export async function runPrintEngineNameTests() {
   const results = [];
@@ -33,6 +33,18 @@ export async function runPrintEngineNameTests() {
     "Hộp thoại In không in thẳng tên thư viện ra giao diện",
     leaking.length === 0,
     leaking.slice(0, 2).join(" | ")
+  );
+
+  let attempts = 0;
+  const readySource = { pageCount: 1, marker: "print-only-dom-ready" };
+  const readySourceResult = await waitForScreenPrintReady(
+    () => (attempts++ === 0 ? null : readySource),
+    { maxWaitMs: 50, pollIntervalMs: 0 },
+  );
+  check(
+    "Screen-render in lại được chọn khi nguồn Sheet/Slides sẵn sàng sau lần kiểm tra đầu",
+    readySourceResult === readySource && attempts >= 2,
+    `source=${readySourceResult?.marker || "null"}, attempts=${attempts}`
   );
   return results;
 }

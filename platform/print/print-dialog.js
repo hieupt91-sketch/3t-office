@@ -66,6 +66,8 @@ export function engineDisplayName(engineId) {
 }
 
 const PRINT_JOB_POLL_INTERVAL_MS = 100;
+const SCREEN_PRINT_READY_TIMEOUT_MS = 1000;
+const SCREEN_PRINT_READY_POLL_INTERVAL_MS = 16;
 
 const waitForPrintJob = async (engine, initialResult, { onProgress, isCancelled } = {}) => {
   let result = initialResult;
@@ -84,6 +86,33 @@ const waitForPrintJob = async (engine, initialResult, { onProgress, isCancelled 
     if (["ok", "error", "cancelled"].includes(result?.status)) return result;
   }
 };
+
+/**
+ * Sheet/Slides may finish restoring their in-memory source one or more ticks
+ * after the print dialog has started. Keep checking the screen renderer for a
+ * short, bounded window so a transiently empty print-only DOM does not lock
+ * this dialog onto the native PDF fallback.
+ */
+export async function waitForScreenPrintReady(getSource, {
+  maxWaitMs = SCREEN_PRINT_READY_TIMEOUT_MS,
+  pollIntervalMs = SCREEN_PRINT_READY_POLL_INTERVAL_MS,
+} = {}) {
+  if (typeof getSource !== "function") return null;
+  const timeout = Math.max(0, Number(maxWaitMs) || 0);
+  const interval = Math.max(0, Number(pollIntervalMs) || 0);
+  const deadline = Date.now() + timeout;
+  while (true) {
+    let source = null;
+    try {
+      source = getSource();
+    } catch {
+      // A source can be transiently incomplete during document recovery.
+    }
+    if (source) return source;
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(interval, Math.max(0, deadline - Date.now()))));
+  }
+}
 
 /** Open the shared, document-backed print dialog. The engine is supplied by an adapter. */
 export async function openPrintDialog({
@@ -256,6 +285,12 @@ export async function openPrintDialog({
     return { ...source, pageCount };
   };
 
+  const screenPrintCanBecomeReady = appKind === "sheet"
+    ? () => state.sheetScope === "active"
+    : appKind === "slides"
+      ? () => state.slidesPrintMode === "slides"
+      : () => false;
+
   const screenPrintPages = (source) => source?.container?.querySelectorAll?.(source.pageSelector) || [];
 
   const cloneScreenPrintPage = (source, page) => {
@@ -422,7 +457,10 @@ export async function openPrintDialog({
       }
       if (prepared?.status !== "ok") throw new Error(prepared?.message || "Không tạo được bản xem trước.");
       state.sessionId = prepared.sessionId;
-      state.screenPrintActive = screenPrintForCurrentOptions();
+      state.screenPrintActive = await waitForScreenPrintReady(
+        screenPrintForCurrentOptions,
+        { maxWaitMs: screenPrintCanBecomeReady() ? SCREEN_PRINT_READY_TIMEOUT_MS : 0 },
+      );
       const screenPageCount = Number(state.screenPrintActive?.pageCount) || 0;
       state.totalPages = Math.max(1, screenPageCount || Number(prepared.pageCount) || 1);
       state.engineUsed = String(prepared.engine || "LibreOffice");
