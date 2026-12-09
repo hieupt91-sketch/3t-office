@@ -107,6 +107,18 @@ extension FormulaEvaluator {
         case "WORKDAY": return try workday(a)
         // Toán
         case "ROUNDUP", "ROUNDDOWN": return try roundDir(name == "ROUNDUP", a)
+        case "MROUND": return try mround(a)
+        case "CEILING": return try ceilingFloor(ceiling: true, math: false, a)
+        case "FLOOR": return try ceilingFloor(ceiling: false, math: false, a)
+        case "CEILING.MATH": return try ceilingFloor(ceiling: true, math: true, a)
+        case "FLOOR.MATH": return try ceilingFloor(ceiling: false, math: true, a)
+        case "EVEN": return try evenOdd(even: true, a)
+        case "ODD": return try evenOdd(even: false, a)
+        case "SIGN":
+            try need(a, 1...1)
+            let sx = try nm(a[0])
+            return .number(sx > 0 ? 1 : sx < 0 ? -1 : 0)
+        case "QUOTIENT": return try quotient(a)
         case "INT": try need(a, 1...1); return .number((try nm(a[0])).rounded(.down))
         case "MOD": return try mod(a)
         case "POWER": return try power(a)
@@ -1400,6 +1412,85 @@ extension FormulaEvaluator {
         default:
             throw fail(FormulaErrors.value)
         }
+    }
+
+    /// M7 lát 47: làm tròn về bội số bằng Decimal (tránh sai số nhị phân,
+    /// vd MROUND(1.3, 0.2) = 1.4 chứ không phải 1.2). `mode` áp cho thương x/m.
+    private func roundMultiple(_ x: Double, _ m: Double, _ mode: NSDecimalNumber.RoundingMode) -> Double? {
+        guard var q = Decimal(string: String(format: "%.15g", x)),
+              let dm = Decimal(string: String(format: "%.15g", m)), dm != 0 else { return nil }
+        q /= dm
+        var r = Decimal()
+        NSDecimalRound(&r, &q, 0, mode)
+        return NSDecimalNumber(decimal: r * dm).doubleValue
+    }
+
+    /// M7 lát 47: MROUND — làm tròn về bội số gần nhất, giữa chừng ra xa 0;
+    /// multiple = 0 → 0; khác dấu → #NUM! (như Excel).
+    private func mround(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let x = try nm(a[0]), m = try nm(a[1])
+        if m == 0 { return .number(0) }
+        guard (x >= 0) == (m >= 0) || x == 0 else { throw fail(FormulaErrors.num) }
+        guard let r = roundMultiple(x, m, .plain), r.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(r)
+    }
+
+    /// M7 lát 47: CEILING/FLOOR (cũ) và CEILING.MATH/FLOOR.MATH.
+    /// Bản cũ: significance = 0 → 0; khác dấu với number → #NUM!;
+    /// CEILING ra xa 0, FLOOR về phía 0. Bản .MATH: significance lấy trị
+    /// tuyệt đối, mặc định 1; số âm: mode = 0 → về phía 0, mode ≠ 0 → ra xa 0.
+    private func ceilingFloor(ceiling: Bool, math: Bool, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, math ? 1...3 : 2...2)
+        let x = try nm(a[0])
+        if x == 0 { return .number(0) }
+        let sig: Double
+        var awayForNegative = false
+        if math {
+            sig = abs(a.count >= 2 ? try nm(a[1]) : 1)
+            if a.count == 3 { awayForNegative = try nm(a[2]).rounded(.towardZero) != 0 }
+        } else {
+            sig = try nm(a[1])
+            guard (x >= 0) == (sig >= 0) else { throw fail(FormulaErrors.num) }
+        }
+        if sig == 0 { return .number(0) }
+        // Thương x/sig: bản cũ luôn dương (cùng dấu); bản .MATH cùng dấu với x.
+        // NSDecimalRound: .up = về phía +∞, .down = về phía −∞.
+        let mode: NSDecimalNumber.RoundingMode
+        if math {
+            if ceiling {
+                mode = x > 0 || !awayForNegative ? .up : .down
+            } else {
+                mode = x > 0 || awayForNegative ? .down : .up
+            }
+        } else {
+            mode = ceiling ? .up : .down
+        }
+        guard let r = roundMultiple(x, sig, mode), r.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(r)
+    }
+
+    /// M7 lát 47: EVEN/ODD — làm tròn ra xa 0 tới số chẵn/lẻ gần nhất;
+    /// EVEN(0) = 0, ODD(0) = 1 (như Excel).
+    private func evenOdd(even: Bool, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let x = try nm(a[0])
+        if x == 0 { return .number(even ? 0 : 1) }
+        var n = abs(x).rounded(.up)
+        if n.truncatingRemainder(dividingBy: 2) != (even ? 0 : 1) { n += 1 }
+        guard n.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(x < 0 ? -n : n)
+    }
+
+    /// M7 lát 47: QUOTIENT — phần nguyên của phép chia, cắt về 0;
+    /// chia cho 0 → #DIV/0!.
+    private func quotient(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let n = try nm(a[0]), d = try nm(a[1])
+        guard d != 0 else { throw fail(FormulaErrors.div0) }
+        let r = (n / d).rounded(.towardZero)
+        guard r.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(r)
     }
 
     // MARK: Thống kê thứ tự
