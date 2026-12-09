@@ -87,9 +87,14 @@ public struct CFRule: Equatable, Sendable {
     public let differentialStyleID: Int?
     public let stopIfTrue: Bool
     public let visualFormat: CFVisualFormat?
+    /// Thuộc tính khác của `<cfRule>` mà model chưa mô hình hoá (vd `rank` của top10,
+    /// `text` của containsText, `timePeriod`, `percent`, `stdDev`): đọc/sửa giữ nguyên,
+    /// không được trùng tên thuộc tính đã có trong model.
+    public let extraAttributes: [String: String]
 
     public init(type: String, operator: String? = nil, formula: [String], priority: Int,
-                differentialStyleID: Int? = nil, stopIfTrue: Bool = false, visualFormat: CFVisualFormat? = nil) {
+                differentialStyleID: Int? = nil, stopIfTrue: Bool = false, visualFormat: CFVisualFormat? = nil,
+                extraAttributes: [String: String] = [:]) {
         self.type = type
         self.operator = `operator`
         self.formula = formula
@@ -97,6 +102,7 @@ public struct CFRule: Equatable, Sendable {
         self.differentialStyleID = differentialStyleID
         self.stopIfTrue = stopIfTrue
         self.visualFormat = visualFormat
+        self.extraAttributes = extraAttributes
     }
 }
 
@@ -135,14 +141,21 @@ public struct DataValidationRule: Equatable, Sendable {
     public let formula2: String?
     public let `operator`: String?
     public let allowBlank: Bool
+    /// Thuộc tính khác của `<dataValidation>` mà model chưa mô hình hoá (vd `error`,
+    /// `errorTitle`, `errorStyle`, `prompt`, `promptTitle`, `showDropDown`,
+    /// `showErrorMessage`, `showInputMessage`, `imeMode`): đọc/sửa giữ nguyên,
+    /// không được trùng tên thuộc tính đã có trong model.
+    public let extraAttributes: [String: String]
 
     public init(type: String, formula1: String? = nil, formula2: String? = nil,
-                operator: String? = nil, allowBlank: Bool = false) {
+                operator: String? = nil, allowBlank: Bool = false,
+                extraAttributes: [String: String] = [:]) {
         self.type = type
         self.formula1 = formula1
         self.formula2 = formula2
         self.operator = `operator`
         self.allowBlank = allowBlank
+        self.extraAttributes = extraAttributes
     }
 }
 
@@ -644,6 +657,18 @@ public final class Worksheet {
     /// Thêm một quy tắc định dạng có điều kiện cho vùng ô.
     /// Công thức được ghi trực tiếp vào `<formula>`; định dạng khác của sheet được giữ nguyên.
     public func addConditionalFormatting(range: CellRange, rule: CFRule) throws {
+        guard Self.validateCFRule(rule) else {
+            throw SpreadsheetError.invalidSetting("quy tắc định dạng có điều kiện không hợp lệ")
+        }
+        let formatting = XElement(name: q("conditionalFormatting"), attributes: [XAttribute(name: "sqref", value: range.description)])
+        formatting.append(Self.cfRuleElement(rule, qualify: { self.q($0) }))
+        document.root.insertChild(formatting, schemaOrder: Worksheet.worksheetOrder)
+        workbook.package.markModified(part)
+    }
+
+    /// Kiểm tra một quy tắc CF (dùng chung cho thêm mới và sửa): loại/quy tắc hình ảnh/
+    /// toán tử/ưu tiên/dxfId/công thức bắt buộc và tên thuộc tính phụ hợp lệ.
+    static func validateCFRule(_ rule: CFRule) -> Bool {
         let types: Set<String> = ["cellIs", "expression", "colorScale", "dataBar", "iconSet", "containsText",
                                   "notContainsText", "beginsWith", "endsWith", "containsBlanks", "notContainsBlanks",
                                   "containsErrors", "notContainsErrors", "timePeriod", "aboveAverage", "duplicateValues",
@@ -656,27 +681,39 @@ public final class Worksheet {
         case .dataBar?: rule.type == "dataBar"
         case .iconSet?: rule.type == "iconSet"
         }
-        let visualIsValid = validateVisualFormat(rule.visualFormat)
-        guard types.contains(rule.type), rule.priority > 0, visualTypeMatches, visualIsValid,
-              rule.differentialStyleID.map({ $0 >= 0 }) ?? true,
-              rule.operator.map({ operators.contains($0) }) ?? true,
-              (!(["cellIs", "expression"].contains(rule.type)) || !rule.formula.isEmpty) else {
-            throw SpreadsheetError.invalidSetting("quy tắc định dạng có điều kiện không hợp lệ")
+        let known: Set<String> = ["type", "operator", "priority", "dxfId", "stopIfTrue"]
+        return types.contains(rule.type) && rule.priority > 0 && visualTypeMatches
+            && validateVisualFormat(rule.visualFormat)
+            && (rule.differentialStyleID.map({ $0 >= 0 }) ?? true)
+            && (rule.operator.map({ operators.contains($0) }) ?? true)
+            && (!(["cellIs", "expression"].contains(rule.type)) || !rule.formula.isEmpty)
+            && !rule.extraAttributes.keys.contains(where: { known.contains($0) || !Self.isValidXMLName($0) })
+    }
+
+    /// Tên thuộc tính XML hợp lệ (đơn giản: chữ/số/`_`/`:`/`-`/`.`).
+    static func isValidXMLName(_ s: String) -> Bool {
+        !s.isEmpty && s.unicodeScalars.allSatisfy {
+            $0.value < 128 && (CharacterSet.alphanumerics.contains($0) || "_:-.".unicodeScalars.contains($0))
         }
-        let formatting = XElement(name: q("conditionalFormatting"), attributes: [XAttribute(name: "sqref", value: range.description)])
+    }
+
+    /// Dựng phần tử `<cfRule>` từ model (dùng chung cho thêm mới và sửa).
+    /// `extraAttributes` được ghi thêm (đã loại trùng tên trong validate).
+    static func cfRuleElement(_ rule: CFRule, qualify: (String) -> String) -> XElement {
         var attributes = [XAttribute(name: "type", value: rule.type), XAttribute(name: "priority", value: String(rule.priority))]
         if let op = rule.operator { attributes.append(XAttribute(name: "operator", value: op)) }
         if let style = rule.differentialStyleID { attributes.append(XAttribute(name: "dxfId", value: String(style))) }
         if rule.stopIfTrue { attributes.append(XAttribute(name: "stopIfTrue", value: "1")) }
-        let ruleElement = XElement(name: q("cfRule"), attributes: attributes)
-        for formula in rule.formula { ruleElement.append(XElement(name: q("formula"), children: [.text(formula)])) }
-        appendVisualFormat(rule.visualFormat, to: ruleElement)
-        formatting.append(ruleElement)
-        document.root.insertChild(formatting, schemaOrder: Worksheet.worksheetOrder)
-        workbook.package.markModified(part)
+        for key in rule.extraAttributes.keys.sorted() {
+            attributes.append(XAttribute(name: key, value: rule.extraAttributes[key]!))
+        }
+        let ruleElement = XElement(name: qualify("cfRule"), attributes: attributes)
+        for formula in rule.formula { ruleElement.append(XElement(name: qualify("formula"), children: [.text(formula)])) }
+        appendVisualFormat(rule.visualFormat, to: ruleElement, qualify: qualify)
+        return ruleElement
     }
 
-    private func validateVisualFormat(_ format: CFVisualFormat?) -> Bool {
+    private static func validateVisualFormat(_ format: CFVisualFormat?) -> Bool {
         func validThreshold(_ threshold: CFThreshold) -> Bool {
             switch threshold.type {
             case .minimum, .maximum, .autoMinimum, .autoMaximum: return threshold.value == nil
@@ -702,31 +739,31 @@ public final class Worksheet {
         }
     }
 
-    private func appendVisualFormat(_ format: CFVisualFormat?, to rule: XElement) {
+    private static func appendVisualFormat(_ format: CFVisualFormat?, to rule: XElement, qualify: (String) -> String) {
         func thresholdElement(_ value: CFThreshold) -> XElement {
             var attributes = [XAttribute(name: "type", value: value.type.rawValue)]
             if let text = value.value { attributes.append(XAttribute(name: "val", value: text)) }
-            return XElement(name: q("cfvo"), attributes: attributes)
+            return XElement(name: qualify("cfvo"), attributes: attributes)
         }
         func colorElement(_ text: String) -> XElement {
             let hex = text.count == 6 ? "FF" + text : text.uppercased()
-            return XElement(name: q("color"), attributes: [XAttribute(name: "rgb", value: hex)])
+            return XElement(name: qualify("color"), attributes: [XAttribute(name: "rgb", value: hex)])
         }
         switch format {
         case nil: break
         case .colorScale(let thresholds, let colors):
-            let element = XElement(name: q("colorScale"))
+            let element = XElement(name: qualify("colorScale"))
             thresholds.forEach { element.append(thresholdElement($0)) }
             colors.forEach { element.append(colorElement($0)) }
             rule.append(element)
         case .dataBar(let minimum, let maximum, let color, let showValue):
-            let element = XElement(name: q("dataBar"), attributes: [XAttribute(name: "showValue", value: showValue ? "1" : "0")])
+            let element = XElement(name: qualify("dataBar"), attributes: [XAttribute(name: "showValue", value: showValue ? "1" : "0")])
             element.append(thresholdElement(minimum))
             element.append(thresholdElement(maximum))
             element.append(colorElement(color))
             rule.append(element)
         case .iconSet(let name, let thresholds, let reverse, let showValue):
-            let element = XElement(name: q("iconSet"), attributes: [
+            let element = XElement(name: qualify("iconSet"), attributes: [
                 XAttribute(name: "iconSet", value: name), XAttribute(name: "showValue", value: showValue ? "1" : "0"),
                 XAttribute(name: "reverse", value: reverse ? "1" : "0"),
             ])
@@ -796,13 +833,7 @@ public final class Worksheet {
 
     /// Thêm một quy tắc kiểm tra dữ liệu cho vùng ô.
     public func addDataValidation(range: CellRange, validation: DataValidationRule) throws {
-        let types: Set<String> = ["none", "whole", "decimal", "list", "date", "time", "textLength", "custom"]
-        let operators: Set<String> = ["between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan",
-                                      "greaterThanOrEqual", "lessThanOrEqual"]
-        guard types.contains(validation.type), validation.operator.map({ operators.contains($0) }) ?? true,
-              validation.type != "list" || validation.formula1 != nil,
-              validation.operator == nil || (validation.formula1 != nil &&
-                  ((validation.operator == "between" || validation.operator == "notBetween") ? validation.formula2 != nil : validation.formula2 == nil)) else {
+        guard Self.validateDataValidationRule(validation) else {
             throw SpreadsheetError.invalidSetting("quy tắc kiểm tra dữ liệu không hợp lệ")
         }
         let validations = document.root.firstChild(NS.s, "dataValidations") ?? {
@@ -810,16 +841,38 @@ public final class Worksheet {
             document.root.insertChild(element, schemaOrder: Worksheet.worksheetOrder)
             return element
         }()
-        var attributes = [XAttribute(name: "type", value: validation.type),
-                          XAttribute(name: "sqref", value: range.description)]
-        if validation.allowBlank { attributes.append(XAttribute(name: "allowBlank", value: "1")) }
-        if let op = validation.operator { attributes.append(XAttribute(name: "operator", value: op)) }
-        let item = XElement(name: q("dataValidation"), attributes: attributes)
-        if let formula = validation.formula1 { item.append(XElement(name: q("formula1"), children: [.text(formula)])) }
-        if let formula = validation.formula2 { item.append(XElement(name: q("formula2"), children: [.text(formula)])) }
-        validations.append(item)
+        validations.append(Self.dataValidationElement(validation, ranges: [range], qualify: { self.q($0) }))
         validations.setAttribute("count", String(validations.children(NS.s, "dataValidation").count))
         workbook.package.markModified(part)
+    }
+
+    /// Kiểm tra một quy tắc DV (dùng chung cho thêm mới và sửa).
+    static func validateDataValidationRule(_ validation: DataValidationRule) -> Bool {
+        let types: Set<String> = ["none", "whole", "decimal", "list", "date", "time", "textLength", "custom"]
+        let operators: Set<String> = ["between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan",
+                                      "greaterThanOrEqual", "lessThanOrEqual"]
+        let known: Set<String> = ["type", "sqref", "operator", "allowBlank"]
+        return types.contains(validation.type)
+            && (validation.operator.map({ operators.contains($0) }) ?? true)
+            && (validation.type != "list" || validation.formula1 != nil)
+            && (validation.operator == nil || (validation.formula1 != nil &&
+                ((validation.operator == "between" || validation.operator == "notBetween") ? validation.formula2 != nil : validation.formula2 == nil)))
+            && !validation.extraAttributes.keys.contains(where: { known.contains($0) || !Self.isValidXMLName($0) })
+    }
+
+    /// Dựng phần tử `<dataValidation>` từ model (dùng chung cho thêm mới và sửa).
+    static func dataValidationElement(_ validation: DataValidationRule, ranges: [CellRange], qualify: (String) -> String) -> XElement {
+        var attributes = [XAttribute(name: "type", value: validation.type),
+                          XAttribute(name: "sqref", value: ranges.map(\.description).joined(separator: " "))]
+        if validation.allowBlank { attributes.append(XAttribute(name: "allowBlank", value: "1")) }
+        if let op = validation.operator { attributes.append(XAttribute(name: "operator", value: op)) }
+        for key in validation.extraAttributes.keys.sorted() {
+            attributes.append(XAttribute(name: key, value: validation.extraAttributes[key]!))
+        }
+        let item = XElement(name: qualify("dataValidation"), attributes: attributes)
+        if let formula = validation.formula1 { item.append(XElement(name: qualify("formula1"), children: [.text(formula)])) }
+        if let formula = validation.formula2 { item.append(XElement(name: qualify("formula2"), children: [.text(formula)])) }
+        return item
     }
 
     /// Đặt màu thẻ bằng mã RGB 6 ký tự hoặc ARGB 8 ký tự.

@@ -312,3 +312,40 @@ def named_expr(path):
 
 named_expr(os.path.join(D, "named-expr.xlsx"))
 print("named-expr.xlsx written")
+
+# cf-visual.xlsx — GĐ C: quy tắc CF dạng hình ảnh (colorScale/dataBar/iconSet) +
+# expression/top10 để đọc/sửa: mỗi loại một vùng, dxfId trỏ đúng dxfs trong styles.
+def cf_visual(path):
+    X = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    wb = (DECL + f'<workbook xmlns="{X}" xmlns:r="{R_NS}"><sheets><sheet name="CF" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    st = (DECL + f'<styleSheet xmlns="{X}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+          '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+          '<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+          '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+          '<dxfs count="2"><dxf><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>'
+          '<dxf><font><color rgb="FF006100"/></font></dxf></dxfs></styleSheet>')
+    rows = "".join(
+        f'<row r="{r}"><c r="A{r}"><v>{r * 10}</v></c><c r="B{r}"><v>{r * 10}</v></c>'
+        f'<c r="C{r}"><v>{r * 10}</v></c><c r="D{r}"><v>{r * 10}</v></c><c r="E{r}"><v>{r * 10}</v></c></row>'
+        for r in range(1, 6))
+    sheet = (DECL + f'<worksheet xmlns="{X}"><dimension ref="A1:E5"/><sheetData>{rows}</sheetData>'
+        '<conditionalFormatting sqref="A1:A5"><cfRule type="colorScale" priority="1"><colorScale>'
+        '<cfvo type="min"/><cfvo type="percent" val="50"/><cfvo type="max"/>'
+        '<color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color rgb="FF63BE7B"/></colorScale></cfRule></conditionalFormatting>'
+        '<conditionalFormatting sqref="B1:B5"><cfRule type="dataBar" priority="2"><dataBar showValue="1">'
+        '<cfvo type="num" val="0"/><cfvo type="num" val="50"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting>'
+        '<conditionalFormatting sqref="C1:C5"><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows" showValue="1" reverse="0">'
+        '<cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule></conditionalFormatting>'
+        '<conditionalFormatting sqref="D1:D5"><cfRule type="expression" dxfId="0" priority="4"><formula>$D1&gt;30</formula></cfRule></conditionalFormatting>'
+        '<conditionalFormatting sqref="E1:E5"><cfRule type="top10" dxfId="1" priority="5" rank="3"/></conditionalFormatting>'
+        '</worksheet>')
+    write_package(path, [
+        ("[Content_Types].xml", content_types([("rels", "application/vnd.openxmlformats-package.relationships+xml"), ("xml", "application/xml")],
+            [("/xl/workbook.xml", CT + "sheet.main+xml"), ("/xl/worksheets/sheet1.xml", CT + "worksheet+xml"), ("/xl/styles.xml", CT + "styles+xml")])),
+        ("_rels/.rels", rels([("rId1", "officeDocument", "xl/workbook.xml")])),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", rels([("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "styles", "styles.xml")])),
+        ("xl/styles.xml", st), ("xl/worksheets/sheet1.xml", sheet)])
+
+cf_visual(os.path.join(D, "cf-visual.xlsx"))
+print("cf-visual.xlsx written")

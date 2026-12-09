@@ -264,12 +264,15 @@ final class PresentationRoundTripTests: XCTestCase {
         XCTAssertEqual(try pkg.data(of: emb[0]), try pkg.data(of: "/ppt/embeddings/Microsoft_Excel_Worksheet.xlsx"))
         XCTAssertEqual(try pkg.relatedPart(from: re.slides[2].part, .slideLayout), "/ppt/slideLayouts/slideLayout2.xml", "layout dùng chung")
         XCTAssertNil(re.slides[2].notesPart)
-        XCTAssertTrue(try pkg.relatedParts(from: re.slides[2].part, .comments).isEmpty, "bình luận không nhân bản")
+        // GĐ D (kế hoạch §4): nhân bản chép cả bình luận — hành vi cũ "không nhân bản" đã đổi.
+        XCTAssertEqual(try pkg.relatedParts(from: re.slides[2].part, .comments), ["/ppt/comments/comment2.xml"])
+        XCTAssertTrue(try RoundTrip.partString(saved, "ppt/comments/comment2.xml").contains("Kiểm tra lại số liệu Q4"))
         try RoundTrip.verify(original: original, saved: saved,
                              allowedChanges: ["ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "[Content_Types].xml",
                                               "ppt/slides/slide4.xml", "ppt/slides/_rels/slide4.xml.rels", "ppt/charts/chart2.xml",
-                                              "ppt/charts/_rels/chart2.xml.rels", "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx", "docProps/app.xml"],
-                             requireChanged: ["ppt/slides/slide4.xml", "ppt/charts/chart2.xml"], name: "pptx-duplicate.pptx")
+                                              "ppt/charts/_rels/chart2.xml.rels", "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx",
+                                              "ppt/comments/comment2.xml", "docProps/app.xml"],
+                             requireChanged: ["ppt/slides/slide4.xml", "ppt/charts/chart2.xml", "ppt/comments/comment2.xml"], name: "pptx-duplicate.pptx")
         XCTAssertTrue(try RoundTrip.partString(saved, "docProps/app.xml").contains("<Slides>4</Slides>"))
     }
 

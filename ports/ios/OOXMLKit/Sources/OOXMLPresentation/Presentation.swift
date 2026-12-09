@@ -206,6 +206,115 @@ public final class Presentation {
         document = doc
     }
 
+    // MARK: Tạo mới từ trống (GĐ A soạn thảo)
+
+    /// Tạo bài thuyết trình trống mới: một master, một layout "Blank", một slide trống, khổ 16:9.
+    /// Gói tạo ra lưu được bằng `save()` hiện có và mở lại được bằng chính thư viện.
+    public static func new() throws -> Presentation {
+        let package = OPCPackage()
+        let mainPart = PartName("/ppt/presentation.xml")
+        let masterPart = PartName("/ppt/slideMasters/slideMaster1.xml")
+        let layoutPart = PartName("/ppt/slideLayouts/slideLayout1.xml")
+        let slidePart = PartName("/ppt/slides/slide1.xml")
+        let themePart = PartName("/ppt/theme/theme1.xml")
+        let presPropsPart = PartName("/ppt/presProps.xml")
+        let viewPropsPart = PartName("/ppt/viewProps.xml")
+        let tableStylesPart = PartName("/ppt/tableStyles.xml")
+        let corePart = PartName("/docProps/core.xml")
+        let appPart = PartName("/docProps/app.xml")
+
+        // Quan hệ trước để lấy đúng rId cho sldMasterId/sldId trong presentation.xml
+        // và sldLayoutId trong slideMaster1.xml.
+        let mainRels = try package.relationships(of: mainPart)
+        let masterRid = mainRels.add(.slideMaster, to: masterPart, reuseExisting: false)
+        let slideRid = mainRels.add(.slide, to: slidePart, reuseExisting: false)
+        mainRels.add(.presProps, to: presPropsPart, reuseExisting: false)
+        mainRels.add(.viewProps, to: viewPropsPart, reuseExisting: false)
+        mainRels.add(.theme, to: themePart, reuseExisting: false)
+        mainRels.add(.tableStyles, to: tableStylesPart, reuseExisting: false)
+
+        let masterRels = try package.relationships(of: masterPart)
+        let layoutRid = masterRels.add(.slideLayout, to: layoutPart, reuseExisting: false)
+        masterRels.add(.theme, to: themePart, reuseExisting: false)
+        try package.relationships(of: slidePart).add(.slideLayout, to: layoutPart, reuseExisting: false)
+        try package.relationships(of: layoutPart).add(.slideMaster, to: masterPart, reuseExisting: false)
+
+        let doc = try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:presentation xmlns:a="\(NS.a.primaryURI)" xmlns:r="\(NS.r.primaryURI)" xmlns:p="\(NS.p.primaryURI)"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="\(masterRid)"/></p:sldMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="\(slideRid)"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>
+        """)
+        package.setXML(doc, for: mainPart, contentType: ContentType.presentation)
+        package.setXML(try minimalSlideMaster(layoutRid: layoutRid), for: masterPart, contentType: ContentType.slideMaster)
+        package.setXML(try minimalSlideLayout(), for: layoutPart, contentType: ContentType.slideLayout)
+        package.setXML(try minimalSlide(), for: slidePart, contentType: ContentType.slide)
+        package.setXML(try BlankDocument.themeDocument(), for: themePart, contentType: ContentType.theme)
+        package.setXML(try minimalPresProps(), for: presPropsPart, contentType: ContentType.presProps)
+        package.setXML(try minimalViewProps(), for: viewPropsPart, contentType: ContentType.viewProps)
+        package.setXML(try minimalTableStyles(), for: tableStylesPart, contentType: ContentType.tableStyles)
+        package.setXML(try BlankDocument.corePropertiesDocument(), for: corePart, contentType: ContentType.coreProperties)
+        package.setXML(try minimalAppProperties(), for: appPart, contentType: ContentType.extendedProperties)
+
+        let rootRels = try package.relationships(of: .root)
+        rootRels.add(.officeDocument, to: mainPart)
+        rootRels.add(.coreProperties, to: corePart)
+        rootRels.add(.extendedProperties, to: appPart)
+
+        return try Presentation(package: package)
+    }
+
+    /// Slide trống: cùng mẫu mà `addSlide(layout:)` vẫn dùng (chỉ có khung nhóm rỗng).
+    private static func minimalSlide() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:sld xmlns:a="\(NS.a.primaryURI)" xmlns:r="\(NS.r.primaryURI)" xmlns:p="\(NS.p.primaryURI)"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>
+        """)
+    }
+
+    /// Layout "Blank": chỉ có khung nhóm rỗng, không placeholder nào.
+    private static func minimalSlideLayout() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:sldLayout xmlns:a="\(NS.a.primaryURI)" xmlns:r="\(NS.r.primaryURI)" xmlns:p="\(NS.p.primaryURI)" type="blank"><p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>
+        """)
+    }
+
+    /// Master tối thiểu: nền theo theme, clrMap mặc định, 1 layout, txStyles với cỡ chữ tiêu đề/thân chuẩn.
+    private static func minimalSlideMaster(layoutRid: String) throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:sldMaster xmlns:a="\(NS.a.primaryURI)" xmlns:r="\(NS.r.primaryURI)" xmlns:p="\(NS.p.primaryURI)"><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="\(layoutRid)"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2800"/></a:lvl1pPr></p:bodyStyle><p:otherStyle><a:defPPr><a:defRPr sz="1800"/></a:defPPr></p:otherStyle></p:txStyles></p:sldMaster>
+        """)
+    }
+
+    private static func minimalPresProps() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:presentationPr xmlns:a="\(NS.a.primaryURI)" xmlns:r="\(NS.r.primaryURI)" xmlns:p="\(NS.p.primaryURI)"><p:showPr><p:present/><p:sldAll/></p:showPr></p:presentationPr>
+        """)
+    }
+
+    private static func minimalViewProps() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <p:viewPr xmlns:a="\(NS.a.primaryURI)" xmlns:r="\(NS.r.primaryURI)" xmlns:p="\(NS.p.primaryURI)"><p:normalViewPr/><p:gridSpacing cx="76200" cy="76200"/></p:viewPr>
+        """)
+    }
+
+    private static func minimalTableStyles() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <a:tblStyleLst xmlns:a="\(NS.a.primaryURI)" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>
+        """)
+    }
+
+    /// docProps/app.xml với số slide = 1 — để `updateAppSlideCount` giữ đúng khi thêm/xóa slide.
+    private static func minimalAppProperties() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Microsoft Office PowerPoint</Application><Slides>1</Slides><AppVersion>16.0000</AppVersion></Properties>
+        """)
+    }
+
     var rels: Relationships { try! package.relationships(of: mainPart) }
     var sldIdLst: XElement? { document.root.firstChild(NS.p, "sldIdLst") }
 
@@ -249,7 +358,8 @@ public final class Presentation {
     // MARK: Thao tác slide
 
     /// Nhân bản slide, chèn ngay sau bản gốc (cùng phân đoạn). Ảnh/layout/media dùng chung;
-    /// biểu đồ, SmartArt, workbook nhúng được sao chép riêng. Ghi chú và bình luận không sao chép.
+    /// biểu đồ, SmartArt, workbook nhúng được sao chép riêng. Ghi chú và bình luận
+    /// cũng được sao chép riêng (GĐ D); `commentAuthors.xml` ở cấp presentation dùng chung.
     @discardableResult
     public func duplicateSlide(at index: Int) throws -> Slide {
         let src = try slide(at: index)
@@ -275,9 +385,36 @@ public final class Presentation {
                 list.insert(XElement(name: pos.name, attributes: [XAttribute(name: "id", value: String(newId))]), after: pos)
             }
         }
+        // GĐ D: bản nhân mang theo ghi chú + bình luận của slide gốc.
+        try copyNotesAndComments(from: src, to: newPart, copied: &copied)
         package.markModified(mainPart)
         try updateAppSlideCount()
         return try Slide(presentation: self, part: newPart, slideId: newId, relId: rid)
+    }
+
+    /// GĐ D: sao chép ghi chú + bình luận của slide gốc sang bản nhân.
+    ///
+    /// - Ghi chú (`notesSlide`): sao chép riêng part; `notesMaster` dùng chung;
+    ///   quan hệ `slide` của notes mới trỏ về slide mới nhờ `copied` đã chứa
+    ///   slide gốc → slide mới — nên `slide` CỐ Ý vắng mặt trong `shareable`
+    ///   (nằm trong đó thì notes mới trỏ nhầm về slide gốc).
+    /// - Bình luận (`comments` cổ điển + `modernComment`): sao chép riêng part;
+    ///   `commentAuthors.xml` ở cấp presentation dùng chung, không đụng tới.
+    ///   Trong XML slide không có neo bình luận nên chỉ cần chép part + quan hệ.
+    private func copyNotesAndComments(from src: Slide, to newPart: PartName, copied: inout [PartName: PartName]) throws {
+        let shareable: Set<String> = ["slideLayout", "image", "hyperlink", "media", "audio", "video", "tags", "themeOverride", "notesMaster"]
+        let isShareable = { (rel: Relationship) in shareable.contains(Presentation.relKind(rel.type)) }
+        if let notesPart = src.notesPart {
+            let newNotes = package.uniquePartName(prefix: notesPart.directory + "/notesSlide", ext: "xml")
+            try package.duplicatePart(notesPart, as: newNotes, shareable: isShareable, copied: &copied)
+            _ = try package.relationships(of: newPart).add(.notesSlide, to: newNotes, reuseExisting: false)
+        }
+        for kind in [RelationshipType.comments, RelationshipType.modernComment] {
+            guard let srcComments = try? package.relatedPart(from: src.part, kind), package.hasPart(srcComments) else { continue }
+            let newComments = package.uniquePartName(prefix: srcComments.directory + "/comment", ext: "xml")
+            try package.duplicatePart(srcComments, as: newComments, shareable: isShareable, copied: &copied)
+            _ = try package.relationships(of: newPart).add(kind, to: newComments, reuseExisting: false)
+        }
     }
 
     /// Bố cục (layout) có sẵn: (tên, phần) theo thứ tự của slide master.
@@ -294,7 +431,11 @@ public final class Presentation {
         return out
     }
 
-    /// Thêm slide mới theo layout (như Home ▸ New Slide): sao chép các placeholder của layout với khung chữ trống.
+    /// Thêm slide mới theo layout (như Home ▸ New Slide): sao chép ĐẦY ĐỦ các hình
+    /// của layout — placeholder tiêu đề/nội dung kèm khung (`spPr`) và định dạng chữ
+    /// (`txBody`) của layout, hình ảnh/biểu đồ/nhóm/hình thường trong layout.
+    /// Placeholder chữ bắt đầu trống (chữ mẫu của layout không chép thành nội dung);
+    /// header/footer (dt/ftr/sldNum) không chép như PowerPoint.
     /// `index` = vị trí chèn (mặc định cuối). Slide mới vào phân đoạn của slide đứng trước.
     @discardableResult
     public func addSlide(layout: PartName, at index: Int? = nil) throws -> Slide {
@@ -306,22 +447,15 @@ public final class Presentation {
         """)
         let tree = doc.root.firstChild(NS.p, "cSld")!.firstChild(NS.p, "spTree")!
         var nextId = 2
-        for sp in ldoc.root.firstChild(NS.p, "cSld")?.firstChild(NS.p, "spTree")?.children(NS.p, "sp") ?? [] {
-            guard let ph = sp.firstChild(NS.p, "nvSpPr")?.firstChild(NS.p, "nvPr")?.firstChild(NS.p, "ph") else { continue }
-            let type = ph.attribute("type")
-            if ["dt", "ftr", "sldNum"].contains(type ?? "") { continue } // PowerPoint không chép header/footer
-            let name = sp.firstChild(NS.p, "nvSpPr")?.firstChild(NS.p, "cNvPr")?.attribute("name") ?? "Placeholder \(nextId)"
-            var phAttrs = ""
-            if let type { phAttrs += " type=\"\(type)\"" }
-            if let idx = ph.attribute("idx") { phAttrs += " idx=\"\(idx)\"" }
-            let esc = name.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
-            let frag = try XDocument(string: """
-            <p:sp xmlns:a="\(NS.a.primaryURI)" xmlns:p="\(NS.p.primaryURI)"><p:nvSpPr><p:cNvPr id="\(nextId)" name="\(esc)"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph\(phAttrs)/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="vi-VN" dirty="0"/></a:p></p:txBody></p:sp>
-            """).root
-            frag.removeAttribute("xmlns:a")
-            frag.removeAttribute("xmlns:p")
-            tree.append(frag)
-            nextId += 1
+        var copied: [PartName: PartName] = [:]
+        for element in ldoc.root.firstChild(NS.p, "cSld")?.firstChild(NS.p, "spTree")?.elements ?? [] {
+            guard NS.p.matches(element.namespaceURI) else { continue }
+            // PowerPoint không chép header/footer (dt/ftr/sldNum) sang slide mới.
+            if element.localName == "sp",
+               let ph = element.firstChild(NS.p, "nvSpPr")?.firstChild(NS.p, "nvPr")?.firstChild(NS.p, "ph"),
+               ["dt", "ftr", "sldNum"].contains(ph.attribute("type") ?? "") { continue }
+            guard ["sp", "pic", "graphicFrame", "grpSp", "cxnSp"].contains(element.localName) else { continue }
+            tree.append(try copyLayoutShape(element, from: layout, to: newPart, nextId: &nextId, copied: &copied))
         }
         package.setXML(doc, for: newPart, contentType: ContentType.slide)
         try package.relationships(of: newPart).add(.slideLayout, to: layout)
@@ -353,6 +487,94 @@ public final class Presentation {
         package.markModified(mainPart)
         try updateAppSlideCount()
         return try Slide(presentation: self, part: newPart, slideId: newId, relId: rid)
+    }
+
+    /// Sao chép một hình từ layout sang slide mới (GĐ D — "layout đầy đủ"):
+    /// giữ nguyên `spPr` (khung/vị trí) và định dạng chữ của layout; cấp id `cNvPr`
+    /// mới cho hình và mọi hình con trong nhóm; viết lại mọi quan hệ sang slide mới.
+    private func copyLayoutShape(_ element: XElement, from layout: PartName, to newSlide: PartName,
+                                 nextId: inout Int, copied: inout [PartName: PartName]) throws -> XElement {
+        let copy = element.deepCopy()
+        prepareLayoutShape(copy, nextId: &nextId)
+        try rewireLayoutReferences(in: copy, from: layout, to: newSlide, copied: &copied)
+        return copy
+    }
+
+    /// Chuẩn bị một hình đã tách khỏi layout: id `cNvPr` mới; placeholder chữ thì
+    /// bỏ chữ mẫu (giữ khung đoạn + định dạng mặc định); đệ quy hình con trong nhóm.
+    /// (Không viết lại quan hệ ở đây — `copyLayoutShape` viết lại một lần cho cả cây
+    /// để khỏi tra trùng một `rId` đã viết lại.)
+    private func prepareLayoutShape(_ element: XElement, nextId: inout Int) {
+        if let cNvPr = element.elements.first(where: { $0.localName.hasPrefix("nv") })?.firstChild(NS.p, "cNvPr") {
+            cNvPr.setAttribute("id", String(nextId))
+            nextId += 1
+        }
+        if element.localName == "sp",
+           element.firstChild(NS.p, "nvSpPr")?.firstChild(NS.p, "nvPr")?.firstChild(NS.p, "ph") != nil,
+           let txBody = element.firstChild(NS.p, "txBody") {
+            stripPlaceholderTextRuns(txBody)
+        }
+        if element.localName == "grpSp" {
+            for child in element.elements where ["sp", "pic", "graphicFrame", "grpSp", "cxnSp"].contains(child.localName) {
+                prepareLayoutShape(child, nextId: &nextId)
+            }
+        }
+    }
+
+    /// Bỏ các run chữ trong `txBody` của placeholder, giữ `bodyPr`, `lstStyle` và
+    /// khung đoạn (`a:pPr`, `a:endParaRPr`) — placeholder mới bắt đầu trống
+    /// nhưng giữ định dạng mặc định của layout (cỡ chữ tiêu đề/nội dung…).
+    /// Hình thường không placeholder thì KHÔNG gọi hàm này (chữ của nó là nội dung thật).
+    private func stripPlaceholderTextRuns(_ txBody: XElement) {
+        for p in txBody.children(NS.a, "p") {
+            let runs = p.elements.filter { ["r", "br", "fld"].contains($0.localName) }
+            for run in runs { run.removeFromParent() }
+        }
+    }
+
+    /// Viết lại mọi thuộc tính quan hệ (`r:id`, `r:embed`, `r:link`, `r:dm`…) trong
+    /// một hình đã chép từ layout: tra quan hệ của layout, rồi
+    /// - ảnh/liên kết dùng chung: thêm quan hệ cùng đích từ slide mới;
+    /// - còn lại (chart, diagram, OLE…): sao chép riêng part qua `copied`;
+    /// - liên kết ngoài: thêm quan hệ ngoài cùng đích.
+    /// Thuộc tính không tra được trong quan hệ của layout thì giữ nguyên.
+    private func rewireLayoutReferences(in element: XElement, from layout: PartName, to newSlide: PartName,
+                                        copied: inout [PartName: PartName]) throws {
+        let layoutRels = try package.relationships(of: layout)
+        let newRels = try package.relationships(of: newSlide)
+        let shareable: Set<String> = ["slideLayout", "image", "hyperlink", "media", "audio", "video", "tags", "themeOverride"]
+        var refs: [(XElement, XAttribute)] = []
+        for a in element.attributes where a.name.hasPrefix("r:") { refs.append((element, a)) }
+        element.forEachDescendant { e in
+            for a in e.attributes where a.name.hasPrefix("r:") { refs.append((e, a)) }
+        }
+        for (el, attr) in refs {
+            guard let rel = layoutRels[attr.value] else { continue }
+            if rel.isExternal {
+                let newId = newRels.addExternal(RelationshipType(rel.type), target: rel.target)
+                el.setAttribute(attr.name, newId)
+                continue
+            }
+            guard let target = layoutRels.targetPart(rel) else { continue }
+            if shareable.contains(Presentation.relKind(rel.type)) {
+                let newId = newRels.add(RelationshipType(rel.type), to: target)
+                el.setAttribute(attr.name, newId)
+                continue
+            }
+            let newTarget: PartName
+            if let done = copied[target] {
+                newTarget = done
+            } else {
+                let base = target.fileName
+                let stem = base.range(of: #"\d*\.[^.]+$"#, options: .regularExpression).map { String(base[..<$0.lowerBound]) } ?? base
+                newTarget = package.uniquePartName(prefix: "\(target.directory)/\(stem)", ext: target.fileExtension)
+                try package.duplicatePart(target, as: newTarget,
+                                          shareable: { shareable.contains(Presentation.relKind($0.type)) },
+                                          copied: &copied)
+            }
+            let newId = newRels.add(RelationshipType(rel.type), to: newTarget)
+            el.setAttribute(attr.name, newId)
+        }
     }
 
     /// Xóa slide cùng ghi chú, bình luận và mọi phần chỉ slide đó dùng (ảnh, biểu đồ…).

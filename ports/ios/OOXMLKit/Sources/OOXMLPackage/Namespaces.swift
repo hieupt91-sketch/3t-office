@@ -104,14 +104,32 @@ public enum ContentType {
     public static let gif = "image/gif"
 
     // SpreadsheetML
+    public static let workbook = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
     public static let worksheet = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
     public static let sharedStrings = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
     public static let spreadsheetStyles = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"
+    // WordprocessingML
+    public static let wordDocument = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    public static let wordStyles = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"
+    public static let wordNumbering = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"
+    public static let wordFontTable = "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"
+    public static let wordSettings = "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"
+    public static let wordComments = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+    public static let wordFootnotes = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
+    public static let wordEndnotes = "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"
     // PresentationML
+    public static let presentation = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
     public static let slide = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
+    public static let slideLayout = "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"
+    public static let slideMaster = "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"
+    public static let presProps = "application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"
+    public static let viewProps = "application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"
+    public static let tableStyles = "application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"
     public static let notesSlide = "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"
     public static let notesMaster = "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"
-    // DrawingML
+    // DrawingML / dùng chung
+    public static let theme = "application/vnd.openxmlformats-officedocument.theme+xml"
+    public static let extendedProperties = "application/vnd.openxmlformats-officedocument.extended-properties+xml"
     public static let chart = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
 
     public static func forImageExtension(_ ext: String) -> String? {

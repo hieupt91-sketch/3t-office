@@ -89,7 +89,7 @@ public final class OOXMLBridge {
     /// `doc.*` khác — kể cả lệnh mới thêm sau này — xóa bộ nhớ đệm danh sách đoạn của handle (mặc định an toàn).
     private static let paragraphListStableOps: Set<String> = [
         "doc.read", "doc.setText", "doc.setStyle", "doc.setSpacing", "doc.setRunEffect", "doc.setNumbering",
-        "doc.removeNumbering", "doc.setRunTextEffects", "doc.watermark", "doc.sections",
+        "doc.removeNumbering", "doc.setRunTextEffects", "doc.watermark", "doc.sections", "doc.comments",
     ]
 
     /// Các lệnh `slide.*` KHÔNG đổi danh sách slide (sửa nội dung/định dạng trong một slide hoặc chỉ đọc). Lệnh khác
@@ -98,13 +98,15 @@ public final class OOXMLBridge {
     private static let recalcStableOps: Set<String> = [
         "info", "sheet.read", "sheet.readRows", "sheet.layout", "sheet.drawings", "sheet.drawingImage",
         "workbook.styles", "workbook.recalculate", "exportBytes", "sheet.hyperlinks", "sheet.autoFilter",
+        "sheet.conditionalFormattings", "sheet.dataValidations", "sheet.comments",
+        "sheet.tables", "sheet.pivotTables", "sheet.charts",
     ]
 
     private static let slideListStableOps: Set<String> = [
         "slide.read", "slide.setText", "slide.setTitle", "slide.renameShape", "slide.setTableCell", "slide.setNotes",
         "slide.transition", "slide.setTransition", "slide.removeTransition", "slide.animations", "slide.animationSteps",
         "slide.setAnimationTiming", "slide.addFadeEntrance", "slide.removeAnimations", "slide.addEntranceEffect",
-        "slide.addAppearEntrance", "slide.theme", "slide.showSettings",
+        "slide.addAppearEntrance", "slide.theme", "slide.showSettings", "slide.layouts",
     ]
 
     private func perform(op: String, args: Args) throws -> Any {
@@ -124,6 +126,7 @@ public final class OOXMLBridge {
         }
         switch op {
         case "open": return try open(args)
+        case "workbook.new": return try newDocument(args)
         case "workbook.recalculate": return try workbookRecalculate(handle: try args.string("handle"), force: true)
         case "info": return try info(args)
         case "close":
@@ -182,6 +185,29 @@ public final class OOXMLBridge {
         case "sheet.addDataValidation": try sheetAddDataValidation(args); return [:]
         case "sheet.addConditionalFormatting": try sheetAddConditionalFormatting(args); return [:]
         case "sheet.clearConditionalFormatting": let rt = args.optString("range"); var cr: CellRange?; if let rt { guard let parsed = CellRange(rt) else { throw SpreadsheetError.invalidReference(rt) }; cr = parsed }; try worksheet(args).clearConditionalFormatting(range: cr); return [:]
+        // GĐ E soạn thảo — đọc/sửa CF/DV/bình luận/bảng/pivot/biểu đồ đã có (GĐ C).
+        case "sheet.conditionalFormattings": return try sheetConditionalFormattings(args)
+        case "sheet.updateConditionalFormatting": return try sheetUpdateConditionalFormatting(args)
+        case "sheet.removeConditionalFormatting": return try sheetRemoveConditionalFormatting(args)
+        case "sheet.dataValidations": return try sheetDataValidations(args)
+        case "sheet.updateDataValidation": return try sheetUpdateDataValidation(args)
+        case "sheet.removeDataValidation": return try sheetRemoveDataValidation(args)
+        case "sheet.comments": return try sheetComments(args)
+        case "sheet.updateCommentText": try worksheet(args).updateCommentText(at: try args.string("cell"), text: try args.string("text")); return [:]
+        case "sheet.removeComment": try worksheet(args).removeComment(at: try args.string("cell")); return [:]
+        case "sheet.tables": return try sheetTables(args)
+        case "sheet.renameTable": try worksheet(args).renameTable(try args.string("old"), to: try args.string("new")); return ["name": try args.string("new")]
+        case "sheet.renameTableColumn": try worksheet(args).renameTableColumn(table: try args.string("table"), column: try args.string("column"), to: try args.string("new")); return [:]
+        case "sheet.resizeTable": return try sheetResizeTable(args)
+        case "sheet.setTableStyle": return try sheetSetTableStyle(args)
+        case "sheet.setTableTotalsRowVisible": return try sheetSetTableTotalsRowVisible(args)
+        case "sheet.setTableTotalsRowFunction": try worksheet(args).setTableTotalsRowFunction(table: try args.string("table"), column: try args.string("column"), function: args.raw["function"] as? String); return [:]
+        case "sheet.pivotTables": return try sheetPivotTables(args)
+        case "sheet.renamePivotTable": try worksheet(args).renamePivotTable(try args.string("old"), to: try args.string("new")); return ["name": try args.string("new")]
+        case "sheet.updatePivotDataSource": return try sheetUpdatePivotDataSource(args)
+        case "sheet.charts": return try sheetCharts(args)
+        case "sheet.setChartTitle": try worksheet(args).setChartTitle(chart: try args.int("chart"), title: try args.string("title")); return [:]
+        case "sheet.updateChartSeries": return try sheetUpdateChartSeries(args)
         case "workbook.setTheme": guard try args.string("preset") == "ocean" else { throw BridgeError("args", "preset theme chưa hỗ trợ") }; try workbook(args).setTheme(preset: .ocean); return [:]
         case "setProperties": try setProperties(args); return [:]
 
@@ -224,6 +250,15 @@ public final class OOXMLBridge {
         case "doc.insertParagraph": return try docInsertParagraph(args)
         case "doc.appendParagraph": _ = try word(args).appendParagraph(try args.string("text"), style: args.optString("style")); return [:]
         case "doc.replace": return ["count": try word(args).replaceText(try args.string("find"), with: try args.string("replace"))]
+        // GĐ E soạn thảo — bảng/danh sách/section/bình luận + tracked changes (GĐ B).
+        case "doc.addTable": return try docAddTable(args)
+        case "doc.insertTable": return try docInsertTable(args)
+        case "doc.appendList": return try docAppendList(args)
+        case "doc.addSection": return try docAddSection(args)
+        case "doc.addComment": return ["id": try paragraph(args).addComment(try args.string("text"), author: try args.string("author"), date: try revisionDate(args))]
+        case "doc.comments": return try docComments(args)
+        case "doc.replaceTextWithRevision": return try docReplaceTextWithRevision(args)
+        case "doc.setRunFormat": try docSetRunFormat(args); return [:]
 
         case "slide.read": return try slideRead(args)
         case "slide.setText": try slideShape(args).setText(try args.string("text")); return [:]
@@ -244,6 +279,9 @@ public final class OOXMLBridge {
         case "slide.replace": return ["count": try presentation(args).replaceText(try args.string("find"), with: try args.string("replace"))]
         case "slide.delete": try presentation(args).deleteSlide(at: try args.int("index")); return [:]
         case "slide.duplicate": try presentation(args).duplicateSlide(at: try args.int("index")); return ["slides": try presentation(args).slides.count]
+        // GĐ E soạn thảo — liệt kê layout + thêm slide từ layout đầy đủ (GĐ D).
+        case "slide.layouts": return ["layouts": try presentation(args).layouts.map { ["name": $0.name, "part": $0.part.description] }]
+        case "slide.add": return try slideAdd(args)
         case "slide.theme": guard let t = try presentation(args).theme else { return ["found": false] }
             return ["found": true, "name": t.name as Any, "colorSchemeName": t.colorSchemeName as Any,
                     "colors": t.colors, "majorFontLatin": t.majorFontLatin as Any,
@@ -320,6 +358,48 @@ public final class OOXMLBridge {
         }
         return out
     }
+
+    /// Tạo tài liệu mới từ trống (GĐ A soạn thảo): `kind` = "xlsx" | "docx" | "pptx".
+    /// Đăng ký handle như `open` rồi trả `info(handle:)` — app gọi tiếp `save` để ghi ra file.
+    private func newDocument(_ args: Args) throws -> [String: Any] {
+        let kind = try args.string("kind")
+        counter += 1
+        let handle = "h\(counter)"
+        switch kind {
+        case "xlsx": docs[handle] = .workbook(try Workbook.new())
+        case "docx": docs[handle] = .word(try WordDocument.new())
+        case "pptx": docs[handle] = .presentation(try Presentation.new())
+        default: throw BridgeError("args", "kind '\(kind)' không hỗ trợ (xlsx, docx, pptx)")
+        }
+        return try info(handle: handle)
+    }
+
+    /// Ngày ISO8601 từ tham số `date` (không có → thời điểm hiện tại).
+    private func revisionDate(_ args: Args) throws -> Date {
+        guard let s = args.optString("date") else { return Date() }
+        guard let d = Self.iso8601.date(from: s) else {
+            throw BridgeError("args", "date '\(s)' không phải ISO8601")
+        }
+        return d
+    }
+
+    /// Đối tượng `Revision` từ dict `revision` {author, date?}; nil khi không truyền.
+    private func revisionArg(_ args: Args) throws -> Revision? {
+        let r = args.dict("revision")
+        guard !r.isEmpty else { return nil }
+        guard let author = r["author"] as? String, !author.isEmpty else {
+            throw BridgeError("args", "revision cần 'author'")
+        }
+        if let s = r["date"] as? String, let d = Self.iso8601.date(from: s) { return Revision(author: author, date: d) }
+        return Revision(author: author)
+    }
+
+    /// Ngày → chuỗi ISO8601 (UTC) cho kết quả JSON.
+    private static let iso8601: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
 
     /// Tính lại MỌI công thức của workbook bằng `FormulaEngine` và giữ kết quả cho các lần đọc sau của handle.
     ///
@@ -1527,17 +1607,22 @@ public final class OOXMLBridge {
     private func sheetAddConditionalFormatting(_ args: Args) throws {
         let rangeText = try args.string("range")
         guard let range = CellRange(rangeText) else { throw SpreadsheetError.invalidReference(rangeText) }
-        let r = args.dict("rule")
-        guard let type = r["type"] as? String else { throw BridgeError("args", "thiếu tham số rule.type") }
+        try worksheet(args).addConditionalFormatting(range: range, rule: try cfRule(from: args.dict("rule")))
+    }
+
+    /// JSON rule → CFRule (dùng chung cho thêm + sửa). `extra` giữ thuộc tính ngoài model.
+    private func cfRule(from d: [String: Any]) throws -> CFRule {
+        guard let type = d["type"] as? String else { throw BridgeError("args", "thiếu tham số rule.type") }
         var formula: [String] = []
-        if let list = r["formula"] as? [String] { formula = list }
-        else if let single = r["formula"] as? String { formula = [single] }
-        let visual = try cfVisualFormat(r["visual"] as? [String: Any])
-        try worksheet(args).addConditionalFormatting(range: range, rule: CFRule(
-            type: type, operator: r["operator"] as? String, formula: formula,
-            priority: (r["priority"] as? Int) ?? (r["priority"] as? Double).map(Int.init) ?? 1,
-            differentialStyleID: (r["differentialStyleID"] as? Int) ?? (r["dxfId"] as? Int),
-            stopIfTrue: r["stopIfTrue"] as? Bool ?? false, visualFormat: visual))
+        if let list = d["formula"] as? [String] { formula = list }
+        else if let single = d["formula"] as? String { formula = [single] }
+        let visual = try cfVisualFormat(d["visual"] as? [String: Any])
+        return CFRule(
+            type: type, operator: d["operator"] as? String, formula: formula,
+            priority: (d["priority"] as? Int) ?? (d["priority"] as? Double).map(Int.init) ?? 1,
+            differentialStyleID: (d["differentialStyleID"] as? Int) ?? (d["dxfId"] as? Int),
+            stopIfTrue: d["stopIfTrue"] as? Bool ?? false, visualFormat: visual,
+            extraAttributes: (d["extra"] as? [String: String]) ?? [:])
     }
 
     /// JSON visual → CFVisualFormat. Threshold dùng đúng rawValue của model
@@ -1575,11 +1660,193 @@ public final class OOXMLBridge {
     private func sheetAddDataValidation(_ args: Args) throws {
         let rangeText = try args.string("range")
         guard let range = CellRange(rangeText) else { throw SpreadsheetError.invalidReference(rangeText) }
-        let r = args.dict("rule")
-        guard let type = r["type"] as? String else { throw BridgeError("args", "thiếu tham số rule.type") }
-        try worksheet(args).addDataValidation(range: range, validation: DataValidationRule(
-            type: type, formula1: r["formula1"] as? String, formula2: r["formula2"] as? String,
-            operator: r["operator"] as? String, allowBlank: r["allowBlank"] as? Bool ?? false))
+        try worksheet(args).addDataValidation(range: range, validation: try dataValidationRule(from: args.dict("rule")))
+    }
+
+    /// JSON rule → DataValidationRule (dùng chung cho thêm + sửa).
+    private func dataValidationRule(from d: [String: Any]) throws -> DataValidationRule {
+        guard let type = d["type"] as? String else { throw BridgeError("args", "thiếu tham số rule.type") }
+        return DataValidationRule(
+            type: type, formula1: d["formula1"] as? String, formula2: d["formula2"] as? String,
+            operator: d["operator"] as? String, allowBlank: d["allowBlank"] as? Bool ?? false,
+            extraAttributes: (d["extra"] as? [String: String]) ?? [:])
+    }
+
+    // MARK: - Đọc/sửa CF/DV/bình luận/bảng/pivot/biểu đồ (GĐ E, API GĐ C)
+
+    /// Vùng từ `range` (một chuỗi) hoặc `ranges` ([chuỗi]); lỗi khi thiếu cả hai.
+    private func authoringRanges(_ args: Args) throws -> [CellRange] {
+        if let rt = args.optString("range") {
+            guard let r = CellRange(rt) else { throw SpreadsheetError.invalidReference(rt) }
+            return [r]
+        }
+        guard let list = args.raw["ranges"] as? [String], !list.isEmpty else {
+            throw BridgeError("args", "cần 'range' hoặc 'ranges'")
+        }
+        return try list.map { s in
+            guard let r = CellRange(s) else { throw SpreadsheetError.invalidReference(s) }
+            return r
+        }
+    }
+
+    private func cfRuleJSON(_ rule: CFRule) -> [String: Any] {
+        var o: [String: Any] = ["type": rule.type, "formula": rule.formula,
+                                "priority": rule.priority, "stopIfTrue": rule.stopIfTrue]
+        if let op = rule.operator { o["operator"] = op }
+        if let dxf = rule.differentialStyleID { o["dxfId"] = dxf }
+        if let v = rule.visualFormat { o["visual"] = cfVisualJSON(v) }
+        if !rule.extraAttributes.isEmpty { o["extra"] = rule.extraAttributes }
+        return o
+    }
+
+    private func cfVisualJSON(_ v: CFVisualFormat) -> [String: Any] {
+        func thresholdJSON(_ t: CFThreshold) -> [String: Any] {
+            var o: [String: Any] = ["type": t.type.rawValue]
+            if let val = t.value { o["value"] = val }
+            return o
+        }
+        switch v {
+        case .colorScale(let thresholds, let colors):
+            return ["kind": "colorScale", "thresholds": thresholds.map(thresholdJSON), "colors": colors]
+        case .dataBar(let minimum, let maximum, let color, let showValue):
+            return ["kind": "dataBar", "minimum": thresholdJSON(minimum), "maximum": thresholdJSON(maximum),
+                    "color": color, "showValue": showValue]
+        case .iconSet(let name, let thresholds, let reverse, let showValue):
+            return ["kind": "iconSet", "name": name, "thresholds": thresholds.map(thresholdJSON),
+                    "reverse": reverse, "showValue": showValue]
+        }
+    }
+
+    private func dataValidationRuleJSON(_ rule: DataValidationRule) -> [String: Any] {
+        var o: [String: Any] = ["type": rule.type, "allowBlank": rule.allowBlank]
+        if let f1 = rule.formula1 { o["formula1"] = f1 }
+        if let f2 = rule.formula2 { o["formula2"] = f2 }
+        if let op = rule.operator { o["operator"] = op }
+        if !rule.extraAttributes.isEmpty { o["extra"] = rule.extraAttributes }
+        return o
+    }
+
+    private func sheetConditionalFormattings(_ args: Args) throws -> [String: Any] {
+        return ["rules": try worksheet(args).conditionalFormattings.enumerated().map { i, e in
+            ["index": i, "ranges": e.ranges.map(\.description), "rule": cfRuleJSON(e.rule)]
+        }]
+    }
+
+    private func sheetUpdateConditionalFormatting(_ args: Args) throws -> [String: Any] {
+        let i = try args.int("index")
+        let ranges = try authoringRanges(args)
+        try worksheet(args).updateConditionalFormatting(at: i, ranges: ranges, rule: try cfRule(from: args.dict("rule")))
+        return ["index": i, "ranges": ranges.map(\.description)]
+    }
+
+    private func sheetRemoveConditionalFormatting(_ args: Args) throws -> [String: Any] {
+        let ws = try worksheet(args)
+        try ws.removeConditionalFormatting(at: try args.int("index"))
+        return ["count": ws.conditionalFormattings.count]
+    }
+
+    private func sheetDataValidations(_ args: Args) throws -> [String: Any] {
+        return ["rules": try worksheet(args).dataValidations.enumerated().map { i, e in
+            ["index": i, "ranges": e.ranges.map(\.description), "rule": dataValidationRuleJSON(e.rule)]
+        }]
+    }
+
+    private func sheetUpdateDataValidation(_ args: Args) throws -> [String: Any] {
+        let i = try args.int("index")
+        let ranges = try authoringRanges(args)
+        try worksheet(args).updateDataValidation(at: i, ranges: ranges, rule: try dataValidationRule(from: args.dict("rule")))
+        return ["index": i, "ranges": ranges.map(\.description)]
+    }
+
+    private func sheetRemoveDataValidation(_ args: Args) throws -> [String: Any] {
+        let ws = try worksheet(args)
+        try ws.removeDataValidation(at: try args.int("index"))
+        return ["count": ws.dataValidations.count]
+    }
+
+    private func sheetComments(_ args: Args) throws -> [String: Any] {
+        return ["comments": try worksheet(args).comments.map {
+            ["cell": $0.cell.a1, "author": $0.author, "text": $0.text]
+        }]
+    }
+
+    private func tableJSON(_ t: SpreadsheetTableInfo) -> [String: Any] {
+        var o: [String: Any] = [
+            "name": t.name, "displayName": t.displayName, "ref": t.ref.description,
+            "headerRowCount": t.headerRowCount, "totalsRowCount": t.totalsRowCount,
+            "columns": t.columns.map { c -> [String: Any] in
+                var co: [String: Any] = ["name": c.name]
+                if let fn = c.totalsRowFunction { co["totalsRowFunction"] = fn }
+                return co
+            },
+            "showFirstColumn": t.showFirstColumn, "showLastColumn": t.showLastColumn,
+            "showRowStripes": t.showRowStripes, "showColumnStripes": t.showColumnStripes]
+        if let s = t.styleName { o["styleName"] = s }
+        return o
+    }
+
+    private func sheetTables(_ args: Args) throws -> [String: Any] {
+        return ["tables": try worksheet(args).tables.map(tableJSON)]
+    }
+
+    private func sheetResizeTable(_ args: Args) throws -> [String: Any] {
+        let name = try args.string("table")
+        let refText = try args.string("ref")
+        guard let ref = CellRange(refText) else { throw SpreadsheetError.invalidReference(refText) }
+        let ws = try worksheet(args)
+        try ws.resizeTable(name, to: ref)
+        let after = ws.tables.first(where: { $0.name == name })?.ref.description ?? ref.description
+        return ["name": name, "ref": after]
+    }
+
+    private func sheetSetTableStyle(_ args: Args) throws -> [String: Any] {
+        try worksheet(args).setTableStyle(try args.string("table"), styleName: try args.string("style"),
+                                          showFirstColumn: args.optBool("showFirstColumn") ?? false,
+                                          showLastColumn: args.optBool("showLastColumn") ?? false,
+                                          showRowStripes: args.optBool("showRowStripes") ?? true,
+                                          showColumnStripes: args.optBool("showColumnStripes") ?? false)
+        return [:]
+    }
+
+    private func sheetSetTableTotalsRowVisible(_ args: Args) throws -> [String: Any] {
+        guard let v = args.optBool("visible") else {
+            throw BridgeError("args", "thiếu/sai tham số boolean 'visible'")
+        }
+        try worksheet(args).setTableTotalsRowVisible(try args.string("table"), visible: v)
+        return [:]
+    }
+
+    private func sheetPivotTables(_ args: Args) throws -> [String: Any] {
+        return ["pivotTables": try worksheet(args).pivotTables.map { p -> [String: Any] in
+            var o: [String: Any] = ["name": p.name, "cacheId": p.cacheId, "location": p.location.description]
+            if let s = p.sourceSheet { o["sourceSheet"] = s }
+            if let r = p.sourceRef { o["sourceRef"] = r.description }
+            if let s = p.styleName { o["styleName"] = s }
+            return o
+        }]
+    }
+
+    private func sheetUpdatePivotDataSource(_ args: Args) throws -> [String: Any] {
+        let refText = try args.string("ref")
+        guard let ref = CellRange(refText) else { throw SpreadsheetError.invalidReference(refText) }
+        try worksheet(args).updatePivotDataSource(try args.string("pivot"), sheet: try args.string("sourceSheet"), ref: ref)
+        return [:]
+    }
+
+    private func sheetCharts(_ args: Args) throws -> [String: Any] {
+        return ["charts": try worksheet(args).charts.map { c -> [String: Any] in
+            var o: [String: Any] = ["part": c.part, "seriesCount": c.seriesCount]
+            if let t = c.title { o["title"] = t }
+            return o
+        }]
+    }
+
+    private func sheetUpdateChartSeries(_ args: Args) throws -> [String: Any] {
+        try worksheet(args).updateChartSeries(chart: try args.int("chart"), series: try args.int("series"),
+                                             titleFormula: args.optString("titleFormula"),
+                                             categoriesFormula: args.optString("categoriesFormula"),
+                                             valuesFormula: args.optString("valuesFormula"))
+        return [:]
     }
 
     private func sheetSetPageSetup(_ args: Args) throws {
@@ -1732,8 +1999,121 @@ public final class OOXMLBridge {
             after = doc.paragraphs[i]
         }
         _ = try doc.insertImage(data, after: after, description: args.optString("description") ?? "",
-                                widthEMU: args.optInt("widthEMU"), heightEMU: args.optInt("heightEMU"))
+                                widthEMU: args.optInt("widthEMU"), heightEMU: args.optInt("heightEMU"),
+                                revision: try revisionArg(args))
         return ["paragraphs": doc.paragraphs.count]
+    }
+
+    // MARK: - Bảng/danh sách/section/bình luận + tracked changes (GĐ E, API GĐ B)
+
+    /// Thêm bảng cuối thân văn bản: `rows`+`columns`, hoặc `data` ([[chuỗi]]).
+    private func docAddTable(_ args: Args) throws -> [String: Any] {
+        let doc = try word(args)
+        let table: Table
+        if let data = args.raw["data"] as? [[String]] {
+            table = try doc.addTable(data: data)
+        } else {
+            table = try doc.addTable(rows: try args.int("rows"), columns: try args.int("columns"))
+        }
+        return ["table": doc.tables.count - 1, "rows": table.rows.count,
+                "columns": table.rows.first?.count ?? 0]
+    }
+
+    /// Chèn bảng sau đoạn `afterIndex`.
+    private func docInsertTable(_ args: Args) throws -> [String: Any] {
+        let doc = try word(args)
+        let ps = try cachedParagraphs(args)
+        let ai = try args.int("afterIndex")
+        guard ps.indices.contains(ai) else { throw BridgeError("index", "đoạn \(ai) ngoài phạm vi") }
+        let table = try doc.insertTable(rows: try args.int("rows"), columns: try args.int("columns"), after: ps[ai])
+        return ["table": doc.tables.count - 1, "rows": table.rows.count,
+                "columns": table.rows.first?.count ?? 0]
+    }
+
+    /// Thêm danh sách: mọi mục chung một numId (một danh sách duy nhất).
+    private func docAppendList(_ args: Args) throws -> [String: Any] {
+        let doc = try word(args)
+        guard let format = NumberingFormat(rawValue: try args.string("format")) else {
+            throw BridgeError("args", "định dạng numbering không hỗ trợ")
+        }
+        guard let items = args.raw["items"] as? [String], !items.isEmpty else {
+            throw BridgeError("args", "cần 'items' (mảng chuỗi không rỗng)")
+        }
+        let firstIndex = doc.paragraphs.count
+        let added = try doc.appendList(items, format: format,
+                                       level: args.optInt("level") ?? 0,
+                                       style: args.optString("style"))
+        return ["firstIndex": firstIndex, "count": added.count]
+    }
+
+    /// Thêm section: `pageSize` {width, height, orientation?}, `margins` (lề nào vắng
+    /// thì lấy từ section hiện tại), `breakType` (mặc định nextPage).
+    private func docAddSection(_ args: Args) throws -> [String: Any] {
+        let doc = try word(args)
+        let ps = args.dict("pageSize")
+        var pageSize: SectionPageSize?
+        if !ps.isEmpty {
+            guard let w = (ps["width"] as? Int) ?? (ps["width"] as? Double).map(Int.init),
+                  let h = (ps["height"] as? Int) ?? (ps["height"] as? Double).map(Int.init) else {
+                throw BridgeError("args", "pageSize cần 'width' và 'height'")
+            }
+            let orient = SectionOrientation(rawValue: (ps["orientation"] as? String) ?? "portrait") ?? .portrait
+            pageSize = SectionPageSize(width: w, height: h, orientation: orient)
+        }
+        var margins: SectionMargins?
+        let m = args.dict("margins")
+        if !m.isEmpty {
+            let base = doc.sections.last?.margins
+            func v(_ key: String, _ def: Int) -> Int {
+                (m[key] as? Int) ?? (m[key] as? Double).map(Int.init) ?? def
+            }
+            margins = SectionMargins(
+                top: v("top", base?.top ?? 0), right: v("right", base?.right ?? 0),
+                bottom: v("bottom", base?.bottom ?? 0), left: v("left", base?.left ?? 0),
+                header: v("header", base?.header ?? 0), footer: v("footer", base?.footer ?? 0),
+                gutter: v("gutter", base?.gutter ?? 0))
+        }
+        let breakType = SectionBreakType(rawValue: args.optString("breakType") ?? "nextPage") ?? .nextPage
+        let section = try doc.addSection(pageSize: pageSize, margins: margins, breakType: breakType)
+        return ["index": section.index, "sections": doc.sections.count]
+    }
+
+    private func docComments(_ args: Args) throws -> [String: Any] {
+        return ["comments": try word(args).commentEntries.map { c in
+            ["id": c.id, "author": c.author, "date": Self.iso8601.string(from: c.date), "text": c.text]
+        }]
+    }
+
+    private func docReplaceTextWithRevision(_ args: Args) throws -> [String: Any] {
+        guard let rev = try revisionArg(args) else {
+            throw BridgeError("args", "cần 'revision' {author, date?}")
+        }
+        let n = try paragraph(args).replaceText(try args.string("find"),
+                                                with: try args.string("replace"), revision: rev)
+        return ["count": n]
+    }
+
+    /// Đặt định dạng run: `bold`/`italic`/`underline`/`color`/`fontSize` (chỉ áp
+    /// dụng khóa nào có mặt). Có `revision` {author, date?} thì ghi thành tracked
+    /// changes; không có thì đổi thẳng như `doc.setRunEffect`.
+    private func docSetRunFormat(_ args: Args) throws {
+        let p = try paragraph(args)
+        let ri = try args.int("run")
+        guard p.runs.indices.contains(ri) else { throw BridgeError("index", "run \(ri) ngoài phạm vi") }
+        let run = p.runs[ri]
+        if let rev = try revisionArg(args) {
+            if let b = args.optBool("bold") { run.setBold(b, revision: rev) }
+            if let i = args.optBool("italic") { run.setItalic(i, revision: rev) }
+            if let u = args.optBool("underline") { run.setUnderline(u, revision: rev) }
+            if args.raw.keys.contains("color") { run.setColor(args.raw["color"] as? String, revision: rev) }
+            if let s = args.optDouble("fontSize") { run.setFontSize(s, revision: rev) }
+        } else {
+            if let b = args.optBool("bold") { run.setBold(b) }
+            if let i = args.optBool("italic") { run.setItalic(i) }
+            if let u = args.optBool("underline") { run.setUnderline(u) }
+            if args.raw.keys.contains("color") { run.setColor(args.raw["color"] as? String) }
+            if let s = args.optDouble("fontSize") { run.setFontSize(s) }
+        }
     }
 
     private func docRead(_ args: Args) throws -> [String: Any] {
@@ -1789,6 +2169,28 @@ public final class OOXMLBridge {
     }
 
     // MARK: Slide
+
+    /// Thêm slide từ layout đầy đủ (GĐ D): `layoutIndex` (vị trí trong `slide.layouts`,
+    /// mặc định 0) hoặc `layout` (đường dẫn part, vd "/ppt/slideLayouts/slideLayout1.xml");
+    /// `index` = vị trí chèn (mặc định cuối).
+    private func slideAdd(_ args: Args) throws -> [String: Any] {
+        let deck = try presentation(args)
+        let layout: PartName
+        if let part = args.optString("layout") {
+            layout = PartName(part)
+        } else {
+            let layouts = deck.layouts
+            let li = args.optInt("layoutIndex") ?? 0
+            guard layouts.indices.contains(li) else {
+                throw BridgeError("index", "layout \(li) ngoài phạm vi")
+            }
+            layout = layouts[li].part
+        }
+        let at = args.optInt("index")
+        _ = try deck.addSlide(layout: layout, at: at)
+        let count = deck.slides.count
+        return ["index": at ?? count - 1, "slides": count]
+    }
 
     private func slideRead(_ args: Args) throws -> [String: Any] {
         let s = try slide(args)

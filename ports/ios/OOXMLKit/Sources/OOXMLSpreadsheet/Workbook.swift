@@ -103,6 +103,67 @@ public final class Workbook {
         }
     }
 
+    // MARK: Tạo mới từ trống (GĐ A soạn thảo)
+
+    /// Tạo workbook trống mới: một sheet "Sheet1", styles + theme tối thiểu theo ECMA-376.
+    /// Gói tạo ra lưu được bằng `save()` hiện có và mở lại được bằng chính thư viện.
+    /// `sharedStrings.xml` không có sẵn — được tạo khi ghi chuỗi đầu tiên (như Excel).
+    public static func new() throws -> Workbook {
+        let package = OPCPackage()
+        let workbookPart = PartName("/xl/workbook.xml")
+        let sheetPart = PartName("/xl/worksheets/sheet1.xml")
+        let stylesPart = PartName("/xl/styles.xml")
+        let themePart = PartName("/xl/theme/theme1.xml")
+        let corePart = PartName("/docProps/core.xml")
+        let appPart = PartName("/docProps/app.xml")
+
+        // Quan hệ trước để lấy đúng rId cho <sheet r:id="…"> trong workbook.xml.
+        let sheetRid = try package.relationships(of: workbookPart).add(.worksheet, to: sheetPart, reuseExisting: false)
+        try package.relationships(of: workbookPart).add(.styles, to: stylesPart, reuseExisting: false)
+        try package.relationships(of: workbookPart).add(.theme, to: themePart, reuseExisting: false)
+
+        let doc = try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <workbook xmlns="\(NS.s.primaryURI)" xmlns:r="\(NS.r.primaryURI)"><bookViews><workbookView/></bookViews><sheets><sheet name="Sheet1" sheetId="1" r:id="\(sheetRid)"/></sheets></workbook>
+        """)
+        package.setXML(doc, for: workbookPart, contentType: ContentType.workbook)
+
+        // Cùng mẫu sheet rỗng mà `addWorksheet(named:)` vẫn dùng.
+        let sheet = try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="\(NS.s.primaryURI)" xmlns:r="\(NS.r.primaryURI)"><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
+        """)
+        package.setXML(sheet, for: sheetPart, contentType: ContentType.worksheet)
+
+        package.setXML(try minimalStyles(), for: stylesPart, contentType: ContentType.spreadsheetStyles)
+        package.setXML(try BlankDocument.themeDocument(), for: themePart, contentType: ContentType.theme)
+        package.setXML(try BlankDocument.corePropertiesDocument(), for: corePart, contentType: ContentType.coreProperties)
+        package.setXML(try minimalAppProperties(), for: appPart, contentType: ContentType.extendedProperties)
+
+        let rootRels = try package.relationships(of: .root)
+        rootRels.add(.officeDocument, to: workbookPart)
+        rootRels.add(.coreProperties, to: corePart)
+        rootRels.add(.extendedProperties, to: appPart)
+
+        return try Workbook(package: package)
+    }
+
+    /// styles.xml tối thiểu chuẩn của Excel: 1 phông Calibri 11, 2 fill, 1 border, 1 xf + style Normal.
+    private static func minimalStyles() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <styleSheet xmlns="\(NS.s.primaryURI)"><fonts count="1"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>
+        """)
+    }
+
+    /// docProps/app.xml với TitlesOfParts/HeadingPairs cho 1 sheet — để `updateAppTitles` giữ đúng khi thêm/đổi tên sheet.
+    private static func minimalAppProperties() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>1</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector size="1" baseType="lpstr"><vt:lpstr>Sheet1</vt:lpstr></vt:vector></TitlesOfParts><AppVersion>16.0300</AppVersion></Properties>
+        """)
+    }
+
     // MARK: Sheet
 
     private var sheetsElement: XElement? { document.root.firstChild(NS.s, "sheets") }
@@ -342,10 +403,18 @@ public final class Workbook {
             throw SpreadsheetError.duplicateSheetName(name)
         }
         let part = package.uniquePartName(prefix: workbookPart.directory + "/worksheets/sheet", ext: "xml")
-        let rootNS = NS.s.primaryURI
+        // GĐ C: sheet mới dùng đúng namespace của workbook gốc (Strict giữ Strict,
+        // Transitional giữ Transitional) thay vì luôn Transitional. `namespaceURI`
+        // của root chính là URI s của workbook; r lấy theo tiền tố đã khai báo
+        // (namespaceURI(forPrefix:) cần nil cho namespace mặc định, không phải "").
+        let rootNS = document.root.namespaceURI ?? NS.s.primaryURI
+        let rNS: String = {
+            guard let p = document.root.prefix(for: NS.r) else { return NS.r.primaryURI }
+            return document.root.namespaceURI(forPrefix: p.isEmpty ? nil : p) ?? NS.r.primaryURI
+        }()
         let doc = try XDocument(string: """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <worksheet xmlns="\(rootNS)" xmlns:r="\(NS.r.primaryURI)"><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
+        <worksheet xmlns="\(rootNS)" xmlns:r="\(rNS)"><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
         """)
         package.setXML(doc, for: part, contentType: ContentType.worksheet)
         let rid = try package.relationships(of: workbookPart).add(.worksheet, to: part, reuseExisting: false)
