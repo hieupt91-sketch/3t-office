@@ -18,6 +18,16 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         return e.value(sheet: "Sheet1", at: "Z99")
     }
 
+    /// So sánh kết quả số với sai số cho phép (cho YEARFRAC và các giá trị thập phân lặp).
+    func numNear(_ formula: String, _ expected: Double, accuracy: Double = 1e-12, _ message: String = "") {
+        let v = calc(formula)
+        if case .number(let d) = v {
+            XCTAssertEqual(d, expected, accuracy: accuracy, message)
+        } else {
+            XCTFail("\(formula) phải là số, nhận \(v)")
+        }
+    }
+
     /// Bảng dữ liệu dùng chung cho tra cứu/điều kiện.
     var data: [String: CellValue] {
         [
@@ -425,6 +435,139 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("DATEDIF(\(s0),\(e0))"), err("#VALUE!"))
         XCTAssertEqual(calc("DATEDIF(\"abc\",\(e0),\"D\")"), err("#VALUE!"))
         XCTAssertEqual(calc("DATEDIF(#N/A,\(e0),\"D\")"), err("#N/A"))
+    }
+
+    // MARK: Ngày giờ còn lại (M7 lát 48)
+
+    func testTimeHourMinuteSecond() {
+        XCTAssertEqual(calc("TIME(12,0,0)"), n(0.5))
+        XCTAssertEqual(calc("TIME(0,0,0)"), n(0))
+        XCTAssertEqual(calc("TIME(23,59,59)"), n(86399.0 / 86400.0))
+        XCTAssertEqual(calc("TIME(25,0,0)"), n(3600.0 / 86400.0), "25 giờ cuộn sang 1:00")
+        XCTAssertEqual(calc("TIME(0,90,0)"), n(5400.0 / 86400.0), "90 phút = 1:30")
+        XCTAssertEqual(calc("TIME(1.9,0,0)"), n(3600.0 / 86400.0), "cắt về nguyên")
+        XCTAssertEqual(calc("TIME(32767,32767,32767)"), n(36787.0 / 86400.0), "cuộn: 10:13:07")
+        XCTAssertEqual(calc("TIME(-1,0,0)"), err("#NUM!"))
+        XCTAssertEqual(calc("TIME(32768,0,0)"), err("#NUM!"))
+        XCTAssertEqual(calc("TIME(12,0)"), err("#VALUE!"))
+        XCTAssertEqual(calc("TIME(\"x\",0,0)"), err("#VALUE!"))
+        XCTAssertEqual(calc("TIME(#N/A,0,0)"), err("#N/A"))
+        XCTAssertEqual(calc("HOUR(TIME(18,30,15))"), n(18))
+        XCTAssertEqual(calc("MINUTE(TIME(18,30,15))"), n(30))
+        XCTAssertEqual(calc("SECOND(TIME(18,30,15))"), n(15))
+        XCTAssertEqual(calc("HOUR(45306.5)"), n(12))
+        XCTAssertEqual(calc("MINUTE(45306.5)"), n(0))
+        XCTAssertEqual(calc("SECOND(45306.5)"), n(0))
+        XCTAssertEqual(calc("HOUR(DATE(2024,1,15)+TIME(23,59,59))"), n(23))
+        XCTAssertEqual(calc("MINUTE(DATE(2024,1,15)+TIME(23,59,59))"), n(59))
+        XCTAssertEqual(calc("SECOND(DATE(2024,1,15)+TIME(23,59,59))"), n(59), "bù sai số nhị phân của serial")
+        XCTAssertEqual(calc("SECOND(0.999988425925926)"), n(59), "literal 23:59:59")
+        XCTAssertEqual(calc("HOUR(\"13:30\")"), n(13))
+        XCTAssertEqual(calc("MINUTE(\"13:30\")"), n(30))
+        XCTAssertEqual(calc("SECOND(\"13:30:45\")"), n(45))
+        XCTAssertEqual(calc("HOUR(\"25:00\")"), n(1), "25:00 cuộn về 1:00")
+        XCTAssertEqual(calc("HOUR(0)"), n(0))
+        XCTAssertEqual(calc("HOUR(TRUE)"), n(0), "TRUE → serial 1 → 0:00")
+        XCTAssertEqual(calc("HOUR(0.75)"), n(18))
+        XCTAssertEqual(calc("MINUTE(0.75)"), n(0))
+        XCTAssertEqual(calc("HOUR(-1)"), err("#NUM!"))
+        XCTAssertEqual(calc("HOUR(\"abc\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("HOUR(#REF!)"), err("#REF!"))
+        XCTAssertEqual(calc("HOUR()"), err("#VALUE!"))
+    }
+
+    func testDateValueTimeValue() {
+        // Golden Excel 2016 (tests/functions/golden-batch4-misc.json).
+        XCTAssertEqual(calc("DATEVALUE(\"1/2/2024\")"), n(45323), "d/m/yyyy")
+        XCTAssertEqual(calc("DATEVALUE(\"2024-03-05\")"), n(45356))
+        XCTAssertEqual(calc("DATEVALUE(\"5 March 2024\")"), n(45356))
+        XCTAssertEqual(calc("DATEVALUE(\"March 5, 2024\")"), n(45356))
+        XCTAssertEqual(calc("DATEVALUE(\"31/12/2023\")"), n(45291), "ngày 31 chỉ đọc được d/m")
+        XCTAssertEqual(calc("DATEVALUE(\"12/31/2023\")"), n(45291), "dự phòng m/d khi tháng > 12")
+        XCTAssertEqual(calc("DATEVALUE(\"2024-03-05 08:15\")"), n(45356), "bỏ phần giờ")
+        XCTAssertEqual(calc("DATEVALUE(\"31/02/2024\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("DATEVALUE(\"abc\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("DATEVALUE(\"13:30\")"), err("#VALUE!"), "chỉ có giờ")
+        XCTAssertEqual(calc("DATEVALUE(45356)"), err("#VALUE!"), "chỉ nhận chuỗi")
+        XCTAssertEqual(calc("DATEVALUE()"), err("#VALUE!"))
+        XCTAssertEqual(calc("TIMEVALUE(\"6:30 PM\")"), n(66600.0 / 86400.0))
+        XCTAssertEqual(calc("TIMEVALUE(\"18:30:15\")"), n(66615.0 / 86400.0))
+        XCTAssertEqual(calc("TIMEVALUE(\"12:00 AM\")"), n(0))
+        XCTAssertEqual(calc("TIMEVALUE(\"2024-03-05 08:15\")"), n(0.34375), "bỏ phần ngày")
+        XCTAssertEqual(calc("TIMEVALUE(\"25:00\")"), n(3600.0 / 86400.0), "25:00 cuộn về 1:00")
+        XCTAssertEqual(calc("TIMEVALUE(\"48:30\")"), n(1800.0 / 86400.0), "48:30 cuộn về 0:30")
+        XCTAssertEqual(calc("TIMEVALUE(\"10000:00\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("TIMEVALUE(\"23:59:60\")"), n(0), "giây 60 cuộn sang 0:00")
+        XCTAssertEqual(calc("TIMEVALUE(\"abc\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("TIMEVALUE(0.5)"), err("#VALUE!"), "chỉ nhận chuỗi")
+        XCTAssertEqual(calc("TIMEVALUE(\"12:30\")"), n(45000.0 / 86400.0))
+        // Phân tích ngày mở rộng cũng sửa YEAR/VALUE cho cùng chuỗi.
+        XCTAssertEqual(calc("VALUE(\"1/2/2024\")"), n(45323))
+        XCTAssertEqual(calc("YEAR(\"1/2/2024\")"), n(2024))
+        XCTAssertEqual(calc("YEAR(\"5 March 2024\")"), n(2024))
+    }
+
+    func testDays() {
+        XCTAssertEqual(calc("DAYS(\"2024-03-10\",\"2024-01-15\")"), n(55))
+        XCTAssertEqual(calc("DAYS(DATE(2024,1,15),DATE(2024,1,15))"), n(0))
+        XCTAssertEqual(calc("DAYS(DATE(2024,1,15),DATE(2024,3,10))"), n(-55), "âm được")
+        XCTAssertEqual(calc("DAYS(45307.9,45306.1)"), n(1), "cắt phần giờ từng đầu")
+        XCTAssertEqual(calc("DAYS(\"abc\",\"2024-01-15\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("DAYS(45306)"), err("#VALUE!"))
+        XCTAssertEqual(calc("DAYS(#N/A,45306)"), err("#N/A"))
+    }
+
+    func testDays360() {
+        // Golden Excel 2016 (tests/functions/golden-batch4-misc.json).
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,31),DATE(2024,3,1))"), n(31))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,31),DATE(2024,3,1),TRUE)"), n(31))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,2,29),DATE(2024,3,31))"), n(30))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,2,29),DATE(2024,3,31),TRUE)"), n(31))
+        XCTAssertEqual(calc("DAYS360(DATE(2023,2,28),DATE(2023,12,31))"), n(300))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,5,31),DATE(2024,1,15))"), n(-135))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,1),DATE(2025,1,1))"), n(360))
+        // Quy tắc tháng 2 của phương pháp Mỹ (Microsoft Learn 30/360 US).
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,15),DATE(2024,2,29))"), n(46), "cuối tháng 2 & start < 30 → mùng 1 tháng sau")
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,15),DATE(2024,2,29),TRUE)"), n(44), "châu Âu: không có quy tắc tháng 2")
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,30),DATE(2024,2,29))"), n(29), "start = 30 → cuối tháng 2 giữ nguyên")
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,31),DATE(2024,12,31))"), n(330))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,31),DATE(2024,12,31),TRUE)"), n(330))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,15),DATE(2024,2,29),2)"), err("#NUM!"))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,15),DATE(2024,2,29),\"x\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("DAYS360(\"abc\",DATE(2024,1,15))"), err("#VALUE!"))
+        XCTAssertEqual(calc("DAYS360(DATE(2024,1,15))"), err("#VALUE!"))
+    }
+
+    func testYearfrac() {
+        numNear("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10),0)", 55.0 / 360.0)
+        numNear("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10),1)", 55.0 / 366.0, accuracy: 1e-12, "actual/actual, 2024 nhuận")
+        numNear("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10),2)", 55.0 / 360.0)
+        numNear("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10),3)", 55.0 / 365.0)
+        numNear("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10),4)", 55.0 / 360.0)
+        numNear("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10))", 55.0 / 360.0, accuracy: 1e-12, "mặc định basis 0")
+        numNear("YEARFRAC(DATE(2024,1,1),DATE(2025,1,1))", 1.0)
+        numNear("YEARFRAC(DATE(2023,6,1),DATE(2025,6,1),1)", 2.0, accuracy: 1e-12, "qua 2 năm, có năm nhuận")
+        numNear("YEARFRAC(DATE(2024,2,28),DATE(2024,3,1),1)", 2.0 / 366.0)
+        numNear("YEARFRAC(DATE(2023,2,28),DATE(2023,3,1),1)", 1.0 / 365.0)
+        numNear("YEARFRAC(DATE(2024,3,10),DATE(2024,1,15),1)", -55.0 / 366.0, accuracy: 1e-12, "đảo ngày → âm")
+        numNear("YEARFRAC(DATE(9999,12,30),DATE(9999,12,31),1)", 1.0 / 365.0, accuracy: 1e-12, "sát serial tối đa")
+        XCTAssertEqual(calc("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10),5)"), err("#NUM!"))
+        XCTAssertEqual(calc("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10),1.5)"), err("#NUM!"))
+        XCTAssertEqual(calc("YEARFRAC(DATE(2024,1,15),DATE(2024,3,10),\"x\")"), err("#VALUE!"))
+        XCTAssertEqual(calc("YEARFRAC(DATE(2024,1,15))"), err("#VALUE!"))
+    }
+
+    func testIsoWeeknum() {
+        // Golden Excel 2016 (tests/functions/golden-batch4-misc.json).
+        XCTAssertEqual(calc("ISOWEEKNUM(DATE(2024,12,30))"), n(1))
+        XCTAssertEqual(calc("ISOWEEKNUM(DATE(2024,1,1))"), n(1))
+        XCTAssertEqual(calc("ISOWEEKNUM(DATE(2021,1,3))"), n(53))
+        XCTAssertEqual(calc("ISOWEEKNUM(DATE(2020,12,31))"), n(53))
+        XCTAssertEqual(calc("ISOWEEKNUM(DATE(2019,12,29))"), n(52))
+        XCTAssertEqual(calc("ISOWEEKNUM(DATE(2019,12,30))"), n(1), "thứ Hai 30/12/2019 thuộc tuần 1 của 2020")
+        XCTAssertEqual(calc("ISOWEEKNUM(DATE(2024,1,15))"), n(3))
+        XCTAssertEqual(calc("ISOWEEKNUM(0)"), err("#NUM!"))
+        XCTAssertEqual(calc("ISOWEEKNUM(\"abc\")"), err("#VALUE!"))
     }
 
     // MARK: Toán

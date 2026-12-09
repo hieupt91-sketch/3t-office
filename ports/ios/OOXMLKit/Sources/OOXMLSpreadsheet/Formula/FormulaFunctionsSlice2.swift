@@ -105,6 +105,15 @@ extension FormulaEvaluator {
         case "WEEKNUM": return try weeknum(a)
         case "NETWORKDAYS": return try networkdays(a)
         case "WORKDAY": return try workday(a)
+        // Ngày giờ (M7 lát 48, INBOX-MAC #17)
+        case "TIME": return try timeFn(a)
+        case "HOUR", "MINUTE", "SECOND": return try hms(name, a)
+        case "DATEVALUE": return try dateValue(a)
+        case "TIMEVALUE": return try timeValue(a)
+        case "DAYS": return try days(a)
+        case "DAYS360": return try days360(a)
+        case "YEARFRAC": return try yearfrac(a)
+        case "ISOWEEKNUM": return try isoWeeknum(a)
         // Toán
         case "ROUNDUP", "ROUNDDOWN": return try roundDir(name == "ROUNDUP", a)
         case "MROUND": return try mround(a)
@@ -1341,6 +1350,183 @@ extension FormulaEvaluator {
             if isWorkday(d, holidays) { remaining -= 1 }
         }
         return .number(Double(d))
+    }
+
+    /// Serial ngày/giờ (có phần thập phân) cho HOUR/MINUTE/SECOND: số, chuỗi ngày/giờ,
+    /// TRUE/FALSE → 1/0; âm hoặc ≥ 2958466 → #NUM!; chuỗi không phải ngày/giờ → #VALUE!.
+    private func serialArg(_ e: FormulaExpr) throws -> Double {
+        let v = try sc(e)
+        var d: Double
+        if case .string(let s) = v {
+            guard let p = ExcelDate.parse(s) else { throw fail(FormulaErrors.value) }
+            d = p
+        } else {
+            guard let n = number(v) else { throw fail(FormulaErrors.value) }
+            d = n
+        }
+        guard d >= 0, d < 2_958_466 else { throw fail(FormulaErrors.num) }
+        return d
+    }
+
+    /// Tách giờ/phút/giây từ serial. Cộng epsilon 1e-4 s để bù sai số nhị phân của
+    /// serial Double (tới ~2e-5 s ở serial tối đa; NOW() có độ phân giải ms nên không
+    /// bị lật sai), rồi kẹp tổng số giây về [0, 86399].
+    private func timeParts(_ serial: Double) -> (h: Int, m: Int, s: Int) {
+        let frac = serial - serial.rounded(.down)
+        var total = Int((frac * 86400 + 1e-4).rounded(.down))
+        if total >= 86400 { total = 86399 }
+        if total < 0 { total = 0 }
+        return (total / 3600, (total % 3600) / 60, total % 60)
+    }
+
+    /// M7: TIME(hour, minute, second): mỗi đối số cắt về nguyên, phải 0...32767
+    /// (ngoài miền → #NUM!); tổng số giây cuộn theo ngày (TIME(25,0,0) = 1:00).
+    private func timeFn(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 3...3)
+        var parts: [Int] = []
+        for e in a {
+            let t = Int(try nm(e).rounded(.towardZero))
+            guard (0...32767).contains(t) else { throw fail(FormulaErrors.num) }
+            parts.append(t)
+        }
+        let total = parts[0] * 3600 + parts[1] * 60 + parts[2]
+        return .number(Double(total % 86400) / 86400)
+    }
+
+    /// M7: HOUR / MINUTE / SECOND(serial): thành phần giờ của serial (chuỗi ngày/giờ
+    /// cũng được); serial âm → #NUM!.
+    private func hms(_ name: String, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let p = timeParts(try serialArg(a[0]))
+        return .number(Double(name == "HOUR" ? p.h : (name == "MINUTE" ? p.m : p.s)))
+    }
+
+    /// M7: DATEVALUE(text): chuỗi ngày → serial nguyên (bỏ phần giờ nếu có);
+    /// chỉ nhận chuỗi (số/bool → #VALUE!), chuỗi chỉ có giờ → #VALUE!.
+    private func dateValue(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let v = try sc(a[0])
+        guard case .string(let s) = v, let p = ExcelDate.parse(s), p >= 1 else {
+            throw fail(FormulaErrors.value)
+        }
+        return .number(Double(Int(p.rounded(.down))))
+    }
+
+    /// M7: TIMEVALUE(text): chuỗi giờ/ngày-giờ → phần thập phân trong ngày
+    /// (bỏ phần ngày nếu có); chỉ nhận chuỗi, chuỗi không phải giờ/ngày → #VALUE!.
+    private func timeValue(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let v = try sc(a[0])
+        guard case .string(let s) = v, let p = ExcelDate.parse(s) else {
+            throw fail(FormulaErrors.value)
+        }
+        return .number(p - p.rounded(.down))
+    }
+
+    /// M7: DAYS(end, start): hiệu serial đã cắt phần giờ (âm được, khác DATEDIF).
+    private func days(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        return .number(Double(try dateArg(a[0]) - dateArg(a[1])))
+    }
+
+    /// Số ngày theo quy ước 30/360. US (method FALSE): ngày 31 → 30; ngày cuối tháng 2
+    /// của start → 30; end là 31 hoặc cuối tháng 2 mà start < 30 → mùng 1 tháng sau,
+    /// còn start = 30 thì end 31 → 30. Châu Âu (method TRUE): chỉ 31 → 30 hai đầu.
+    /// (Theo tài liệu Microsoft Learn; engine JS của repo lược bỏ quy tắc tháng 2 của US.)
+    private static func days360Value(start: ExcelDate.Civil, end: ExcelDate.Civil, european: Bool) -> Int {
+        func lastDayOfFeb(_ c: ExcelDate.Civil) -> Bool {
+            c.month == 2 && (c.day == ExcelDate.daysInMonth(c.year, 2) || (c.year == 1900 && c.day == 29))
+        }
+        var (y1, m1, d1) = (start.year, start.month, start.day)
+        var (y2, m2, d2) = (end.year, end.month, end.day)
+        if european {
+            if d1 == 31 { d1 = 30 }
+            if d2 == 31 { d2 = 30 }
+        } else {
+            if lastDayOfFeb(start) { d1 = 30 } else if d1 == 31 { d1 = 30 }
+            if lastDayOfFeb(end) {
+                if d1 < 30 {
+                    d2 = 1; m2 += 1
+                    if m2 > 12 { m2 = 1; y2 += 1 }
+                }
+            } else if d2 == 31 {
+                if d1 < 30 {
+                    d2 = 1; m2 += 1
+                    if m2 > 12 { m2 = 1; y2 += 1 }
+                } else { d2 = 30 }
+            }
+        }
+        return (y2 - y1) * 360 + (m2 - m1) * 30 + (d2 - d1)
+    }
+
+    /// M7: DAYS360(start, end, [method]): method TRUE/1 = châu Âu, FALSE/0 = Mỹ
+    /// (mặc định); số khác 0/1 → #NUM!, chuỗi không phải TRUE/FALSE → #VALUE!.
+    private func days360(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...3)
+        let s = try dateArg(a[0]), e = try dateArg(a[1])
+        var european = false
+        if a.count == 3 {
+            let v = try sc(a[2])
+            if case .string = v {
+                guard let b = bool(v) else { throw fail(FormulaErrors.value) }
+                european = b
+            } else if let n = number(v) {
+                guard n == 0 || n == 1 else { throw fail(FormulaErrors.num) }
+                european = n == 1
+            } else {
+                throw fail(FormulaErrors.value)
+            }
+        }
+        guard let cs = ExcelDate.civil(fromSerial: s), let ce = ExcelDate.civil(fromSerial: e) else {
+            throw fail(FormulaErrors.num)
+        }
+        return .number(Double(Self.days360Value(start: cs, end: ce, european: european)))
+    }
+
+    /// M7: YEARFRAC(start, end, [basis]): 0 = 30/360 Mỹ, 1 = actual/actual,
+    /// 2 = actual/360, 3 = actual/365, 4 = 30/360 châu Âu. Basis ngoài 0...4 hoặc
+    /// không nguyên → #NUM!. Đảo ngày → âm (quy ước của engine JS trong repo).
+    private func yearfrac(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...3)
+        let s = try dateArg(a[0]), e = try dateArg(a[1])
+        var basis = 0
+        if a.count == 3 {
+            let b = try nm(a[2])
+            basis = Int(b.rounded(.towardZero))
+            guard (0...4).contains(basis), b == Double(basis) else { throw fail(FormulaErrors.num) }
+        }
+        switch basis {
+        case 2: return .number(Double(e - s) / 360)
+        case 3: return .number(Double(e - s) / 365)
+        case 1:
+            let dir = s <= e ? 1.0 : -1.0
+            let lo = min(s, e), hi = max(s, e)
+            var frac = 0.0, cursor = lo
+            while cursor < hi {
+                guard let cc = ExcelDate.civil(fromSerial: cursor) else {
+                    throw fail(FormulaErrors.num)
+                }
+                // Jan 1 năm sau; ở năm 9999 thì serial vượt miền → lấy hi làm cuối đoạn.
+                let nextJan1 = ExcelDate.serial(year: cc.year + 1, month: 1, day: 1) ?? hi
+                let segEnd = min(nextJan1, hi)
+                let yearLen = ExcelDate.isLeap(cc.year) ? 366.0 : 365.0
+                frac += Double(segEnd - cursor) / yearLen
+                cursor = segEnd
+            }
+            return .number(frac * dir)
+        default:
+            guard let cs = ExcelDate.civil(fromSerial: s), let ce = ExcelDate.civil(fromSerial: e) else {
+                throw fail(FormulaErrors.num)
+            }
+            return .number(Double(Self.days360Value(start: cs, end: ce, european: basis == 4)) / 360)
+        }
+    }
+
+    /// M7: ISOWEEKNUM(date): tuần ISO 8601 (tuần 1 chứa thứ Năm đầu tiên) — dùng
+    /// chung nhánh loại 21 của WEEKNUM; serial 0 → #NUM!.
+    private func isoWeeknum(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        return try weeknum([a[0], .number(21)])
     }
 
     // MARK: Toán
