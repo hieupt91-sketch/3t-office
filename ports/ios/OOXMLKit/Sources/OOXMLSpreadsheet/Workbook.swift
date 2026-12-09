@@ -339,8 +339,14 @@ public final class Workbook {
         guard !text.isEmpty else {
             throw SpreadsheetError.invalidDefinedName("công thức của tên \"\(key)\" đang trống")
         }
-        guard (try? FormulaParser.parse(text)) != nil else {
+        guard let expr = try? FormulaParser.parse(text) else {
             throw SpreadsheetError.invalidDefinedName("không phân tích được công thức \"\(text)\" của tên \"\(key)\"")
+        }
+        // M7 lát 32: tham chiếu tới workbook ngoài (`[Sách.xlsx]Sheet!A1`) chưa hỗ trợ —
+        // tên sheet Excel không chứa `[` nên mọi sheet có `[` đều là workbook ngoài.
+        // (Chỉ xét tham chiếu ô/vùng đã phân tích, không xét chuỗi hằng như "a[b".)
+        if let ext = expr.references.compactMap({ $0.sheet }).first(where: { $0.contains("[") }) {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(key)\" tham chiếu tới workbook ngoài \"\(ext)\" — chưa hỗ trợ")
         }
         let localIndex = try localSheetIndex(for: localSheet)
         let dns = document.root.firstChild(NS.s, "definedNames") ?? {
