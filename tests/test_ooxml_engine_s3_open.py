@@ -51,12 +51,12 @@ def fake_engine_script(tmp_path: Path) -> Path:
             with open(marker, "w") as fh:
                 fh.write("started")
         sheets = [
-            {"name": "Bang1", "state": "visible", "kind": "sheet"},
-            {"name": "An", "state": "hidden", "kind": "sheet"},
-            {"name": "Bang2", "state": "visible", "kind": "sheet"},
+            {"name": "Bang1", "state": "visible", "kind": "worksheet"},
+            {"name": "An", "state": "hidden", "kind": "worksheet"},
+            {"name": "Bang2", "state": "visible", "kind": "worksheet"},
         ]
         if mode == "no_visible":
-            sheets = [{"name": "An", "state": "hidden", "kind": "sheet"}]
+            sheets = [{"name": "An", "state": "hidden", "kind": "worksheet"}]
         if mode == "empty":
             sheets = []
         for line in sys.stdin:
