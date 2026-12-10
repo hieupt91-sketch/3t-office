@@ -1485,6 +1485,95 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("IMTANH(\"1+i\")"), s("1.08392332733869+0.271752585319512i"))
     }
 
+    // MARK: CONVERT (M7 lát 55) — 49 ca golden batch 6 + tiền tố/lỗi
+
+    func testConvert() {
+        // Khối lượng
+        numNear("CONVERT(1,\"lbm\",\"kg\")", 0.45359237, accuracy: 1e-9)
+        numNear("CONVERT(1,\"kg\",\"lbm\")", 2.2046226218487757, accuracy: 1e-9)
+        numNear("CONVERT(1,\"stone\",\"lbm\")", 13.999999999999998, accuracy: 1e-9)
+        numNear("CONVERT(5,\"kg\",\"g\")", 5000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"g\",\"mg\")", 1000, accuracy: 1e-9)
+        // Nhiệt độ (đổi qua K)
+        numNear("CONVERT(68,\"F\",\"C\")", 20, accuracy: 1e-9)
+        numNear("CONVERT(100,\"C\",\"F\")", 212, accuracy: 1e-9)
+        numNear("CONVERT(0,\"C\",\"K\")", 273.15, accuracy: 1e-9)
+        numNear("CONVERT(1,\"C\",\"F\")", 33.8, accuracy: 1e-9)
+        numNear("CONVERT(37,\"C\",\"K\")", 310.15, accuracy: 1e-9)
+        numNear("CONVERT(98.6,\"F\",\"K\")", 310.15, accuracy: 1e-9)
+        numNear("CONVERT(100,\"Rank\",\"K\")", 55.55555555555556, accuracy: 1e-9)
+        numNear("CONVERT(1,\"K\",\"F\")", -457.87, accuracy: 1e-9)
+        numNear("CONVERT(0,\"C\",\"F\")", 32, accuracy: 1e-9)
+        // Khoảng cách
+        numNear("CONVERT(1,\"mi\",\"km\")", 1.609344, accuracy: 1e-9)
+        numNear("CONVERT(5,\"ft\",\"m\")", 1.524, accuracy: 1e-9)
+        numNear("CONVERT(1,\"km\",\"m\")", 1000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"mm\",\"cm\")", 0.1, accuracy: 1e-9)
+        numNear("CONVERT(1,\"nm\",\"m\")", 1e-9, accuracy: 1e-15)
+        numNear("CONVERT(1,\"yd\",\"in\")", 36, accuracy: 1e-9)
+        numNear("CONVERT(1,\"Nmi\",\"m\")", 1852, accuracy: 1e-9)
+        // Thời gian
+        numNear("CONVERT(1,\"hr\",\"mn\")", 60, accuracy: 1e-9)
+        numNear("CONVERT(1,\"day\",\"sec\")", 86400, accuracy: 1e-9)
+        numNear("CONVERT(1,\"yr\",\"day\")", 365.25, accuracy: 1e-9)
+        // Áp suất
+        numNear("CONVERT(1,\"atm\",\"Pa\")", 101325, accuracy: 1e-9)
+        numNear("CONVERT(1,\"atm\",\"mmHg\")", 760.0021001785152, accuracy: 1e-9)
+        numNear("CONVERT(1,\"mmHg\",\"Pa\")", 133.322, accuracy: 1e-9)
+        numNear("CONVERT(1,\"Torr\",\"Pa\")", 133.32236842105263, accuracy: 1e-9)
+        numNear("CONVERT(1,\"atm\",\"Torr\")", 760, accuracy: 1e-9)
+        // Lực / năng lượng / công suất
+        numNear("CONVERT(1,\"N\",\"lbf\")", 0.22480894309971047, accuracy: 1e-9)
+        numNear("CONVERT(1,\"J\",\"cal\")", 0.23884589662749595, accuracy: 1e-9)
+        numNear("CONVERT(1,\"cal\",\"J\")", 4.1868, accuracy: 1e-9)
+        numNear("CONVERT(1,\"eV\",\"J\")", 1.602176487e-19, accuracy: 1e-25)
+        numNear("CONVERT(1,\"HP\",\"W\")", 745.6998715822702, accuracy: 1e-9)
+        numNear("CONVERT(1,\"GW\",\"W\")", 1000000000, accuracy: 1e-9)
+        // Thể tích
+        numNear("CONVERT(1,\"gal\",\"l\")", 3.785411784, accuracy: 1e-9)
+        numNear("CONVERT(1,\"l\",\"gal\")", 0.26417205235814845, accuracy: 1e-9)
+        numNear("CONVERT(1,\"m3\",\"l\")", 1000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"ft3\",\"l\")", 28.316846592, accuracy: 1e-9)
+        numNear("CONVERT(1,\"in3\",\"cm3\")", 16.387064, accuracy: 1e-9)
+        // Diện tích
+        numNear("CONVERT(1,\"in2\",\"cm2\")", 6.4516, accuracy: 1e-9)
+        numNear("CONVERT(1,\"mi2\",\"km2\")", 2.589988110336, accuracy: 1e-9)
+        numNear("CONVERT(1,\"ha\",\"m2\")", 10000, accuracy: 1e-9)
+        // Thông tin
+        numNear("CONVERT(1,\"kbyte\",\"byte\")", 1000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"kibyte\",\"byte\")", 1024, accuracy: 1e-9)
+        numNear("CONVERT(1,\"Mbit\",\"kbit\")", 1000, accuracy: 1e-9)
+        // Tốc độ / từ trường
+        numNear("CONVERT(1,\"mph\",\"m/s\")", 0.44704, accuracy: 1e-9)
+        numNear("CONVERT(1,\"kn\",\"m/s\")", 0.5144444444444445, accuracy: 1e-9)
+        numNear("CONVERT(1,\"T\",\"ga\")", 10000, accuracy: 1e-9)
+        // Tiền tố SI/nhị phân + đơn vị mũ (ngoài 49 ca golden)
+        numNear("CONVERT(1,\"cm\",\"m\")", 0.01, accuracy: 1e-9)
+        numNear("CONVERT(1,\"mm\",\"m\")", 0.001, accuracy: 1e-9)
+        numNear("CONVERT(1,\"mg\",\"g\")", 0.001, accuracy: 1e-9)
+        numNear("CONVERT(1,\"kW\",\"W\")", 1000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"MW\",\"W\")", 1000000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"ms\",\"sec\")", 0.001, accuracy: 1e-9)
+        numNear("CONVERT(1,\"Mbyte\",\"byte\")", 1000000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"Mibyte\",\"byte\")", 1048576, accuracy: 1e-9)
+        numNear("CONVERT(1,\"cm2\",\"m2\")", 0.0001, accuracy: 1e-9)
+        numNear("CONVERT(1,\"km2\",\"m2\")", 1000000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"cm3\",\"l\")", 0.001, accuracy: 1e-9)
+        numNear("CONVERT(1,\"km3\",\"l\")", 1000000000000, accuracy: 1e-9)
+        numNear("CONVERT(1,\"daL\",\"l\")", 10, accuracy: 1e-9)
+        numNear("CONVERT(5,\"m\",\"m\")", 5, accuracy: 1e-9)
+        // psi: thêm ngoài bảng JS (Excel có); 1 psi = 1 lbf/in², tính từ hằng lbf/in²
+        numNear("CONVERT(1,\"psi\",\"Pa\")", 6894.757293168361, accuracy: 1e-6)
+        // Lỗi: khác nhóm, đơn vị lạ, sai số đối số, giá trị không phải số
+        XCTAssertEqual(calc("CONVERT(1,\"m\",\"kg\")"), err("#N/A"), "khác nhóm")
+        XCTAssertEqual(calc("CONVERT(1,\"xyz\",\"m\")"), err("#N/A"), "đơn vị lạ")
+        XCTAssertEqual(calc("CONVERT(1,\"C\",\"m\")"), err("#N/A"), "nhiệt độ sang khoảng cách")
+        XCTAssertEqual(calc("CONVERT(1,\"psi\",\"m\")"), err("#N/A"), "áp suất sang khoảng cách")
+        XCTAssertEqual(calc("CONVERT(1,\"m\")"), err("#VALUE!"), "thiếu đối số")
+        XCTAssertEqual(calc("CONVERT(\"abc\",\"m\",\"km\")"), err("#VALUE!"), "giá trị không phải số")
+        XCTAssertEqual(calc("CONVERT(1,\"m\",\"km\",\"x\")"), err("#VALUE!"), "thừa đối số")
+    }
+
     /// E-3: định dạng số nâng cao của TEXT (giá trị khớp LibreOffice 24.2 trong bộ oracle, Excel cùng kết quả).
     func testTextAdvancedNumberFormats() {
         XCTAssertEqual(calc("TEXT(1234567,\"#,##0,\")"), s("1,235"), "dấu phẩy cuối chia 1000")

@@ -199,6 +199,8 @@ extension FormulaEvaluator {
         case "IMPOWER": return try imPower(a)
         case "IMSIN", "IMCOS", "IMTAN", "IMSINH", "IMCOSH", "IMTANH",
              "IMSEC", "IMCSC", "IMCOT", "IMSECH", "IMCSCH": return try imTrig(name, a)
+        // Đổi đơn vị (M7 lát 55, INBOX-MAC #17)
+        case "CONVERT": return try convertFn(a)
         // Thống kê thứ tự
         case "MEDIAN": return try median(a)
         case "LARGE", "SMALL": return try largeSmall(name == "LARGE", a)
@@ -3609,5 +3611,202 @@ extension FormulaEvaluator {
             switch v { case .number, .empty: return 0; case .string: return 1; case .bool: return 2; case .error: return 3 }
         }
         return k(a) == k(b)
+    }
+
+    // MARK: CONVERT (M7 lát 55, INBOX-MAC #17) — đổi đơn vị đo/lượng.
+    // Bảng đơn vị + tiền tố port trung thực từ engine JS của repo
+    // (apps/sheet/formula-functions-engineering.js, EXCEL-E1c), đối chiếu
+    // golden Excel 2016 batch 6 (49 ca). Đơn vị lạ hoặc khác nhóm → #N/A.
+
+    /// Một đơn vị CONVERT: nhóm + hệ số về đơn vị cơ sở của nhóm.
+    private struct ConvertUnit {
+        let group: String
+        let factor: Double
+        let prefix: Bool  // cho phép tiền tố SI (vd km = k + m)
+        let binary: Bool  // cho phép tiền tố nhị phân (chỉ information)
+    }
+
+    private static let convertUnits: [String: ConvertUnit] = {
+        var u: [String: ConvertUnit] = [:]
+        func add(_ group: String, _ name: String, _ factor: Double, _ prefix: Bool = false, _ binary: Bool = false) {
+            u[name] = ConvertUnit(group: group, factor: factor, prefix: prefix, binary: binary)
+        }
+        // Khối lượng (g)
+        add("mass", "g", 1, true); add("mass", "sg", 14593.90293720636); add("mass", "lbm", 453.59237)
+        add("mass", "u", 1.66053100460465e-24, true); add("mass", "ozm", 28.349523125)
+        add("mass", "grain", 0.06479891); add("mass", "cwt", 45359.237); add("mass", "shweight", 45359.237)
+        add("mass", "uk_cwt", 50802.34544); add("mass", "lcwt", 50802.34544); add("mass", "hweight", 50802.34544)
+        add("mass", "stone", 6350.29318); add("mass", "ton", 907184.74); add("mass", "uk_ton", 1016046.9088)
+        add("mass", "LTON", 1016046.9088); add("mass", "brton", 1016046.9088)
+        // Khoảng cách (m)
+        add("distance", "m", 1, true); add("distance", "mi", 1609.344); add("distance", "Nmi", 1852)
+        add("distance", "in", 0.0254); add("distance", "ft", 0.3048); add("distance", "yd", 0.9144)
+        add("distance", "ang", 1e-10, true); add("distance", "ell", 1.143)
+        add("distance", "ly", 9.4607304725808e15); add("distance", "parsec", 3.08567758128155e16)
+        add("distance", "pc", 3.08567758128155e16); add("distance", "Pica", 0.0254 / 6)
+        add("distance", "pica", 0.0254 / 6); add("distance", "survey_mi", 1609.3472186944373)
+        // Thời gian (s)
+        add("time", "yr", 31557600); add("time", "day", 86400); add("time", "d", 86400)
+        add("time", "hr", 3600); add("time", "mn", 60); add("time", "min", 60)
+        add("time", "sec", 1, true); add("time", "s", 1, true)
+        // Áp suất (Pa)
+        add("pressure", "Pa", 1, true); add("pressure", "p", 1, true)
+        add("pressure", "atm", 101325, true); add("pressure", "at", 101325, true)
+        add("pressure", "mmHg", 133.322, true); add("pressure", "Torr", 133.322368421053, true)
+        // Thêm ngoài bảng JS (Excel có, JS thiếu): 1 psi = 1 lbf/in², tính từ
+        // hai hằng đã có trong bảng (lbf, in²) — kiểm chứng bằng số học.
+        add("pressure", "psi", 6894.757293168361)
+        // Lực (N)
+        add("force", "N", 1, true); add("force", "dyn", 1e-5, true); add("force", "dy", 1e-5, true)
+        add("force", "lbf", 4.4482216152605); add("force", "pond", 0.00980665, true)
+        // Năng lượng (J)
+        add("energy", "J", 1, true); add("energy", "e", 1e-7, true); add("energy", "c", 4.184, true)
+        add("energy", "cal", 4.1868, true); add("energy", "eV", 1.602176487e-19, true)
+        add("energy", "ev", 1.602176487e-19, true); add("energy", "HPh", 2684519.5368856)
+        add("energy", "hh", 2684519.5368856); add("energy", "Wh", 3600, true); add("energy", "wh", 3600, true)
+        add("energy", "flb", 1.3558179483314); add("energy", "BTU", 1055.05585262); add("energy", "btu", 1055.05585262)
+        // Công suất (W)
+        add("power", "HP", 745.69987158227); add("power", "h", 745.69987158227); add("power", "PS", 735.49875)
+        add("power", "W", 1, true); add("power", "w", 1, true)
+        // Từ trường (T)
+        add("magnetism", "T", 1, true); add("magnetism", "ga", 1e-4, true)
+        // Thể tích (l)
+        add("volume", "l", 1, true); add("volume", "L", 1, true); add("volume", "lt", 1, true)
+        add("volume", "tsp", 0.00492892159375); add("volume", "tspm", 0.005); add("volume", "tbs", 0.01478676478125)
+        add("volume", "oz", 0.0295735295625); add("volume", "cup", 0.2365882365); add("volume", "pt", 0.473176473)
+        add("volume", "us_pt", 0.473176473); add("volume", "uk_pt", 0.56826125)
+        add("volume", "qt", 0.946352946); add("volume", "uk_qt", 1.1365225); add("volume", "gal", 3.785411784)
+        add("volume", "uk_gal", 4.54609); add("volume", "m3", 1000, true)
+        add("volume", "mi3", 4168181825.440579584e3); add("volume", "Nmi3", 6352182208e3)
+        add("volume", "in3", 0.016387064); add("volume", "ft3", 28.316846592); add("volume", "yd3", 764.554857984)
+        add("volume", "ang3", 1e-27, true); add("volume", "ly3", 8.46786664623715e50)
+        // Diện tích (m2)
+        add("area", "m2", 1, true); add("area", "ar", 100, true); add("area", "ha", 10000)
+        add("area", "in2", 0.00064516); add("area", "ft2", 0.09290304); add("area", "yd2", 0.83612736)
+        add("area", "mi2", 2589988.110336); add("area", "Nmi2", 3429904)
+        add("area", "uk_acre", 4046.8564224); add("area", "us_acre", 4046.87260987425)
+        // Thông tin (bit)
+        add("information", "bit", 1, true, true); add("information", "byte", 8, true, true)
+        // Tốc độ (m/s)
+        add("speed", "m/s", 1, true); add("speed", "m/sec", 1, true)
+        add("speed", "m/h", 1 / 3600, true); add("speed", "m/hr", 1 / 3600, true)
+        add("speed", "mph", 0.44704); add("speed", "kn", 1852 / 3600); add("speed", "admkn", 1852 / 3600)
+        return u
+    }()
+
+    /// Tiền tố SI (chữ "e" = 10 như engine JS; "da" = deka).
+    private static let siPrefix: [String: Double] = [
+        "Y": 1e24, "Z": 1e21, "E": 1e18, "P": 1e15, "T": 1e12, "G": 1e9, "M": 1e6,
+        "k": 1e3, "h": 1e2, "e": 1e1, "da": 1e1, "d": 1e-1, "c": 1e-2, "m": 1e-3,
+        "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18, "z": 1e-21, "y": 1e-24
+    ]
+
+    /// Tiền tố nhị phân (chỉ dùng cho bit/byte).
+    private static let binPrefix: [String: Double] = [
+        "Yi": pow(2.0, 80), "Zi": pow(2.0, 70), "Ei": pow(2.0, 60), "Pi": pow(2.0, 50),
+        "Ti": pow(2.0, 40), "Gi": pow(2.0, 30), "Mi": pow(2.0, 20), "ki": pow(2.0, 10)
+    ]
+
+    /// Tên nhiệt độ chuẩn (kể cả bí danh).
+    private static let tempNames: [String: String] = [
+        "C": "C", "cel": "C", "F": "F", "fah": "F", "K": "K", "kel": "K", "Rank": "Rank", "Reau": "Reau"
+    ]
+
+    /// Đơn vị đã phân giải: nhóm + hệ số + hệ số tiền tố (+ tên nhiệt độ).
+    private struct ResolvedUnit {
+        let group: String
+        let factor: Double
+        let multiplier: Double
+        let temp: String?
+    }
+
+    /// Phân giải tên đơn vị: khớp đúng tên trước, rồi tách tiền tố (2 ký tự
+    /// trước, 1 ký tự sau) khỏi đơn vị gốc cho phép tiền tố; cuối cùng thử
+    /// nhiệt độ có tiền tố (vd "mK"). Không khớp → nil.
+    private func resolveUnit(_ name: String) -> ResolvedUnit? {
+        if let u = Self.convertUnits[name] {
+            return ResolvedUnit(group: u.group, factor: u.factor, multiplier: 1, temp: nil)
+        }
+        if let t = Self.tempNames[name] {
+            return ResolvedUnit(group: "temperature", factor: 1, multiplier: 1, temp: t)
+        }
+        for len in [2, 1] {
+            guard name.count > len else { continue }
+            let prefix = String(name.prefix(len)), rest = String(name.dropFirst(len))
+            guard let unit = Self.convertUnits[rest], unit.prefix else { continue }
+            if len == 2, let b = Self.binPrefix[prefix], unit.binary {
+                return ResolvedUnit(group: unit.group, factor: unit.factor, multiplier: b, temp: nil)
+            }
+            if let s = Self.siPrefix[prefix] {
+                return ResolvedUnit(group: unit.group, factor: unit.factor, multiplier: s, temp: nil)
+            }
+        }
+        if name.count > 1, let t = Self.tempNames[String(name.dropFirst())],
+           let s = Self.siPrefix[String(name.prefix(1))] {
+            return ResolvedUnit(group: "temperature", factor: 1, multiplier: s, temp: t)
+        }
+        return nil
+    }
+
+    private func toKelvin(_ value: Double, _ unit: String) -> Double {
+        switch unit {
+        case "C": return value + 273.15
+        case "F": return (value - 32) * 5 / 9 + 273.15
+        case "K": return value
+        case "Rank": return value * 5 / 9
+        case "Reau": return value * 5 / 4 + 273.15
+        default: return .nan
+        }
+    }
+
+    private func fromKelvin(_ kelvin: Double, _ unit: String) -> Double {
+        switch unit {
+        case "C": return kelvin - 273.15
+        case "F": return (kelvin - 273.15) * 9 / 5 + 32
+        case "K": return kelvin
+        case "Rank": return kelvin * 9 / 5
+        case "Reau": return (kelvin - 273.15) * 4 / 5
+        default: return .nan
+        }
+    }
+
+    /// Số mũ của đơn vị diện tích/thể tích (m2 → 2, m3 → 3) để lũy thừa hệ số
+    /// tiền tố (vd "km2" = (1000 m)², "cm3" = (0.01 m)³). Theo engine JS.
+    private func convertPower(_ name: String) -> Int {
+        let letters = name.prefix(while: { $0.isASCII && $0.isLetter })
+        let stripped = String(name.dropFirst(min(letters.count, 2)))
+        if stripped.hasSuffix("3") || name.hasSuffix("3") { return 3 }
+        if name.hasSuffix("2") { return 2 }
+        return 1
+    }
+
+    /// CONVERT(number, from_unit, to_unit): đổi đơn vị. Đúng 3 đối số, nếu
+    /// không → #VALUE!; đơn vị lạ hoặc khác nhóm → #N/A; nhiệt độ đổi qua K.
+    private func convertFn(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 3...3)
+        let value = try nm(a[0])
+        let fromName = try tx(a[1]), toName = try tx(a[2])
+        guard let from = resolveUnit(fromName), let to = resolveUnit(toName),
+              from.group == to.group else {
+            throw fail(FormulaErrors.na)
+        }
+        if from.group == "temperature" {
+            let k = from.multiplier == 1
+                ? toKelvin(value, from.temp!) : toKelvin(value * from.multiplier, from.temp!)
+            var out = fromKelvin(k, to.temp!)
+            if to.multiplier != 1 { out /= to.multiplier }
+            guard out.isFinite else { throw fail(FormulaErrors.num) }
+            return .number(out)
+        }
+        let result: Double
+        if from.group == "volume" || from.group == "area" {
+            let power = convertPower(fromName), toPower = convertPower(toName)
+            result = value * from.factor * pow(from.multiplier, Double(power))
+                / (to.factor * pow(to.multiplier, Double(toPower)))
+        } else {
+            result = value * from.factor * from.multiplier / (to.factor * to.multiplier)
+        }
+        guard result.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(result)
     }
 }
