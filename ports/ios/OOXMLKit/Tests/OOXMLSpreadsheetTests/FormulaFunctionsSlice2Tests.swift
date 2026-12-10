@@ -28,6 +28,16 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         }
     }
 
+    /// Như numNear nhưng có bảng ô riêng.
+    func numNear(_ formula: String, _ expected: Double, accuracy: Double = 1e-12, cells: [String: CellValue], _ message: String = "") {
+        let v = calc(formula, cells)
+        if case .number(let d) = v {
+            XCTAssertEqual(d, expected, accuracy: accuracy, message)
+        } else {
+            XCTFail("\(formula) phải là số, nhận \(v)")
+        }
+    }
+
     /// Bảng dữ liệu dùng chung cho tra cứu/điều kiện.
     var data: [String: CellValue] {
         [
@@ -1572,6 +1582,99 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("CONVERT(1,\"m\")"), err("#VALUE!"), "thiếu đối số")
         XCTAssertEqual(calc("CONVERT(\"abc\",\"m\",\"km\")"), err("#VALUE!"), "giá trị không phải số")
         XCTAssertEqual(calc("CONVERT(1,\"m\",\"km\",\"x\")"), err("#VALUE!"), "thừa đối số")
+    }
+
+    // MARK: Tài chính — giá trị thời gian/lãi suất (M7 lát 56)
+
+    /// Ô dùng chung cho MIRR/XNPV/XIRR/FVSCHEDULE (khớp `cells` của golden batch 5).
+    var fin: [String: CellValue] {
+        [
+            "A1": n(-1000), "A2": n(300), "A3": n(400), "A4": n(500), "A5": n(600),
+            "B1": n(45292), "B2": n(45383), "B3": n(45474), "B4": n(45566), "B5": n(45658),
+            "C1": n(0.05), "C2": n(0.04), "C3": n(0.06), "C4": n(0.03),
+            "D1": s("a"),
+        ]
+    }
+
+    /// Như `fin` nhưng ngày thứ hai trước ngày đầu (để kiểm lỗi #NUM! của XNPV).
+    var finBadDate: [String: CellValue] {
+        [
+            "A1": n(-1000), "A2": n(300), "A3": n(400), "A4": n(500), "A5": n(600),
+            "B1": n(45658), "B2": n(45292), "B3": n(45383), "B4": n(45474), "B5": n(45566),
+        ]
+    }
+
+    func testFinancialTimeValueLat56() {
+        // CUMIPMT / CUMPRINC — 10 ca golden batch 5
+        numNear("CUMIPMT(0.09/12,360,125000,1,12,0)", -11215.342881128316, accuracy: 1e-9)
+        numNear("CUMIPMT(0.09/12,360,125000,13,24,0)", -11135.232130750841, accuracy: 1e-9)
+        numNear("CUMIPMT(0.09/12,360,125000,1,1,1)", 0, accuracy: 1e-9)
+        numNear("CUMIPMT(0.09/12,360,125000,1,12,1)", -10201.332884494606, accuracy: 1e-9)
+        numNear("CUMPRINC(0.09/12,360,125000,1,12,0)", -853.9963730434232, accuracy: 1e-9)
+        numNear("CUMPRINC(0.09/12,360,125000,13,24,1)", -927.1534723780624, accuracy: 1e-9)
+        XCTAssertEqual(calc("CUMIPMT(0,360,125000,1,12,0)"), err("#NUM!"), "lãi 0")
+        XCTAssertEqual(calc("CUMIPMT(0.1,12,1000,0,3,0)"), err("#NUM!"), "kỳ bắt đầu 0")
+        XCTAssertEqual(calc("CUMPRINC(0.1,12,1000,1,13,0)"), err("#NUM!"), "kỳ kết thúc vượt nper")
+        XCTAssertEqual(calc("CUMIPMT(0.1,12,-1000,1,3,0)"), err("#NUM!"), "gốc âm")
+        XCTAssertEqual(calc("CUMIPMT(0.1,12,1000,1,3,2)"), err("#NUM!"), "type ngoài {0,1}")
+        XCTAssertEqual(calc("CUMIPMT(0.1,12,1000,1,3)"), err("#VALUE!"), "thiếu đối số")
+        // EFFECT / NOMINAL — 6 ca golden batch 5
+        numNear("EFFECT(0.0525,4)", 0.05354266737075841, accuracy: 1e-9)
+        numNear("EFFECT(0.1,12)", 0.10471306744129683, accuracy: 1e-9)
+        numNear("NOMINAL(0.053543,4)", 0.052500319868356016, accuracy: 1e-9)
+        numNear("NOMINAL(0.1,12)", 0.09568968514684517, accuracy: 1e-9)
+        XCTAssertEqual(calc("EFFECT(0,4)"), err("#NUM!"), "lãi 0")
+        XCTAssertEqual(calc("NOMINAL(0.1,0)"), err("#NUM!"), "nper 0")
+        XCTAssertEqual(calc("EFFECT(-0.1,4)"), err("#NUM!"), "lãi âm")
+        XCTAssertEqual(calc("EFFECT(0.1)"), err("#VALUE!"), "thiếu đối số")
+        // FVSCHEDULE / ISPMT — 5 ca golden batch 5
+        numNear("FVSCHEDULE(1,C1:C4)", 1.1922456000000001, accuracy: 1e-12, cells: fin, "1.05*1.04*1.06*1.03")
+        numNear("ISPMT(0.1,1,3,8000000)", -533333.3333333334, accuracy: 1e-9)
+        numNear("ISPMT(0.1,0,3,8000000)", -800000, accuracy: 1e-9)
+        numNear("ISPMT(0.1,3,3,8000)", 0, accuracy: 1e-9)
+        XCTAssertEqual(calc("ISPMT(0.1,1,0,8000)"), err("#DIV/0!"), "nper 0")
+        XCTAssertEqual(calc("FVSCHEDULE(1,D1:D1)", fin), err("#VALUE!"), "lãi suất là chữ")
+        // MIRR — 3 ca golden batch 5
+        numNear("MIRR(A1:A5,0.1,0.12)", 0.20139202041968263, accuracy: 1e-9, cells: fin)
+        numNear("MIRR(A1:A5,0.08,0.08)", 0.18689235215502342, accuracy: 1e-9, cells: fin)
+        XCTAssertEqual(calc("MIRR(A2:A5,0.1,0.12)", fin), err("#DIV/0!"), "toàn dương")
+        XCTAssertEqual(calc("MIRR(A1,0.1,0.12)", fin), err("#DIV/0!"), "một giá trị")
+        // PDURATION / RRI — 6 ca golden batch 5
+        numNear("PDURATION(0.025,2000,2200)", 3.859866162622655, accuracy: 1e-9)
+        numNear("PDURATION(0.1,1000,500)", -7.272540897341714, accuracy: 1e-9)
+        numNear("RRI(96,10000,11000)", 0.0009933073762913303, accuracy: 1e-12)
+        XCTAssertEqual(calc("PDURATION(0,2000,2200)"), err("#NUM!"), "lãi 0")
+        XCTAssertEqual(calc("RRI(0,10000,11000)"), err("#NUM!"), "nper 0")
+        XCTAssertEqual(calc("RRI(5,0,100)"), err("#NUM!"), "pv 0")
+        XCTAssertEqual(calc("RRI(5,100,-100)"), err("#NUM!"), "cơ số âm, mũ lẻ")
+        // XNPV / XIRR — 7 ca golden batch 5 (sai số nới cho Newton)
+        numNear("XNPV(0.09,A1:A5,B1:B5)", 695.8055650355681, accuracy: 1e-9, cells: fin)
+        numNear("XNPV(0.1,A1:A5,B1:B5)", 685.178151493953, accuracy: 1e-9, cells: fin)
+        numNear("XIRR(A1:A5,B1:B5)", 1.4315411210060125, accuracy: 1e-7, cells: fin)
+        numNear("XIRR(A1:A5,B1:B5,0.5)", 1.4315411299467087, accuracy: 1e-7, cells: fin)
+        XCTAssertEqual(calc("XNPV(0,A1:A5,B1:B5)", fin), err("#NUM!"), "lãi 0")
+        XCTAssertEqual(calc("XNPV(-1,A1:A5,B1:B5)", fin), err("#NUM!"), "lãi âm")
+        XCTAssertEqual(calc("XNPV(0.1,A1:A4,B1:B5)", fin), err("#NUM!"), "số ô lệch nhau")
+        XCTAssertEqual(calc("XIRR(A2:A5,B2:B5)", fin), err("#NUM!"), "toàn dương")
+        XCTAssertEqual(calc("XNPV(0.1,A1:A5,B1:B5)", finBadDate), err("#NUM!"), "ngày trước ngày đầu")
+        // DOLLARDE / DOLLARFR — 9 ca golden batch 5
+        numNear("DOLLARDE(1.02,16)", 1.125, accuracy: 1e-12)
+        numNear("DOLLARDE(1.1,32)", 1.3125000000000002, accuracy: 1e-12)
+        numNear("DOLLARDE(-1.02,16)", -1.125, accuracy: 1e-12)
+        numNear("DOLLARFR(1.125,16)", 1.02, accuracy: 1e-12)
+        numNear("DOLLARFR(1.125,32)", 1.04, accuracy: 1e-12)
+        numNear("DOLLARFR(-1.125,16)", -1.02, accuracy: 1e-12)
+        XCTAssertEqual(calc("DOLLARDE(1.02,0)"), err("#DIV/0!"), "mẫu số 0")
+        XCTAssertEqual(calc("DOLLARDE(1.02,-1)"), err("#NUM!"), "mẫu số âm")
+        XCTAssertEqual(calc("DOLLARFR(1.125,0)"), err("#DIV/0!"), "mẫu số 0")
+        // IPMT/PPMT type = 1 — hồi quy (giá trị tính độc lập bằng Python từ
+        // công thức FV, khớp golden CUMIPMT/CUMPRINC type = 1 của batch 5)
+        numNear("IPMT(0.1,1,3,1000,0,1)", 0, accuracy: 1e-12)
+        numNear("IPMT(0.1,2,3,1000,0,1)", -63.44410876132931, accuracy: 1e-9)
+        numNear("IPMT(0.1,3,3,1000,0,1)", -33.23262839879157, accuracy: 1e-9)
+        numNear("PPMT(0.1,1,3,1000,0,1)", -365.5589123867066, accuracy: 1e-9)
+        numNear("PPMT(0.1,2,3,1000,0,1)", -302.1148036253773, accuracy: 1e-9)
+        numNear("IPMT(0.1,2,3,1000,0,1)+PPMT(0.1,2,3,1000,0,1)", -365.5589123867066, accuracy: 1e-9)
     }
 
     /// E-3: định dạng số nâng cao của TEXT (giá trị khớp LibreOffice 24.2 trong bộ oracle, Excel cùng kết quả).

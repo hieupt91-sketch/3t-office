@@ -261,6 +261,20 @@ extension FormulaEvaluator {
         case "NPER": return try nperFn(a)
         case "IPMT": return try ipmt(a)
         case "PPMT": return try ppmt(a)
+        // Tài chính — giá trị thời gian/lãi suất (M7 lát 56)
+        case "CUMIPMT": return try cumulative(principal: false, a)
+        case "CUMPRINC": return try cumulative(principal: true, a)
+        case "EFFECT": return try effect(a)
+        case "NOMINAL": return try nominal(a)
+        case "FVSCHEDULE": return try fvSchedule(a)
+        case "ISPMT": return try ispmt(a)
+        case "MIRR": return try mirr(a)
+        case "PDURATION": return try pduration(a)
+        case "RRI": return try rri(a)
+        case "XNPV": return try xnpv(a)
+        case "XIRR": return try xirr(a)
+        case "DOLLARDE": return try dollarDeFr(toFraction: false, a)
+        case "DOLLARFR": return try dollarDeFr(toFraction: true, a)
         // Logic
         case "IFERROR", "IFNA": return try ifError(onlyNA: name == "IFNA", a)
         case "IFS": return try ifs(a)
@@ -3545,6 +3559,8 @@ extension FormulaEvaluator {
     }
 
     /// IPMT(rate, per, nper, pv, [fv], [type]): phần lãi của kỳ `per`.
+    /// M7 lát 56: type = 1 thì kỳ 1 lãi 0, các kỳ sau chia (1 + rate)
+    /// (Excel 2016; trước đây thiếu hệ số này nên type = 1 sai).
     private func ipmt(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 4...6)
         let rate = try nm(a[0])
@@ -3553,13 +3569,15 @@ extension FormulaEvaluator {
         let fv = try optNum(a, 4, 0), type = try payType(a, 5)
         guard nper != 0, per >= 1, Double(per) <= nper, rate > -1 else { throw fail(FormulaErrors.num) }
         guard rate != 0 else { return .number(0) }
+        if type == 1, per == 1 { return .number(0) }
         let bal = try loanBalance(rate: rate, per: per, nper: nper, pv: pv, fv: fv, type: type)
-        let res = -bal * rate
+        let res = -bal * rate / (1 + rate * type)
         guard res.isFinite else { throw fail(FormulaErrors.num) }
         return .number(res)
     }
 
     /// PPMT(rate, per, nper, pv, [fv], [type]): phần gốc của kỳ `per` = PMT - IPMT.
+    /// M7 lát 56: chia (1 + rate*type) như IPMT (type = 0 không đổi).
     private func ppmt(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 4...6)
         let rate = try nm(a[0])
@@ -3569,8 +3587,284 @@ extension FormulaEvaluator {
         guard nper != 0, per >= 1, Double(per) <= nper, rate > -1 else { throw fail(FormulaErrors.num) }
         let p = try pmtValue(rate: rate, nper: nper, pv: pv, fv: fv, type: type)
         guard rate != 0 else { return .number(p) }
+        if type == 1, per == 1 { return .number(p) }
         let bal = try loanBalance(rate: rate, per: per, nper: nper, pv: pv, fv: fv, type: type)
-        let res = p + bal * rate
+        let res = p + bal * rate / (1 + rate * type)
+        guard res.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(res)
+    }
+
+    // MARK: Tài chính — giá trị thời gian/lãi suất (M7 lát 56, port từ
+    // apps/sheet/formula-functions-financial.js, đối chiếu golden batch 5)
+
+    /// FV dạng số thuần theo đúng thứ tự phép tính của engine JS (dùng cho CUMIPMT).
+    private func fvOf(rate: Double, nper: Double, pmt: Double, pv: Double, type: Double) -> Double {
+        if rate == 0 { return -(pv + pmt * nper) }
+        let g = pow(1 + rate, nper)
+        return -(pv * g + pmt * (1 + rate * type) * (g - 1) / rate)
+    }
+
+    /// PMT dạng số thuần theo đúng thứ tự phép tính của engine JS (dùng cho CUMPRINC).
+    private func pmtOf(rate: Double, nper: Double, pv: Double, fv: Double, type: Double) -> Double {
+        if rate == 0 { return -(pv + fv) / nper }
+        let g = pow(1 + rate, nper)
+        return -(pv * g + fv) * rate / ((1 + rate * type) * (g - 1))
+    }
+
+    /// IPMT dạng số thuần theo Excel: kỳ 1 với type = 1 lãi 0; các kỳ khác
+    /// FV(rate, per-1, pmt, pv, type) * rate / (1 + rate*type).
+    /// (Engine JS của repo sai chỗ này với type = 1 — xem báo cáo lát 56.)
+    private func ipmtOf(rate: Double, per: Int, nper: Double, pv: Double, fv: Double, type: Double) -> Double {
+        if type == 1, per == 1 { return 0 }
+        let p = pmtOf(rate: rate, nper: nper, pv: pv, fv: fv, type: type)
+        return fvOf(rate: rate, nper: Double(per - 1), pmt: p, pv: pv, type: type) * rate / (1 + rate * type)
+    }
+
+    /// CUMIPMT/CUMPRINC(rate, nper, pv, start, end, type): tổng lãi / tổng gốc
+    /// các kỳ start...end. rate ≤ 0, nper ≤ 0, pv ≤ 0, start < 1, end < start,
+    /// end > nper hoặc type ngoài {0, 1} → #NUM! (như Excel 2016).
+    private func cumulative(principal: Bool, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 6...6)
+        let rate = try nm(a[0])
+        let n = Int((try nm(a[1])).rounded(.towardZero))
+        let pv = try nm(a[2])
+        let start = Int((try nm(a[3])).rounded(.towardZero))
+        let end = Int((try nm(a[4])).rounded(.towardZero))
+        let type = Int((try nm(a[5])).rounded(.towardZero))
+        guard rate > 0, n > 0, pv > 0, start >= 1, end >= start, end <= n, type == 0 || type == 1 else {
+            throw fail(FormulaErrors.num)
+        }
+        var total = 0.0
+        for per in start...end {
+            let interest = ipmtOf(rate: rate, per: per, nper: Double(n), pv: pv, fv: 0, type: Double(type))
+            guard interest.isFinite else { throw fail(FormulaErrors.num) }
+            if principal {
+                let payment = pmtOf(rate: rate, nper: Double(n), pv: pv, fv: 0, type: Double(type))
+                guard payment.isFinite else { throw fail(FormulaErrors.num) }
+                total += payment - interest
+            } else {
+                total += interest
+            }
+        }
+        guard total.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(total)
+    }
+
+    /// EFFECT(rate, nper): lãi suất hiệu dụng năm. rate ≤ 0 hoặc nper < 1 → #NUM!.
+    private func effect(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let rate = try nm(a[0])
+        let n = (try nm(a[1])).rounded(.towardZero)
+        guard rate > 0, n >= 1 else { throw fail(FormulaErrors.num) }
+        let res = pow(1 + rate / n, n) - 1
+        guard res.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(res)
+    }
+
+    /// NOMINAL(effect, nper): lãi suất danh nghĩa năm. effect ≤ 0 hoặc nper < 1 → #NUM!.
+    private func nominal(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let eff = try nm(a[0])
+        let n = (try nm(a[1])).rounded(.towardZero)
+        guard eff > 0, n >= 1 else { throw fail(FormulaErrors.num) }
+        let res = n * (pow(1 + eff, 1 / n) - 1)
+        guard res.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(res)
+    }
+
+    /// FVSCHEDULE(principal, schedule): gốc nhân lần lượt (1 + lãi suất từng kỳ).
+    /// Ô trống trong vùng lãi suất được bỏ qua; chữ không phải số → #VALUE!.
+    private func fvSchedule(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        var result = try nm(a[0])
+        for v in try grid(a[1]).flat {
+            switch v {
+            case .empty: continue
+            case .error(let e): throw fail(e)
+            case .number(let d): result *= 1 + d
+            case .string:
+                guard let d = number(v) else { throw fail(FormulaErrors.value) }
+                result *= 1 + d
+            case .bool: throw fail(FormulaErrors.value)
+            }
+            guard result.isFinite else { throw fail(FormulaErrors.num) }
+        }
+        return .number(result)
+    }
+
+    /// ISPMT(rate, per, nper, pv): lãi của kỳ `per` khi gốc trả đều.
+    /// nper = 0 → #DIV/0! (Excel 2016 trả số cả khi per = 0, theo golden).
+    private func ispmt(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 4...4)
+        let rate = try nm(a[0]), per = try nm(a[1]), nper = try nm(a[2]), pv = try nm(a[3])
+        guard nper != 0 else { throw fail(FormulaErrors.div0) }
+        let res = pv * rate * (per / nper - 1)
+        guard res.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(res)
+    }
+
+    /// MIRR(values, finance_rate, reinvest_rate): lãi suất nội bộ điều chỉnh.
+    /// Cần ≥ 2 giá trị, ít nhất một dương và một âm, không thì #DIV/0!.
+    /// Chữ/logic/ô trống trong vùng bị bỏ qua (như các hàm thống kê); lỗi lan truyền.
+    private func mirr(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 3...3)
+        let vals = try orderStatsNumbers([a[0]])
+        let fr = try nm(a[1]), rr = try nm(a[2])
+        let n = vals.count
+        guard n >= 2, vals.contains(where: { $0 > 0 }), vals.contains(where: { $0 < 0 }) else {
+            throw fail(FormulaErrors.div0)
+        }
+        func npvAt(_ rate: Double, _ list: [Double]) -> Double {
+            list.enumerated().reduce(0) { $0 + $1.element / pow(1 + rate, Double($1.offset + 1)) }
+        }
+        let pos = vals.map { $0 > 0 ? $0 : 0 }
+        let neg = vals.map { $0 < 0 ? $0 : 0 }
+        let fvPos = -npvAt(rr, pos) * pow(1 + rr, Double(n))
+        let pvNeg = npvAt(fr, neg) * (1 + fr)
+        guard pvNeg != 0, fvPos / pvNeg > 0 else { throw fail(FormulaErrors.num) }
+        let res = pow(fvPos / pvNeg, 1 / Double(n - 1)) - 1
+        guard res.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(res)
+    }
+
+    /// PDURATION(rate, pv, fv): số kỳ để đạt giá trị tương lai. rate/pv/fv ≤ 0 → #NUM!.
+    private func pduration(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 3...3)
+        let rate = try nm(a[0]), pv = try nm(a[1]), fv = try nm(a[2])
+        guard rate > 0, pv > 0, fv > 0 else { throw fail(FormulaErrors.num) }
+        let res = (log(fv) - log(pv)) / log(1 + rate)
+        guard res.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(res)
+    }
+
+    /// RRI(nper, pv, fv): lãi suất tương đương. nper ≤ 0 hoặc pv = 0 → #NUM!;
+    /// lũy thừa không xác định (cơ số âm với mũ lẻ) → #NUM!.
+    private func rri(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 3...3)
+        let nper = try nm(a[0]), pv = try nm(a[1]), fv = try nm(a[2])
+        guard nper > 0, pv != 0 else { throw fail(FormulaErrors.num) }
+        let res = pow(fv / pv, 1 / nper) - 1
+        guard res.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(res)
+    }
+
+    /// Số cho XNPV/XIRR: chữ số parse được thì lấy, chữ khác/logic/trống → #VALUE!.
+    private func xnpvNumber(_ v: CellValue) throws -> Double {
+        switch v {
+        case .number(let d): return d
+        case .string:
+            guard let d = number(v) else { throw fail(FormulaErrors.value) }
+            return d
+        case .error(let e): throw fail(e)
+        case .bool, .empty: throw fail(FormulaErrors.value)
+        }
+    }
+
+    /// Ngày cho XNPV/XIRR: số serial lấy phần nguyên; chuỗi ngày parse theo ExcelDate.
+    private func xnpvDate(_ v: CellValue) throws -> Int {
+        switch v {
+        case .number(let d): return Int(d.rounded(.down))
+        case .string(let s):
+            guard let p = ExcelDate.parse(s) else { throw fail(FormulaErrors.value) }
+            return Int(p.rounded(.down))
+        case .error(let e): throw fail(e)
+        case .bool, .empty: throw fail(FormulaErrors.value)
+        }
+    }
+
+    /// Cặp (tiền, ngày) cho XNPV/XIRR: hai vùng phải cùng số ô; ngày sau không
+    /// được trước ngày đầu (ngày đầu = ngày của dòng tiền đầu tiên).
+    private func xnpvPairs(values: [CellValue], dates: [CellValue]) throws -> ([Double], [Int]) {
+        guard values.count == dates.count else { throw fail(FormulaErrors.num) }
+        var cash: [Double] = [], when: [Int] = []
+        for (v, d) in zip(values, dates) {
+            cash.append(try xnpvNumber(v))
+            when.append(try xnpvDate(d))
+        }
+        return (cash, when)
+    }
+
+    /// XNPV(rate, values, dates): NPV với ngày thực tế, chiết khấu (ngày - ngày đầu)/365.
+    /// rate ≤ 0, số ô lệch nhau, hoặc ngày trước ngày đầu → #NUM!.
+    private func xnpv(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 3...3)
+        let vg = try grid(a[1]), dg = try grid(a[2])
+        guard vg.flat.count == dg.flat.count else { throw fail(FormulaErrors.num) }
+        let rate = try nm(a[0])
+        guard rate > 0 else { throw fail(FormulaErrors.num) }
+        let (cash, when) = try xnpvPairs(values: vg.flat, dates: dg.flat)
+        guard let d0 = when.first else { return .number(0) }
+        guard !when.contains(where: { $0 < d0 }) else { throw fail(FormulaErrors.num) }
+        var sum = 0.0
+        for (v, d) in zip(cash, when) { sum += v / pow(1 + rate, Double(d - d0) / 365) }
+        guard sum.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(sum)
+    }
+
+    /// XIRR(values, dates, [guess]): lãi suất nội bộ theo ngày thực tế — Newton
+    /// từ guess (mặc định 0.1), dự phòng chia đôi khi Newton không hội tụ;
+    /// không có cả dòng tiền âm lẫn dương, hoặc ngày trước ngày đầu → #NUM!.
+    private func xirr(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...3)
+        let vg = try grid(a[0]), dg = try grid(a[1])
+        guard vg.flat.count == dg.flat.count else { throw fail(FormulaErrors.num) }
+        let guess = a.count >= 3 ? try nm(a[2]) : 0.1
+        let (cash, when) = try xnpvPairs(values: vg.flat, dates: dg.flat)
+        guard cash.contains(where: { $0 > 0 }), cash.contains(where: { $0 < 0 }) else {
+            throw fail(FormulaErrors.num)
+        }
+        guard let d0 = when.first, !when.contains(where: { $0 < d0 }) else {
+            throw fail(FormulaErrors.num)
+        }
+        func f(_ r: Double) -> Double {
+            zip(cash, when).reduce(0) { $0 + $1.0 / pow(1 + r, Double($1.1 - d0) / 365) }
+        }
+        func df(_ r: Double) -> Double {
+            zip(cash, when).reduce(0) { $0 - (Double($1.1 - d0) / 365) * $1.0 / pow(1 + r, Double($1.1 - d0) / 365 + 1) }
+        }
+        var r = guess
+        for _ in 0..<200 {
+            let fv = f(r), d = df(r)
+            guard fv.isFinite, d.isFinite, d != 0 else { break }
+            let next = r - fv / d
+            if next <= -1 { r = (r - 1) / 2; continue }
+            if abs(next - r) < 1e-12 { return .number(next) }
+            r = next
+        }
+        var lo = -0.999999, hi = 10.0
+        var flo = f(lo)
+        let fhi = f(hi)
+        guard flo.isFinite, fhi.isFinite else { throw fail(FormulaErrors.num) }
+        if flo == 0 { return .number(lo) }
+        if fhi == 0 { return .number(hi) }
+        guard flo * fhi <= 0 else { throw fail(FormulaErrors.num) }
+        for _ in 0..<300 {
+            let mid = (lo + hi) / 2
+            let fm = f(mid)
+            guard fm.isFinite else { throw fail(FormulaErrors.num) }
+            if fm * flo < 0 { hi = mid } else { lo = mid; flo = fm }
+        }
+        return .number((lo + hi) / 2)
+    }
+
+    /// DOLLARDE/DOLLARFR(price, fraction): đổi giữa giá thập phân và giá phân số
+    /// (mẫu số `fraction`). fraction < 0 → #NUM!, fraction = 0 → #DIV/0!.
+    private func dollarDeFr(toFraction: Bool, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let price = try nm(a[0])
+        let fraction = (try nm(a[1])).rounded(.towardZero)
+        guard fraction >= 0 else { throw fail(FormulaErrors.num) }
+        guard fraction != 0 else { throw fail(FormulaErrors.div0) }
+        let integer = price.rounded(.towardZero)
+        let frac = abs(price - integer)
+        let digits = ceil(log10(fraction))
+        let sign: Double = price == 0 ? 1 : (price > 0 ? 1 : -1)
+        let res: Double
+        if toFraction {
+            res = integer + sign * (frac * fraction) / pow(10, digits)
+        } else {
+            res = integer + sign * (frac * pow(10, digits)) / fraction
+        }
         guard res.isFinite else { throw fail(FormulaErrors.num) }
         return .number(res)
     }
