@@ -151,6 +151,14 @@ extension FormulaEvaluator {
             try need(a, 1...1)
             let x = try nm(a[0])
             return x < 0 ? .error(FormulaErrors.num) : .number(x.squareRoot())
+        // Lượng giác / góc / SQRTPI (M7 lát 52, INBOX-MAC #17)
+        case "ACOS", "ASIN", "ATAN", "COS", "SIN", "TAN",
+             "ACOSH", "ASINH", "ATANH", "COSH", "SINH", "TANH",
+             "DEGREES", "RADIANS", "SQRTPI": return try trig(name, a)
+        case "ATAN2": return try atan2Fn(a)
+        case "PI": try need(a, 0...0); return .number(.pi)
+        case "ROMAN": return try roman(a)
+        case "ARABIC": return try arabic(a)
         // Thống kê thứ tự
         case "MEDIAN": return try median(a)
         case "LARGE", "SMALL": return try largeSmall(name == "LARGE", a)
@@ -1647,6 +1655,98 @@ extension FormulaEvaluator {
         default:
             throw fail(FormulaErrors.value)
         }
+    }
+
+    /// M7 lát 52: hàm lượng giác + chuyển đổi góc + SQRTPI.
+    /// Quy ước Excel: ACOS/ASIN ngoài [-1,1] → #NUM!; ACOSH < 1 → #NUM!;
+    /// ATANH |x| ≥ 1 → #NUM!; SQRTPI < 0 → #NUM!; tràn → #NUM!; lỗi đối số lan truyền.
+    private func trig(_ name: String, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let x = try nm(a[0])
+        let r: Double
+        switch name {
+        case "ACOS":
+            guard x >= -1, x <= 1 else { throw fail(FormulaErrors.num) }
+            r = acos(x)
+        case "ASIN":
+            guard x >= -1, x <= 1 else { throw fail(FormulaErrors.num) }
+            r = asin(x)
+        case "ATAN": r = atan(x)
+        case "COS": r = cos(x)
+        case "SIN": r = sin(x)
+        case "TAN": r = tan(x)
+        case "ACOSH":
+            guard x >= 1 else { throw fail(FormulaErrors.num) }
+            r = acosh(x)
+        case "ASINH": r = asinh(x)
+        case "ATANH":
+            guard x > -1, x < 1 else { throw fail(FormulaErrors.num) }
+            r = atanh(x)
+        case "COSH": r = cosh(x)
+        case "SINH": r = sinh(x)
+        case "TANH": r = tanh(x)
+        case "DEGREES": r = x * 180 / .pi
+        case "RADIANS": r = x * .pi / 180
+        case "SQRTPI":
+            guard x >= 0 else { throw fail(FormulaErrors.num) }
+            r = (x * .pi).squareRoot()
+        default: throw fail(FormulaErrors.value)
+        }
+        return r.isFinite ? .number(r) : .error(FormulaErrors.num)
+    }
+
+    /// M7 lát 52: ATAN2 — Excel nhận (x_num, y_num), trả atan2(y, x);
+    /// cả hai bằng 0 → #DIV/0!.
+    private func atan2Fn(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let x = try nm(a[0]), y = try nm(a[1])
+        guard x != 0 || y != 0 else { throw fail(FormulaErrors.div0) }
+        let r = atan2(y, x)
+        return r.isFinite ? .number(r) : .error(FormulaErrors.num)
+    }
+
+    /// M7 lát 52: ROMAN — số 0...3999 (cắt phần lẻ về 0), form 0...4;
+    /// ngoài khoảng → #VALUE!. Bảng cặp trừ theo từng form, theo ví dụ
+    /// Microsoft Learn (499: CDXCIX / LDVLIV / XDIX / VDIV / ID).
+    private func roman(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...2)
+        let n = try nm(a[0])
+        let form = a.count == 2 ? try nm(a[1]) : 0
+        guard n.isFinite, n >= 0, n <= 3999,
+              form.isFinite, form >= 0, form <= 4 else { throw fail(FormulaErrors.value) }
+        let x = Int(n.rounded(.towardZero))
+        let f = Int(form.rounded(.towardZero))
+        let tables: [[(Int, String)]] = [
+            [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+             (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")],
+            [(1000, "M"), (950, "LM"), (500, "D"), (450, "LD"), (100, "C"), (95, "VC"),
+             (50, "L"), (45, "VL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")],
+            [(1000, "M"), (990, "XM"), (500, "D"), (490, "XD"), (100, "C"), (99, "IC"),
+             (50, "L"), (49, "IL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")],
+            [(1000, "M"), (995, "VM"), (500, "D"), (495, "VD"), (100, "C"), (99, "IC"),
+             (50, "L"), (49, "IL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")],
+            [(1000, "M"), (999, "IM"), (500, "D"), (499, "ID"), (100, "C"), (99, "IC"),
+             (50, "L"), (49, "IL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")],
+        ]
+        var rest = x, out = ""
+        for (v, sym) in tables[f] {
+            while rest >= v { out += sym; rest -= v }
+        }
+        return .string(out)
+    }
+
+    /// M7 lát 52: ARABIC — cộng dồn từ phải sang, ký tự nhỏ trước lớn thì trừ;
+    /// ký tự lạ → #VALUE!; chuỗi rỗng → 0; không phân biệt hoa thường.
+    private func arabic(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let t = try tx(a[0]).uppercased()
+        let values: [Character: Int] = ["I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000]
+        var total = 0, prev = 0
+        for ch in t.reversed() {
+            guard let v = values[ch] else { throw fail(FormulaErrors.value) }
+            if v < prev { total -= v } else { total += v; prev = v }
+        }
+        return .number(Double(total))
     }
 
     /// M7 lát 47: làm tròn về bội số bằng Decimal (tránh sai số nhị phân,
