@@ -183,6 +183,22 @@ extension FormulaEvaluator {
         case "ERF.PRECISE": return try erfFn(complement: false, precise: true, a)
         case "ERFC": return try erfFn(complement: true, precise: false, a)
         case "ERFC.PRECISE": return try erfFn(complement: true, precise: true, a)
+        // Số phức (M7 lát 54, INBOX-MAC #17)
+        case "COMPLEX": return try complexFn(a)
+        case "IMREAL", "IMAGINARY", "IMABS", "IMARGUMENT": return try imReal(name, a)
+        case "IMCONJUGATE": return try imConjugate(a)
+        case "IMSUM": return try imSum(a)
+        case "IMSUB": return try imSub(a)
+        case "IMPRODUCT": return try imProduct(a)
+        case "IMDIV": return try imDiv(a)
+        case "IMEXP": return try imExp(a)
+        case "IMLN": return try imLn(a)
+        case "IMLOG10": return try imLogBase(10, a)
+        case "IMLOG2": return try imLogBase(2, a)
+        case "IMSQRT": return try imSqrt(a)
+        case "IMPOWER": return try imPower(a)
+        case "IMSIN", "IMCOS", "IMTAN", "IMSINH", "IMCOSH", "IMTANH",
+             "IMSEC", "IMCSC", "IMCOT", "IMSECH", "IMCSCH": return try imTrig(name, a)
         // Thống kê thứ tự
         case "MEDIAN": return try median(a)
         case "LARGE", "SMALL": return try largeSmall(name == "LARGE", a)
@@ -1932,6 +1948,254 @@ extension FormulaEvaluator {
         }
         guard r.isFinite else { throw fail(FormulaErrors.num) }
         return .number(r)
+    }
+
+    // MARK: Số phức (M7 lát 54, INBOX-MAC #17)
+
+    /// Số phức: (phần thực, phần ảo).
+    private typealias Complex = (re: Double, im: Double)
+
+    /// Phân tích chuỗi số phức Excel ("3+4i", "3-4i", "-i", "5j", "4").
+    /// Hậu tố i/j (không phân biệt hoa thường); hệ số ảo bỏ trống nghĩa là 1.
+    /// Chuỗi không hợp lệ → nil (gọi #NUM! như Excel: "abc", "1+").
+    private func parseComplex(_ s: String) -> Complex? {
+        var t = s.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return nil }
+        guard t.lowercased().hasSuffix("i") || t.lowercased().hasSuffix("j") else {
+            guard let r = Double(t), r.isFinite else { return nil }
+            return (r, 0)
+        }
+        t = String(t.dropLast())
+        if t.isEmpty || t == "+" { return (0, 1) }
+        if t == "-" { return (0, -1) }
+        // Dấu + / - cuối cùng không nằm trong số mũ ("1e+3+4i").
+        var sep: String.Index?
+        var i = t.index(after: t.startIndex)
+        while i < t.endIndex {
+            let c = t[i]
+            if c == "+" || c == "-" {
+                let prev = t[t.index(before: i)]
+                if prev != "e" && prev != "E" { sep = i }
+            }
+            i = t.index(after: i)
+        }
+        if let sep = sep {
+            let rePart = String(t[..<sep]), imPart = String(t[sep...])
+            guard let re = Double(rePart), re.isFinite else { return nil }
+            if imPart == "+" { return (re, 1) }
+            if imPart == "-" { return (re, -1) }
+            guard let im = Double(imPart), im.isFinite else { return nil }
+            return (re, im)
+        }
+        guard let im = Double(t), im.isFinite else { return nil }
+        return (0, im)
+    }
+
+    /// Định dạng số phức theo Excel — mỗi phần theo General 15 chữ số có
+    /// nghĩa; phần ảo ±1 viết gọn "i"/"-i"; phần bằng 0 được bỏ.
+    private func formatComplex(_ z: Complex, suffix: String = "i") -> String {
+        let re = z.re == 0 ? 0 : z.re
+        let im = z.im == 0 ? 0 : z.im
+        if im == 0 { return FormulaEvaluator.generalNumberString(re) }
+        let mag = FormulaEvaluator.generalNumberString(abs(im))
+        let imPart = mag == "1" ? suffix : mag + suffix
+        if re == 0 { return im < 0 ? "-" + imPart : imPart }
+        return FormulaEvaluator.generalNumberString(re) + (im < 0 ? "-" : "+") + imPart
+    }
+
+    /// Đọc một đối số thành số phức; chuỗi không hợp lệ → #NUM!.
+    private func cx(_ e: FormulaExpr) throws -> Complex {
+        guard let z = parseComplex(try tx(e)) else { throw fail(FormulaErrors.num) }
+        return z
+    }
+
+    /// Chia số phức; mẫu số 0 hoặc tràn số → #NUM!.
+    private func complexDiv(_ x: Complex, _ y: Complex) throws -> Complex {
+        let d = y.re * y.re + y.im * y.im
+        guard d != 0 else { throw fail(FormulaErrors.num) }
+        let re = (x.re * y.re + x.im * y.im) / d
+        let im = (x.im * y.re - x.re * y.im) / d
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return (re, im)
+    }
+
+    /// M7 lát 54: COMPLEX(real, imag, [suffix]) — suffix "i"/"j", mặc định
+    /// "i"; suffix khác → #VALUE!.
+    private func complexFn(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...3)
+        let re = try nm(a[0]), im = try nm(a[1])
+        var suffix = "i"
+        if a.count == 3 {
+            let s = try tx(a[2]).lowercased()
+            guard s == "i" || s == "j" else { throw fail(FormulaErrors.value) }
+            suffix = s
+        }
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im), suffix: suffix))
+    }
+
+    /// M7 lát 54: IMREAL / IMAGINARY / IMABS / IMARGUMENT.
+    /// IMARGUMENT(0) → #DIV/0! như Excel.
+    private func imReal(_ name: String, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let z = try cx(a[0])
+        switch name {
+        case "IMREAL": return .number(z.re)
+        case "IMAGINARY": return .number(z.im)
+        case "IMABS": return .number(hypot(z.re, z.im))
+        default: // IMARGUMENT
+            guard z.re != 0 || z.im != 0 else { throw fail(FormulaErrors.div0) }
+            return .number(atan2(z.im, z.re))
+        }
+    }
+
+    /// M7 lát 54: IMCONJUGATE — đổi dấu phần ảo.
+    private func imConjugate(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let z = try cx(a[0])
+        return .string(formatComplex((z.re, -z.im)))
+    }
+
+    /// M7 lát 54: IMSUM — cộng 1...255 số phức; tràn số → #NUM!.
+    private func imSum(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...255)
+        var re = 0.0, im = 0.0
+        for e in a {
+            let z = try cx(e)
+            re += z.re
+            im += z.im
+        }
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im)))
+    }
+
+    /// M7 lát 54: IMSUB — trừ đúng 2 số phức.
+    private func imSub(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let x = try cx(a[0]), y = try cx(a[1])
+        let re = x.re - y.re, im = x.im - y.im
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im)))
+    }
+
+    /// M7 lát 54: IMPRODUCT — nhân 1...255 số phức; tràn số → #NUM!.
+    private func imProduct(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...255)
+        var re = 1.0, im = 0.0
+        for e in a {
+            let z = try cx(e)
+            let nr = re * z.re - im * z.im
+            let ni = re * z.im + im * z.re
+            re = nr
+            im = ni
+        }
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im)))
+    }
+
+    /// M7 lát 54: IMDIV — chia đúng 2 số phức; mẫu số 0 → #NUM!.
+    private func imDiv(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        return .string(formatComplex(try complexDiv(try cx(a[0]), try cx(a[1]))))
+    }
+
+    /// M7 lát 54: IMEXP — e^z = e^a·(cos b + i·sin b); tràn số → #NUM!.
+    private func imExp(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let z = try cx(a[0])
+        let m = exp(z.re)
+        let re = m * cos(z.im), im = m * sin(z.im)
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im)))
+    }
+
+    /// M7 lát 54: IMLN — ln|z| + i·arg(z); z = 0 → #NUM!.
+    private func imLn(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let z = try cx(a[0])
+        guard z.re != 0 || z.im != 0 else { throw fail(FormulaErrors.num) }
+        let re = log(hypot(z.re, z.im)), im = atan2(z.im, z.re)
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im)))
+    }
+
+    /// M7 lát 54: IMLOG10 / IMLOG2 — IMLN(z)/ln(cơ số); z = 0 → #NUM!.
+    private func imLogBase(_ base: Double, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let z = try cx(a[0])
+        guard z.re != 0 || z.im != 0 else { throw fail(FormulaErrors.num) }
+        let lb = log(base)
+        let re = log(hypot(z.re, z.im)) / lb, im = atan2(z.im, z.re) / lb
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im)))
+    }
+
+    /// M7 lát 54: IMSQRT — dạng cực: √r·(cos θ/2 + i·sin θ/2).
+    private func imSqrt(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let z = try cx(a[0])
+        let r = hypot(z.re, z.im).squareRoot()
+        let half = atan2(z.im, z.re) / 2
+        let re = r * cos(half), im = r * sin(half)
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im)))
+    }
+
+    /// M7 lát 54: IMPOWER — dạng cực De Moivre r^n·(cos nθ + i·sin nθ)
+    /// (như Excel: (2+3i)^3 ra 9.00000000000001i chứ không phải 9i tròn);
+    /// 0^n: n > 0 → 0, n ≤ 0 → #NUM!.
+    private func imPower(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let z = try cx(a[0]), n = try nm(a[1])
+        guard n.isFinite else { throw fail(FormulaErrors.num) }
+        let r = hypot(z.re, z.im)
+        if r == 0 {
+            guard n > 0 else { throw fail(FormulaErrors.num) }
+            return .string("0")
+        }
+        let m = pow(r, n), th = atan2(z.im, z.re) * n
+        let re = m * cos(th), im = m * sin(th)
+        guard re.isFinite, im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex((re, im)))
+    }
+
+    /// sin/cos/sinh/cosh trên số phức (công thức góc cộng).
+    private func complexSin(_ z: Complex) -> Complex {
+        (sin(z.re) * cosh(z.im), cos(z.re) * sinh(z.im))
+    }
+    private func complexCos(_ z: Complex) -> Complex {
+        (cos(z.re) * cosh(z.im), -sin(z.re) * sinh(z.im))
+    }
+    private func complexSinh(_ z: Complex) -> Complex {
+        (sinh(z.re) * cos(z.im), cosh(z.re) * sin(z.im))
+    }
+    private func complexCosh(_ z: Complex) -> Complex {
+        (cosh(z.re) * cos(z.im), sinh(z.re) * sin(z.im))
+    }
+
+    /// M7 lát 54: IMSIN / IMCOS / IMTAN / IMSINH / IMCOSH / IMTANH và các
+    /// hàm nghịch đảo IMSEC / IMCSC / IMCOT / IMSECH / IMCSCH (= 1/hàm gốc);
+    /// mẫu số 0 hoặc tràn số → #NUM!.
+    private func imTrig(_ name: String, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...1)
+        let z = try cx(a[0])
+        let r: Complex
+        switch name {
+        case "IMSIN": r = complexSin(z)
+        case "IMCOS": r = complexCos(z)
+        case "IMSINH": r = complexSinh(z)
+        case "IMCOSH": r = complexCosh(z)
+        case "IMTAN": r = try complexDiv(complexSin(z), complexCos(z))
+        case "IMTANH": r = try complexDiv(complexSinh(z), complexCosh(z))
+        case "IMSEC": r = try complexDiv((1, 0), complexCos(z))
+        case "IMCSC": r = try complexDiv((1, 0), complexSin(z))
+        case "IMCOT": r = try complexDiv(complexCos(z), complexSin(z))
+        case "IMSECH": r = try complexDiv((1, 0), complexCosh(z))
+        case "IMCSCH": r = try complexDiv((1, 0), complexSinh(z))
+        default: throw fail(FormulaErrors.value)
+        }
+        guard r.re.isFinite, r.im.isFinite else { throw fail(FormulaErrors.num) }
+        return .string(formatComplex(r))
     }
     /// vd MROUND(1.3, 0.2) = 1.4 chứ không phải 1.2). `mode` áp cho thương x/m.
     private func roundMultiple(_ x: Double, _ m: Double, _ mode: NSDecimalNumber.RoundingMode) -> Double? {
