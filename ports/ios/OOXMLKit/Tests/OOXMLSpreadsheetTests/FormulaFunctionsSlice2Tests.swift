@@ -882,8 +882,12 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("ISBLANK(A1)", cells), .bool(false))
         XCTAssertEqual(calc("ISBLANK(\"\")", cells), .bool(false), "chuỗi rỗng không phải trống")
         XCTAssertEqual(calc("ISBLANK(0)", cells), .bool(false))
-        XCTAssertEqual(calc("ISBLANK(D1)", cells), err("#DIV/0!"), "lỗi lan truyền")
+        XCTAssertEqual(calc("ISBLANK(D1)", cells), .bool(false), "IS* không lan truyền lỗi đối số (Excel; oracle đợt 2 #26)")
         XCTAssertEqual(calc("ISBLANK(A1:B1)", cells), err("#VALUE!"), "vùng nhiều ô")
+        XCTAssertEqual(calc("ISNUMBER(A1:B1)", cells), err("#VALUE!"), "vùng nhiều ô")
+        XCTAssertEqual(calc("ISERROR(A1:B1)", cells), err("#VALUE!"), "vùng nhiều ô")
+        XCTAssertEqual(calc("ISNONTEXT(A1:B1)", cells), err("#VALUE!"), "vùng nhiều ô")
+        XCTAssertEqual(calc("ERROR.TYPE(A1:B1)", cells), err("#VALUE!"), "vùng nhiều ô")
         XCTAssertEqual(calc("ISBLANK()", cells), err("#VALUE!"), "thiếu đối số")
         XCTAssertEqual(calc("ISBLANK(A1,B1)", cells), err("#VALUE!"), "thừa đối số")
         // ISERR / ISERROR / ISNA
@@ -947,6 +951,23 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         XCTAssertEqual(calc("N(D1)", cells), err("#DIV/0!"), "lỗi lan truyền")
         XCTAssertEqual(calc("N(A1:B1)", cells), err("#VALUE!"), "vùng nhiều ô")
         XCTAssertEqual(calc("N()", cells), err("#VALUE!"))
+    }
+
+    func testInformationFunctionsImplicitIntersectionInCSE() {
+        // Trong công thức mảng (CSE), position được đặt nên scalar() giao ngầm vùng theo
+        // vị trí từng ô — kể cả khi ô giao nhau chứa #VALUE! thì IS* vẫn xét ô đó.
+        // (Ngoài CSE, position = nil nên scalar() không giao ngầm: ISBLANK(A1:B1) → #VALUE!,
+        // đã khóa ở testInformationFunctions.)
+        let e = FormulaEngine()
+        e.addSheet("Sheet1")
+        e.timeZone = TimeZone(secondsFromGMT: 0)!
+        e.setValue(n(10), sheet: "Sheet1", at: "A1")
+        e.setFormula("1+\"a\"", sheet: "Sheet1", at: "B1") // B1 chứa #VALUE!
+        e.setArrayFormula("ISBLANK(A1:B1)", sheet: "Sheet1", range: CellRange("D1:E1")!)
+        e.recalculate()
+        // D1 giao ngầm A1:B1 theo độ lệch: D1←A1=10 → FALSE; E1←B1=#VALUE! → FALSE (không ném)
+        XCTAssertEqual(e.value(sheet: "Sheet1", at: "D1"), .bool(false), "CSE D1←A1=10")
+        XCTAssertEqual(e.value(sheet: "Sheet1", at: "E1"), .bool(false), "CSE E1←B1 chứa #VALUE! → FALSE, không ném")
     }
 
     func testIsFormula() {

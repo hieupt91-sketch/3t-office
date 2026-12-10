@@ -55,7 +55,7 @@ extension FormulaEvaluator {
         switch name {
         // Thông tin / kiểm tra loại (không lan truyền lỗi trong đối số)
         case "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISERROR", "ISERR", "ISNA", "ISEVEN", "ISODD",
-             "N", "T", "TYPE", "ERROR.TYPE":
+             "ISNONTEXT", "N", "T", "TYPE", "ERROR.TYPE":
             return try info(name, a)
         case "XOR": return try xor(a)
         // Tra cứu
@@ -215,12 +215,8 @@ extension FormulaEvaluator {
         case "IFERROR", "IFNA": return try ifError(onlyNA: name == "IFNA", a)
         case "IFS": return try ifs(a)
         case "SWITCH": return try switchFn(a)
-        // Thông tin (M7 lát 46, INBOX-MAC #17)
-        case "ISBLANK", "ISERR", "ISERROR", "ISNA", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISNONTEXT":
-            return try infoFn(name, a)
+        // Thông tin chỉ M7 có (các hàm IS*/N/T/TYPE đã về info() sau khi #26 gộp)
         case "ISREF": return try isRef(a)
-        case "TYPE": return try typeFn(a)
-        case "N": return try nFn(a)
         case "ISFORMULA": return try isFormula(a)
         default: return nil
         }
@@ -1176,6 +1172,16 @@ extension FormulaEvaluator {
         try need(a, 1...1)
         let raw = eval(a[0])
         let v = scalar(raw)
+        // Vùng/mảng nhiều ô mà scalar() không rút về được (giao ngầm thất bại) → #VALUE!
+        // như Excel; ô đơn chứa lỗi thì IS* trả FALSE/kiểm lỗi, không lan truyền.
+        // TYPE đã trả 64 ở dưới; N/T/ISEVEN/ISODD tự lan truyền lỗi scalar nên không cần chặn.
+        if isMultiValue(raw), case .error(let e) = v, e == FormulaErrors.value, !scalarReduced(raw) {
+            switch name {
+            case "ISBLANK", "ISNUMBER", "ISTEXT", "ISLOGICAL", "ISERROR", "ISERR", "ISNA", "ISNONTEXT", "ERROR.TYPE":
+                throw fail(FormulaErrors.value)
+            default: break
+            }
+        }
         func isError(_ e: String?) -> Bool { if case .error(let x) = v { return e == nil || x == e } else { return false } }
         switch name {
         case "ISBLANK":
@@ -1184,6 +1190,7 @@ extension FormulaEvaluator {
         case "ISNUMBER": if case .number = v { return .bool(true) }; return .bool(false)
         case "ISTEXT": if case .string = v { return .bool(true) }; return .bool(false)
         case "ISLOGICAL": if case .bool = v { return .bool(true) }; return .bool(false)
+        case "ISNONTEXT": if case .string = v { return .bool(false) }; return .bool(true)
         case "ISERROR": return .bool(isError(nil))
         case "ISNA": return .bool(isError(FormulaErrors.na))
         case "ISERR":
@@ -1228,6 +1235,33 @@ extension FormulaEvaluator {
         case .scalar, .lambda: return false
         case .array(let rows): return rows.count > 1 || (rows.first?.count ?? 0) > 1
         case .ref(_, let r): return r.start != r.end
+        }
+    }
+
+    /// scalar() có rút được vùng/mảng nhiều ô về một giá trị không? Giao ngầm thành công
+    /// thì v là giá trị ô giao nhau — kể cả khi ô đó chứa lỗi #VALUE!; thất bại thì v = #VALUE!.
+    /// Giữ đồng bộ với scalar() (FormulaEvaluator.swift).
+    private func scalarReduced(_ raw: EvalValue) -> Bool {
+        switch raw {
+        case .ref(_, let r):
+            guard r.start != r.end else { return true } // ô đơn: luôn rút được
+            guard let pos = position else { return false } // không có vị trí: giao ngầm thất bại
+            let col = r.start.column == r.end.column ? r.start.column : pos.column
+            let row = r.start.row == r.end.row ? r.start.row : pos.row
+            if r.contains(CellReference(column: col, row: row)) { return true }
+            if let origin = arrayOrigin {
+                let i = pos.row - origin.row, j = pos.column - origin.column
+                let t = CellReference(column: r.start.column + j, row: r.start.row + i)
+                if i >= 0, j >= 0, r.contains(t) { return true }
+            }
+            return false
+        case .array(let rows):
+            guard rows.count > 1 || (rows.first?.count ?? 0) > 1 else { return true }
+            guard let pos = position, let origin = arrayOrigin else { return false }
+            let i = pos.row - origin.row, j = pos.column - origin.column
+            return rows.indices.contains(i) && rows[i].indices.contains(j)
+        default:
+            return true
         }
     }
 
@@ -2710,89 +2744,12 @@ extension FormulaEvaluator {
 
     // MARK: Logic
 
-    /// Nhóm hàm thông tin (M7 lát 46, INBOX-MAC #17). Quy tắc Excel:
-    /// - ISBLANK: chỉ TRUE khi ô thật sự trống; chuỗi rỗng → FALSE; lỗi đối số lan truyền.
-    /// - ISERR/ISERROR/ISNA: bắt lỗi thay vì lan truyền (ISERR trừ #N/A, ISNA chỉ #N/A).
-    /// - ISNUMBER/ISTEXT/ISLOGICAL: kiểm đúng kiểu; lỗi → FALSE (không lan truyền).
-    /// - ISNONTEXT: phủ định của ISTEXT — TRUE với số/logic/trống VÀ lỗi (lỗi không phải văn bản).
-    private func infoFn(_ name: String, _ a: [FormulaExpr]) throws -> CellValue {
-        try need(a, 1...1)
-        let v = scalar(eval(a[0]))
-        switch name {
-        case "ISBLANK":
-            if case .error = v { throw Abort(value: v) }
-            if case .empty = v { return .bool(true) }
-            return .bool(false)
-        case "ISERR":
-            if case .error(let e) = v { return .bool(e != FormulaErrors.na) }
-            return .bool(false)
-        case "ISERROR":
-            if case .error = v { return .bool(true) }
-            return .bool(false)
-        case "ISNA":
-            if case .error(let e) = v { return .bool(e == FormulaErrors.na) }
-            return .bool(false)
-        case "ISNUMBER":
-            if case .number = v { return .bool(true) }
-            return .bool(false)
-        case "ISTEXT":
-            if case .string = v { return .bool(true) }
-            return .bool(false)
-        case "ISLOGICAL":
-            if case .bool = v { return .bool(true) }
-            return .bool(false)
-        case "ISNONTEXT":
-            if case .string = v { return .bool(false) }
-            return .bool(true)
-        default:
-            throw fail(FormulaErrors.value)
-        }
-    }
-
     /// ISREF: TRUE khi đối số là tham chiếu (ô/vùng/tên vùng/INDIRECT); còn lại FALSE.
     /// Lỗi không phải tham chiếu → FALSE (không lan truyền).
     private func isRef(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 1...1)
         if case .ref = eval(a[0]) { return .bool(true) }
         return .bool(false)
-    }
-
-    /// Mã kiểu của một giá trị (Excel): số 1, chuỗi 2, logic 4, lỗi 16, mảng/vùng nhiều ô 64.
-    private func typeCode(_ v: CellValue) -> Int {
-        switch v {
-        case .number: return 1
-        case .string: return 2
-        case .bool: return 4
-        case .error: return 16
-        case .empty: return 1
-        }
-    }
-
-    /// TYPE: mã kiểu; ô trống → 1; lỗi → 16 (không lan truyền); vùng/mảng nhiều ô → 64.
-    private func typeFn(_ a: [FormulaExpr]) throws -> CellValue {
-        try need(a, 1...1)
-        switch eval(a[0]) {
-        case .scalar(let v): return .number(Double(typeCode(v)))
-        case .ref(let sh, let r):
-            if r.start == r.end { return .number(Double(typeCode(context.cellValue(sheet: sh, ref: r.start)))) }
-            return .number(64)
-        case .array(let rows):
-            if rows.count == 1, rows[0].count == 1 { return .number(Double(typeCode(rows[0][0]))) }
-            return .number(64)
-        case .lambda: throw fail(FormulaErrors.value)
-        }
-    }
-
-    /// N: số → chính nó; TRUE → 1, FALSE → 0; chuỗi/rỗng → 0; lỗi lan truyền nguyên vẹn.
-    /// Vùng nhiều ô/hằng mảng nhiều phần tử → #VALUE! (qua scalar()).
-    private func nFn(_ a: [FormulaExpr]) throws -> CellValue {
-        try need(a, 1...1)
-        switch scalar(eval(a[0])) {
-        case .error(let e): throw Abort(value: .error(e))
-        case .number(let d): return .number(d)
-        case .bool(let b): return .number(b ? 1 : 0)
-        case .string, .empty: return .number(0)
-        }
     }
 
     /// ISFORMULA: TRUE khi ô đơn được tham chiếu chứa công thức; vùng nhiều ô hoặc
