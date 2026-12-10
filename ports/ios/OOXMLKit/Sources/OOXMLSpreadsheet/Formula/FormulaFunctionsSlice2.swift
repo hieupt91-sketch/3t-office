@@ -159,6 +159,30 @@ extension FormulaEvaluator {
         case "PI": try need(a, 0...0); return .number(.pi)
         case "ROMAN": return try roman(a)
         case "ARABIC": return try arabic(a)
+        // Kỹ thuật (M7 lát 53, INBOX-MAC #17)
+        case "BIN2DEC": return try baseToDec(a, base: 2, bits: 10)
+        case "OCT2DEC": return try baseToDec(a, base: 8, bits: 30)
+        case "HEX2DEC": return try baseToDec(a, base: 16, bits: 40)
+        case "DEC2BIN": return try decToBase(a, base: 2, bits: 10)
+        case "DEC2OCT": return try decToBase(a, base: 8, bits: 30)
+        case "DEC2HEX": return try decToBase(a, base: 16, bits: 40)
+        case "BIN2HEX": return try baseToBase(a, fromBase: 2, fromBits: 10, toBase: 16, toBits: 40)
+        case "BIN2OCT": return try baseToBase(a, fromBase: 2, fromBits: 10, toBase: 8, toBits: 30)
+        case "HEX2BIN": return try baseToBase(a, fromBase: 16, fromBits: 40, toBase: 2, toBits: 10)
+        case "HEX2OCT": return try baseToBase(a, fromBase: 16, fromBits: 40, toBase: 8, toBits: 30)
+        case "OCT2BIN": return try baseToBase(a, fromBase: 8, fromBits: 30, toBase: 2, toBits: 10)
+        case "OCT2HEX": return try baseToBase(a, fromBase: 8, fromBits: 30, toBase: 16, toBits: 40)
+        case "BITAND": return try bitOp(.and, a)
+        case "BITOR": return try bitOp(.or, a)
+        case "BITXOR": return try bitOp(.xor, a)
+        case "BITLSHIFT": return try bitShift(left: true, a)
+        case "BITRSHIFT": return try bitShift(left: false, a)
+        case "DELTA": return try delta(a)
+        case "GESTEP": return try gestep(a)
+        case "ERF": return try erfFn(complement: false, precise: false, a)
+        case "ERF.PRECISE": return try erfFn(complement: false, precise: true, a)
+        case "ERFC": return try erfFn(complement: true, precise: false, a)
+        case "ERFC.PRECISE": return try erfFn(complement: true, precise: true, a)
         // Thống kê thứ tự
         case "MEDIAN": return try median(a)
         case "LARGE", "SMALL": return try largeSmall(name == "LARGE", a)
@@ -1749,7 +1773,166 @@ extension FormulaEvaluator {
         return .number(Double(total))
     }
 
-    /// M7 lát 47: làm tròn về bội số bằng Decimal (tránh sai số nhị phân,
+    // MARK: Kỹ thuật (M7 lát 53, INBOX-MAC #17)
+
+    /// M7 lát 53: đọc chuỗi số ở cơ số `base` (2/8/16), tối đa 10 ký tự,
+    /// trả giá trị có dấu theo bù 2 với `bits` bit (chỉ chuỗi đủ 10 ký tự
+    /// mới có dấu: giá trị ≥ 2^(bits-1) → trừ 2^bits); chuỗi rỗng → 0;
+    /// ký tự lạ hoặc quá dài → #NUM! (như Excel).
+    private func parseBase(_ s: String, base: Int, bits: Int) throws -> Int64 {
+        guard s.count <= 10 else { throw fail(FormulaErrors.num) }
+        if s.isEmpty { return 0 }
+        var v: Int64 = 0
+        for ch in s {
+            guard let d = ch.hexDigitValue, d < base else { throw fail(FormulaErrors.num) }
+            v = v * Int64(base) + Int64(d)
+        }
+        if s.count == 10, v >= (1 << (bits - 1)) { v -= 1 << bits }
+        return v
+    }
+
+    /// M7 lát 53: ghi giá trị `v` ở cơ số `base` với `bits` bit bù 2;
+    /// `places` (1...10) chêm 0 ở đầu, số âm bỏ qua places; kết quả dài
+    /// hơn places → #NUM!.
+    private func formatBase(_ v: Int64, base: Int, bits: Int, places: Int?) throws -> String {
+        let mask: Int64 = (1 << bits) - 1
+        var u = UInt64(bitPattern: v & mask)
+        let table: [Character] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+                                  "A", "B", "C", "D", "E", "F"]
+        var digits = ""
+        repeat {
+            digits.append(table[Int(u % UInt64(base))])
+            u /= UInt64(base)
+        } while u > 0
+        var out = String(digits.reversed())
+        if v >= 0, let p = places {
+            guard p >= 1, p <= 10 else { throw fail(FormulaErrors.num) }
+            guard out.count <= p else { throw fail(FormulaErrors.num) }
+            while out.count < p { out = "0" + out }
+        }
+        return out
+    }
+
+    /// M7 lát 53: đối số `places` tùy chọn — cắt về nguyên; thiếu hoặc rỗng → nil.
+    private func optPlaces(_ a: [FormulaExpr], _ i: Int) throws -> Int? {
+        guard i < a.count else { return nil }
+        let v = try sc(a[i])
+        if v == .empty { return nil }
+        guard let d = number(v), d.isFinite else { throw fail(FormulaErrors.value) }
+        return Int(d.rounded(.towardZero))
+    }
+
+    /// M7 lát 53: BIN2DEC / OCT2DEC / HEX2DEC — chuỗi → số có dấu.
+    private func baseToDec(_ a: [FormulaExpr], base: Int, bits: Int) throws -> CellValue {
+        try need(a, 1...1)
+        return .number(Double(try parseBase(try tx(a[0]), base: base, bits: bits)))
+    }
+
+    /// M7 lát 53: DEC2BIN / DEC2OCT / DEC2HEX — số cắt về nguyên, ngoài
+    /// khoảng có dấu của `bits` bit → #NUM!.
+    private func decToBase(_ a: [FormulaExpr], base: Int, bits: Int) throws -> CellValue {
+        try need(a, 1...2)
+        let d = try nm(a[0])
+        let lo = -Double(1 << (bits - 1)), hi = Double((1 << (bits - 1)) - 1)
+        guard d.isFinite, d >= lo, d <= hi else { throw fail(FormulaErrors.num) }
+        let v = Int64(d.rounded(.towardZero))
+        return .string(try formatBase(v, base: base, bits: bits, places: try optPlaces(a, 1)))
+    }
+
+    /// M7 lát 53: BIN2HEX / BIN2OCT / HEX2BIN / HEX2OCT / OCT2BIN / OCT2HEX —
+    /// đổi cơ số qua giá trị trung gian; ngoài khoảng đích → #NUM!.
+    private func baseToBase(_ a: [FormulaExpr], fromBase: Int, fromBits: Int,
+                            toBase: Int, toBits: Int) throws -> CellValue {
+        try need(a, 1...2)
+        let v = try parseBase(try tx(a[0]), base: fromBase, bits: fromBits)
+        let lo = -(1 << (toBits - 1)), hi = (1 << (toBits - 1)) - 1
+        guard v >= lo, v <= hi else { throw fail(FormulaErrors.num) }
+        return .string(try formatBase(v, base: toBase, bits: toBits, places: try optPlaces(a, 1)))
+    }
+
+    private enum BitOp { case and, or, xor }
+
+    /// M7 lát 53: toán tử BIT — đối số phải là số nguyên 0...2^48-1,
+    /// ngược lại → #NUM! (như Excel).
+    private func bitInt(_ e: FormulaExpr) throws -> UInt64 {
+        let d = try nm(e)
+        guard d.isFinite, d == d.rounded(.towardZero), d >= 0,
+              d < 281474976710656 else { throw fail(FormulaErrors.num) }
+        return UInt64(d)
+    }
+
+    private func bitOp(_ op: BitOp, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let x = try bitInt(a[0]), y = try bitInt(a[1])
+        let r: UInt64
+        switch op {
+        case .and: r = x & y
+        case .or: r = x | y
+        case .xor: r = x ^ y
+        }
+        return .number(Double(r))
+    }
+
+    /// M7 lát 53: BITLSHIFT / BITRSHIFT — dịch âm = dịch ngược chiều;
+    /// kết quả ≥ 2^48 → #NUM!; độ dịch kẹp ±64 để phép << / >> an toàn.
+    private func bitShift(left: Bool, _ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 2...2)
+        let v = try bitInt(a[0])
+        let sd = try nm(a[1])
+        guard sd.isFinite, sd == sd.rounded(.towardZero) else { throw fail(FormulaErrors.num) }
+        let s = sd > 63 ? 64 : sd < -63 ? -64 : Int(sd)
+        let limit: UInt64 = 281474976710656 // 2^48
+        var r: UInt64
+        if left {
+            if s >= 0 {
+                if s >= 48 { guard v == 0 else { throw fail(FormulaErrors.num) }; r = 0 }
+                else { r = v << s; guard r < limit else { throw fail(FormulaErrors.num) } }
+            } else {
+                r = -s >= 64 ? 0 : v >> (-s)
+            }
+        } else {
+            if s >= 0 {
+                r = s >= 64 ? 0 : v >> s
+            } else {
+                if -s >= 48 { guard v == 0 else { throw fail(FormulaErrors.num) }; r = 0 }
+                else { r = v << (-s); guard r < limit else { throw fail(FormulaErrors.num) } }
+            }
+        }
+        return .number(Double(r))
+    }
+
+    /// M7 lát 53: DELTA — 1 nếu hai số bằng nhau, ngược lại 0; đối số
+    /// thứ hai mặc định 0; không phải số → #VALUE!.
+    private func delta(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...2)
+        let x = try nm(a[0]), y = a.count == 2 ? try nm(a[1]) : 0
+        return .number(x == y ? 1 : 0)
+    }
+
+    /// M7 lát 53: GESTEP — 1 nếu số thứ nhất ≥ số thứ hai, ngược lại 0;
+    /// đối số thứ hai mặc định 0.
+    private func gestep(_ a: [FormulaExpr]) throws -> CellValue {
+        try need(a, 1...2)
+        let x = try nm(a[0]), y = a.count == 2 ? try nm(a[1]) : 0
+        return .number(x >= y ? 1 : 0)
+    }
+
+    /// M7 lát 53: ERF / ERF.PRECISE / ERFC / ERFC.PRECISE.
+    /// ERF(lower, [upper]) = erf(upper) − erf(lower); một đối số → erf(x).
+    private func erfFn(complement: Bool, precise: Bool, _ a: [FormulaExpr]) throws -> CellValue {
+        if precise || complement { try need(a, 1...1) } else { try need(a, 1...2) }
+        let lo = try nm(a[0])
+        let r: Double
+        if complement {
+            r = erfc(lo)
+        } else if precise || a.count == 1 {
+            r = erf(lo)
+        } else {
+            r = erf(try nm(a[1])) - erf(lo)
+        }
+        guard r.isFinite else { throw fail(FormulaErrors.num) }
+        return .number(r)
+    }
     /// vd MROUND(1.3, 0.2) = 1.4 chứ không phải 1.2). `mode` áp cho thương x/m.
     private func roundMultiple(_ x: Double, _ m: Double, _ mode: NSDecimalNumber.RoundingMode) -> Double? {
         guard var q = Decimal(string: String(format: "%.15g", x)),
