@@ -251,6 +251,19 @@ extension FormulaEvaluator {
         case "MAXIFS": return try ifsStat(.max, a)
         case "MINIFS": return try ifsStat(.min, a)
         case "AVERAGEIFS": return try ifsStat(.average, a)
+        // Cơ sở dữ liệu (M7 lát 57, INBOX-MAC #17)
+        case "DSUM": return try dbAggregate(.sum, a)
+        case "DAVERAGE": return try dbAggregate(.average, a)
+        case "DCOUNT": return try dbAggregate(.count, a)
+        case "DCOUNTA": return try dbAggregate(.countA, a)
+        case "DMAX": return try dbAggregate(.max, a)
+        case "DMIN": return try dbAggregate(.min, a)
+        case "DPRODUCT": return try dbAggregate(.product, a)
+        case "DGET": return try dbGet(a)
+        case "DVAR": return try dbAggregate(.varS, a)
+        case "DVARP": return try dbAggregate(.varP, a)
+        case "DSTDEV": return try dbAggregate(.stdevS, a)
+        case "DSTDEVP": return try dbAggregate(.stdevP, a)
         // Tài chính
         case "PMT": return try pmt(a)
         case "FV": return try fv(a)
@@ -3303,6 +3316,215 @@ extension FormulaEvaluator {
             guard n > 0 else { return .error(FormulaErrors.div0) }
             return .number(total / Double(n))
         }
+    }
+
+    // MARK: Cơ sở dữ liệu (M7 lát 57, INBOX-MAC #17)
+
+    /// Ô trống theo nghĩa của engine JS: .empty hoặc chuỗi "".
+    private func dbBlank(_ v: CellValue) -> Bool {
+        if case .empty = v { return true }
+        if case .string(let s) = v, s.isEmpty { return true }
+        return false
+    }
+
+    /// Ép một giá trị về số theo Number() của JS: số giữ nguyên, bool → 1/0,
+    /// chuỗi → Double sau khi trim (nil nếu không phải số), còn lại → nil.
+    private func dbNumeric(_ v: CellValue) -> Double? {
+        switch v {
+        case .number(let d): return d
+        case .bool(let b): return b ? 1 : 0
+        case .string(let s): return Double(s.trimmingCharacters(in: .whitespaces))
+        default: return nil
+        }
+    }
+
+    /// _equals của engine JS: trống bằng trống; nếu một phía là số thì ép cả
+    /// hai về số (chuỗi số được, bool = 1/0, chuỗi không phải số thì không bằng);
+    /// còn lại so chuỗi không phân biệt hoa/thường.
+    private func dbEquals(_ cell: CellValue, _ crit: CellValue) -> Bool {
+        let cb = dbBlank(cell), rb = dbBlank(crit)
+        if cb || rb { return cb && rb }
+        if case .number = cell, let a = dbNumeric(cell), let b = dbNumeric(crit) { return a == b }
+        if case .number = crit, let a = dbNumeric(cell), let b = dbNumeric(crit) { return a == b }
+        return FormulaEvaluator.text(cell).lowercased() == FormulaEvaluator.text(crit).lowercased()
+    }
+
+    /// So sánh có thứ tự kiểu _compareValues của JS: hai số so số; còn lại so
+    /// chuỗi (không phân biệt hoa/thường, sắp tự nhiên như localeCompare numeric:true).
+    private func dbCompare(_ cell: CellValue, _ other: CellValue) -> Int {
+        if case .number(let x) = cell, case .number(let y) = other {
+            return x < y ? -1 : (x > y ? 1 : 0)
+        }
+        let c = FormulaEvaluator.text(cell).compare(FormulaEvaluator.text(other),
+                                                   options: [.caseInsensitive, .numeric])
+        return c == .orderedAscending ? -1 : (c == .orderedDescending ? 1 : 0)
+    }
+
+    /// Khớp phần đầu (không neo cuối) kiểu matchCell của JS: `*` = chuỗi bất kỳ,
+    /// `?` = đúng 1 ký tự, còn lại là ký tự thường; không phân biệt hoa/thường.
+    /// Khác WildcardPattern: không có thoát `~`, và chỉ neo đầu (tiêu chí "App"
+    /// khớp ô "Apple" — quy ước riêng của hàm cơ sở dữ liệu trong Excel).
+    private func dbPrefixMatch(pattern: String, text: String) -> Bool {
+        let p = Array(pattern.lowercased().unicodeScalars)
+        let t = Array(text.lowercased().unicodeScalars)
+        func rec(_ pi: Int, _ ti: Int) -> Bool {
+            if pi == p.count { return true }
+            if p[pi] == "*" {
+                var k = ti
+                while k <= t.count {
+                    if rec(pi + 1, k) { return true }
+                    k += 1
+                }
+                return false
+            }
+            if p[pi] == "?" { return ti < t.count && rec(pi + 1, ti + 1) }
+            return ti < t.count && t[ti] == p[pi] && rec(pi + 1, ti + 1)
+        }
+        return rec(0, 0)
+    }
+
+    /// Tiêu chí bắt đầu bằng toán tử so sánh, theo _matchesCriteria của JS:
+    /// vế phải là số nếu trim xong vẫn là số, còn lại là chuỗi; "=" dùng
+    /// _equals (không ký tự đại diện — "=A*" không khớp "Apple"); "<>"/"!="
+    /// phủ định; "=" riêng lẻ khớp ô trống, "<>"/"!=" riêng lẻ khớp ô không trống.
+    private func dbOperatorMatch(op: String, rest: String, cell: CellValue) -> Bool {
+        if rest.isEmpty {
+            switch op {
+            case "=": return dbBlank(cell)
+            case "<>", "!=": return !dbBlank(cell)
+            default: break
+            }
+        }
+        let trimmed = rest.trimmingCharacters(in: .whitespaces)
+        let right: CellValue
+        if !trimmed.isEmpty, let d = Double(trimmed), d.isFinite { right = .number(d) }
+        else { right = .string(rest) }
+        switch op {
+        case "=": return dbEquals(cell, right)
+        case "<>", "!=": return !dbEquals(cell, right)
+        case "<": return dbCompare(cell, right) < 0
+        case ">": return dbCompare(cell, right) > 0
+        case "<=": return dbCompare(cell, right) <= 0
+        default: return dbCompare(cell, right) >= 0
+        }
+    }
+
+    /// Khớp một ô database với một ô tiêu chí, theo matchCell của engine JS.
+    /// Tiêu chí số/bool so bằng _equals; tiêu chí chuỗi có toán tử đi qua
+    /// _matchesCriteria; văn bản trần khớp phần đầu; tiêu chí lỗi coi như
+    /// văn bản là mã lỗi; ô tiêu chí trống đã được bỏ qua ở vòng lặp ngoài.
+    private func dbMatchCell(_ cell: CellValue, _ criterion: CellValue) -> Bool {
+        switch criterion {
+        case .number, .bool:
+            return dbEquals(cell, criterion)
+        case .error(let e):
+            return dbPrefixMatch(pattern: e, text: FormulaEvaluator.text(cell))
+        case .string(let s):
+            for op in ["<=", ">=", "<>", "!=", "=", "<", ">"] where s.hasPrefix(op) {
+                return dbOperatorMatch(op: op, rest: String(s.dropFirst(op.count)), cell: cell)
+            }
+            return dbPrefixMatch(pattern: s, text: FormulaEvaluator.text(cell))
+        case .empty:
+            return true
+        }
+    }
+
+    /// Chọn các giá trị ở cột field của những hàng database khớp tiêu chí.
+    /// Đúng 3 đối số, nếu không → #VALUE!; database/criteria rỗng → #VALUE!;
+    /// field là số (cắt phần lẻ, 1-based, ngoài khoảng → #VALUE!) hoặc tên
+    /// cột (không phân biệt hoa/thường, không có → #VALUE!); field trống →
+    /// #VALUE!; lỗi ở field lan truyền. Nhiều dòng tiêu chí = OR, trong một
+    /// dòng = AND; dòng tiêu chí toàn trống → khớp; tiêu chí trỏ cột không có
+    /// trong database → dòng đó không khớp; criteria chỉ có tiêu đề → khớp tất cả.
+    private func dbSelect(_ a: [FormulaExpr]) throws -> [CellValue] {
+        try need(a, 3...3)
+        let db = try grid(a[0])
+        let crit = try grid(a[2])
+        guard db.nRows >= 1, crit.nRows >= 1 else { throw fail(FormulaErrors.value) }
+        let headers = db.rows[0].map { FormulaEvaluator.text($0).lowercased() }
+        let field = try sc(a[1])
+        let column: Int
+        switch field {
+        case .number(let d):
+            guard d.isFinite, d >= 1, d <= Double(headers.count) else { throw fail(FormulaErrors.value) }
+            column = Int(d) - 1
+        case .error(let e):
+            throw fail(e)
+        default:
+            let name = FormulaEvaluator.text(field).lowercased()
+            guard !name.isEmpty, let idx = headers.firstIndex(of: name) else { throw fail(FormulaErrors.value) }
+            column = idx
+        }
+        let critHeaders = crit.rows[0].map { FormulaEvaluator.text($0).lowercased() }
+        var out: [CellValue] = []
+        for r in 1..<db.nRows {
+            let matched: Bool
+            if crit.nRows == 1 {
+                matched = true
+            } else {
+                matched = crit.rows[1...].contains { row in
+                    for k in 0..<critHeaders.count {
+                        guard k < row.count else { continue }
+                        let c = row[k]
+                        if dbBlank(c) { continue }
+                        guard let dbCol = headers.firstIndex(of: critHeaders[k]) else { return false }
+                        if !dbMatchCell(db.rows[r][dbCol], c) { return false }
+                    }
+                    return true
+                }
+            }
+            if matched { out.append(db.rows[r][column]) }
+        }
+        return out
+    }
+
+    /// Như dbSelect, cộng thêm: lỗi trong cột field của hàng khớp lan truyền
+    /// nguyên vẹn (dfn của JS — áp dụng cho mọi hàm D*, kể cả DCOUNT).
+    private func dbValues(_ a: [FormulaExpr]) throws -> [CellValue] {
+        let values = try dbSelect(a)
+        for v in values { if case .error(let e) = v { throw fail(e) } }
+        return values
+    }
+
+    /// M7 lát 57: DSUM / DAVERAGE / DCOUNT / DCOUNTA / DMAX / DMIN /
+    /// DPRODUCT / DVAR / DVARP / DSTDEV / DSTDEVP. Chỉ tính trên số
+    /// (DCOUNTA đếm mọi ô không trống); không có số nào: DSUM/DCOUNT → 0,
+    /// DAVERAGE → #DIV/0!, DMAX/DMIN/DPRODUCT → 0, phương sai mẫu cần n ≥ 2,
+    /// phương sai tổng thể cần n ≥ 1, ít hơn → #DIV/0!. Phương sai tính hai
+    /// lượt (trung bình rồi tổng bình phương độ lệch) như VAR/STDEV.
+    private enum DbAgg { case sum, average, count, countA, max, min, product, varS, varP, stdevS, stdevP }
+
+    private func dbAggregate(_ mode: DbAgg, _ a: [FormulaExpr]) throws -> CellValue {
+        let values = try dbValues(a)
+        let nums: [Double] = values.compactMap { if case .number(let d) = $0 { return d } else { return nil } }
+        switch mode {
+        case .sum: return .number(nums.reduce(0, +))
+        case .average:
+            guard !nums.isEmpty else { throw fail(FormulaErrors.div0) }
+            return .number(nums.reduce(0, +) / Double(nums.count))
+        case .count: return .number(Double(nums.count))
+        case .countA: return .number(Double(values.filter { !dbBlank($0) }.count))
+        case .max: return .number(nums.max() ?? 0)
+        case .min: return .number(nums.min() ?? 0)
+        case .product: return .number(nums.isEmpty ? 0 : nums.reduce(1, *))
+        case .varS, .varP, .stdevS, .stdevP:
+            let sample = mode == .varS || mode == .stdevS
+            guard nums.count >= (sample ? 2 : 1) else { throw fail(FormulaErrors.div0) }
+            let mean = nums.reduce(0, +) / Double(nums.count)
+            let ss = nums.reduce(0) { $0 + ($1 - mean) * ($1 - mean) }
+            let v = ss / Double(sample ? nums.count - 1 : nums.count)
+            return .number(mode == .varS || mode == .varP ? v : v.squareRoot())
+        }
+    }
+
+    /// M7 lát 57: DGET — giá trị duy nhất ở cột field của hàng khớp.
+    /// 0 hàng → #VALUE!, >1 hàng → #NUM!, đúng 1 hàng: ô trống → 0, còn lại
+    /// giữ nguyên giá trị (số/chuỗi/bool).
+    private func dbGet(_ a: [FormulaExpr]) throws -> CellValue {
+        let values = try dbValues(a)
+        guard !values.isEmpty else { throw fail(FormulaErrors.value) }
+        guard values.count == 1 else { throw fail(FormulaErrors.num) }
+        return dbBlank(values[0]) ? .number(0) : values[0]
     }
 
     // MARK: Logic

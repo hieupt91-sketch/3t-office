@@ -1676,6 +1676,202 @@ final class FormulaFunctionsSlice2Tests: XCTestCase {
         numNear("PPMT(0.1,2,3,1000,0,1)", -302.1148036253773, accuracy: 1e-9)
         numNear("IPMT(0.1,2,3,1000,0,1)+PPMT(0.1,2,3,1000,0,1)", -365.5589123867066, accuracy: 1e-9)
     }
+    /// Bang database dung chung cho nhom D* (khop fixture golden batch 8).
+    var dbCells: [String: CellValue] {
+        [
+            "A1": s("Tree"),
+            "B1": s("Height"),
+            "C1": s("Age"),
+            "D1": s("Yield"),
+            "E1": s("Profit"),
+            "G1": s("Tree"),
+            "H1": s("Height"),
+            "J1": s("Tree"),
+            "K1": s("Height"),
+            "M1": s("Tree"),
+            "P1": s("Tree"),
+            "A2": s("Apple"),
+            "B2": n(18),
+            "C2": n(20),
+            "D2": n(14),
+            "E2": n(105),
+            "G2": s("Apple"),
+            "H2": s(">10"),
+            "J2": s("Apple"),
+            "K2": s(">15"),
+            "M2": s("A*"),
+            "P2": s("="),
+            "A3": s("Pear"),
+            "B3": n(12),
+            "C3": n(12),
+            "D3": n(10),
+            "E3": n(96),
+            "G3": s("Pear"),
+            "J3": s("Pear"),
+            "K3": s("<10"),
+            "A4": s("Cherry"),
+            "B4": n(13),
+            "C4": n(14),
+            "D4": n(9),
+            "E4": n(105),
+            "G4": s("Tree"),
+            "A5": s("Apple"),
+            "B5": n(14),
+            "C5": n(15),
+            "D5": n(10),
+            "E5": n(75),
+            "G5": s("Pear"),
+            "A6": s("Pear"),
+            "B6": n(9),
+            "C6": n(8),
+            "D6": n(8),
+            "E6": n(77),
+            "G6": s("Cherry"),
+            "A7": s("Apple"),
+            "B7": n(8),
+            "C7": n(9),
+            "D7": n(6),
+            "E7": n(45),
+            "A8": s("Pear"),
+            "B8": n(9),
+            "C8": n(8),
+            "D8": n(7),
+            "E8": n(50),
+            "G8": s("Height"),
+            "H8": s("Age"),
+            "G9": s(">12"),
+            "H9": s("<20"),
+        ]
+    }
+
+    func testDatabaseFunctionsLat57() {
+        // 108 ca golden Excel 2016 batch 8 (DSUM/DAVERAGE/DCOUNT/DCOUNTA/DMAX/
+        // DMIN/DPRODUCT/DGET/DVAR/DVARP/DSTDEV/DSTDEVP).
+        numNear("DSUM(A1:E8,\"Yield\",G1:G2)", 30, accuracy: 1e-9, cells: dbCells)
+        numNear("DSUM(A1:E8,\"Profit\",G1:H2)", 180, accuracy: 1e-9, cells: dbCells)
+        numNear("DSUM(A1:E8,\"Height\",G4:G6)", 43, accuracy: 1e-9, cells: dbCells)
+        numNear("DSUM(A1:E8,\"Age\",G8:H9)", 29, accuracy: 1e-9, cells: dbCells)
+        numNear("DSUM(A1:E8,3,J1:K3)", 36, accuracy: 1e-9, cells: dbCells)
+        numNear("DSUM(A1:E8,\"Yield\",M1:M2)", 30, accuracy: 1e-9, cells: dbCells)
+        numNear("DSUM(A1:E8,\"Profit\",P1:P2)", 0, accuracy: 1e-9, cells: dbCells)
+        numNear("DSUM(A1:E8,\"Yield\",G1:G3)", 55, accuracy: 1e-9, cells: dbCells)
+        numNear("DAVERAGE(A1:E8,\"Yield\",G1:G2)", 10, accuracy: 1e-9, cells: dbCells)
+        numNear("DAVERAGE(A1:E8,\"Profit\",G1:H2)", 90, accuracy: 1e-9, cells: dbCells)
+        numNear("DAVERAGE(A1:E8,\"Height\",G4:G6)", 10.75, accuracy: 1e-9, cells: dbCells)
+        numNear("DAVERAGE(A1:E8,\"Age\",G8:H9)", 14.5, accuracy: 1e-9, cells: dbCells)
+        numNear("DAVERAGE(A1:E8,3,J1:K3)", 12, accuracy: 1e-9, cells: dbCells)
+        numNear("DAVERAGE(A1:E8,\"Yield\",M1:M2)", 10, accuracy: 1e-9, cells: dbCells)
+        XCTAssertEqual(calc("DAVERAGE(A1:E8,\"Profit\",P1:P2)", dbCells), err("#DIV/0!"))
+        numNear("DAVERAGE(A1:E8,\"Yield\",G1:G3)", 9.166666666666666, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNT(A1:E8,\"Yield\",G1:G2)", 3, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNT(A1:E8,\"Profit\",G1:H2)", 2, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNT(A1:E8,\"Height\",G4:G6)", 4, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNT(A1:E8,\"Age\",G8:H9)", 2, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNT(A1:E8,3,J1:K3)", 3, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNT(A1:E8,\"Yield\",M1:M2)", 3, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNT(A1:E8,\"Profit\",P1:P2)", 0, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNT(A1:E8,\"Yield\",G1:G3)", 6, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNTA(A1:E8,\"Yield\",G1:G2)", 3, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNTA(A1:E8,\"Profit\",G1:H2)", 2, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNTA(A1:E8,\"Height\",G4:G6)", 4, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNTA(A1:E8,\"Age\",G8:H9)", 2, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNTA(A1:E8,3,J1:K3)", 3, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNTA(A1:E8,\"Yield\",M1:M2)", 3, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNTA(A1:E8,\"Profit\",P1:P2)", 0, accuracy: 1e-9, cells: dbCells)
+        numNear("DCOUNTA(A1:E8,\"Yield\",G1:G3)", 6, accuracy: 1e-9, cells: dbCells)
+        numNear("DMAX(A1:E8,\"Yield\",G1:G2)", 14, accuracy: 1e-9, cells: dbCells)
+        numNear("DMAX(A1:E8,\"Profit\",G1:H2)", 105, accuracy: 1e-9, cells: dbCells)
+        numNear("DMAX(A1:E8,\"Height\",G4:G6)", 13, accuracy: 1e-9, cells: dbCells)
+        numNear("DMAX(A1:E8,\"Age\",G8:H9)", 15, accuracy: 1e-9, cells: dbCells)
+        numNear("DMAX(A1:E8,3,J1:K3)", 20, accuracy: 1e-9, cells: dbCells)
+        numNear("DMAX(A1:E8,\"Yield\",M1:M2)", 14, accuracy: 1e-9, cells: dbCells)
+        numNear("DMAX(A1:E8,\"Profit\",P1:P2)", 0, accuracy: 1e-9, cells: dbCells)
+        numNear("DMAX(A1:E8,\"Yield\",G1:G3)", 14, accuracy: 1e-9, cells: dbCells)
+        numNear("DMIN(A1:E8,\"Yield\",G1:G2)", 6, accuracy: 1e-9, cells: dbCells)
+        numNear("DMIN(A1:E8,\"Profit\",G1:H2)", 75, accuracy: 1e-9, cells: dbCells)
+        numNear("DMIN(A1:E8,\"Height\",G4:G6)", 9, accuracy: 1e-9, cells: dbCells)
+        numNear("DMIN(A1:E8,\"Age\",G8:H9)", 14, accuracy: 1e-9, cells: dbCells)
+        numNear("DMIN(A1:E8,3,J1:K3)", 8, accuracy: 1e-9, cells: dbCells)
+        numNear("DMIN(A1:E8,\"Yield\",M1:M2)", 6, accuracy: 1e-9, cells: dbCells)
+        numNear("DMIN(A1:E8,\"Profit\",P1:P2)", 0, accuracy: 1e-9, cells: dbCells)
+        numNear("DMIN(A1:E8,\"Yield\",G1:G3)", 6, accuracy: 1e-9, cells: dbCells)
+        numNear("DPRODUCT(A1:E8,\"Yield\",G1:G2)", 840, accuracy: 1e-9, cells: dbCells)
+        numNear("DPRODUCT(A1:E8,\"Profit\",G1:H2)", 7875, accuracy: 1e-9, cells: dbCells)
+        numNear("DPRODUCT(A1:E8,\"Height\",G4:G6)", 12636, accuracy: 1e-9, cells: dbCells)
+        numNear("DPRODUCT(A1:E8,\"Age\",G8:H9)", 210, accuracy: 1e-9, cells: dbCells)
+        numNear("DPRODUCT(A1:E8,3,J1:K3)", 1280, accuracy: 1e-9, cells: dbCells)
+        numNear("DPRODUCT(A1:E8,\"Yield\",M1:M2)", 840, accuracy: 1e-9, cells: dbCells)
+        numNear("DPRODUCT(A1:E8,\"Profit\",P1:P2)", 0, accuracy: 1e-9, cells: dbCells)
+        numNear("DPRODUCT(A1:E8,\"Yield\",G1:G3)", 470400, accuracy: 1e-9, cells: dbCells)
+        XCTAssertEqual(calc("DGET(A1:E8,\"Yield\",G1:G2)", dbCells), err("#NUM!"))
+        XCTAssertEqual(calc("DGET(A1:E8,\"Profit\",G1:H2)", dbCells), err("#NUM!"))
+        XCTAssertEqual(calc("DGET(A1:E8,\"Height\",G4:G6)", dbCells), err("#NUM!"))
+        XCTAssertEqual(calc("DGET(A1:E8,\"Age\",G8:H9)", dbCells), err("#NUM!"))
+        XCTAssertEqual(calc("DGET(A1:E8,3,J1:K3)", dbCells), err("#NUM!"))
+        XCTAssertEqual(calc("DGET(A1:E8,\"Yield\",M1:M2)", dbCells), err("#NUM!"))
+        XCTAssertEqual(calc("DGET(A1:E8,\"Profit\",P1:P2)", dbCells), err("#VALUE!"))
+        XCTAssertEqual(calc("DGET(A1:E8,\"Yield\",G1:G3)", dbCells), err("#NUM!"))
+        numNear("DVAR(A1:E8,\"Yield\",G1:G2)", 16, accuracy: 1e-9, cells: dbCells)
+        numNear("DVAR(A1:E8,\"Profit\",G1:H2)", 450, accuracy: 1e-9, cells: dbCells)
+        numNear("DVAR(A1:E8,\"Height\",G4:G6)", 4.25, accuracy: 1e-9, cells: dbCells)
+        numNear("DVAR(A1:E8,\"Age\",G8:H9)", 0.5, accuracy: 1e-9, cells: dbCells)
+        numNear("DVAR(A1:E8,3,J1:K3)", 48, accuracy: 1e-9, cells: dbCells)
+        numNear("DVAR(A1:E8,\"Yield\",M1:M2)", 16, accuracy: 1e-9, cells: dbCells)
+        XCTAssertEqual(calc("DVAR(A1:E8,\"Profit\",P1:P2)", dbCells), err("#DIV/0!"))
+        numNear("DVAR(A1:E8,\"Yield\",G1:G3)", 8.166666666666663, accuracy: 1e-9, cells: dbCells)
+        numNear("DVARP(A1:E8,\"Yield\",G1:G2)", 10.666666666666666, accuracy: 1e-9, cells: dbCells)
+        numNear("DVARP(A1:E8,\"Profit\",G1:H2)", 225, accuracy: 1e-9, cells: dbCells)
+        numNear("DVARP(A1:E8,\"Height\",G4:G6)", 3.1875, accuracy: 1e-9, cells: dbCells)
+        numNear("DVARP(A1:E8,\"Age\",G8:H9)", 0.25, accuracy: 1e-9, cells: dbCells)
+        numNear("DVARP(A1:E8,3,J1:K3)", 32, accuracy: 1e-9, cells: dbCells)
+        numNear("DVARP(A1:E8,\"Yield\",M1:M2)", 10.666666666666666, accuracy: 1e-9, cells: dbCells)
+        XCTAssertEqual(calc("DVARP(A1:E8,\"Profit\",P1:P2)", dbCells), err("#DIV/0!"))
+        numNear("DVARP(A1:E8,\"Yield\",G1:G3)", 6.805555555555555, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEV(A1:E8,\"Yield\",G1:G2)", 4, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEV(A1:E8,\"Profit\",G1:H2)", 21.213203435596427, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEV(A1:E8,\"Height\",G4:G6)", 2.0615528128088303, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEV(A1:E8,\"Age\",G8:H9)", 0.7071067811865476, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEV(A1:E8,3,J1:K3)", 6.928203230275509, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEV(A1:E8,\"Yield\",M1:M2)", 4, accuracy: 1e-9, cells: dbCells)
+        XCTAssertEqual(calc("DSTDEV(A1:E8,\"Profit\",P1:P2)", dbCells), err("#DIV/0!"))
+        numNear("DSTDEV(A1:E8,\"Yield\",G1:G3)", 2.8577380332470406, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEVP(A1:E8,\"Yield\",G1:G2)", 3.265986323710904, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEVP(A1:E8,\"Profit\",G1:H2)", 15, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEVP(A1:E8,\"Height\",G4:G6)", 1.7853571071357126, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEVP(A1:E8,\"Age\",G8:H9)", 0.5, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEVP(A1:E8,3,J1:K3)", 5.656854249492381, accuracy: 1e-9, cells: dbCells)
+        numNear("DSTDEVP(A1:E8,\"Yield\",M1:M2)", 3.265986323710904, accuracy: 1e-9, cells: dbCells)
+        XCTAssertEqual(calc("DSTDEVP(A1:E8,\"Profit\",P1:P2)", dbCells), err("#DIV/0!"))
+        numNear("DSTDEVP(A1:E8,\"Yield\",G1:G3)", 2.6087459737497545, accuracy: 1e-9, cells: dbCells)
+        numNear("DSUM(A1:E8,2,G1:G2)", 40, accuracy: 1e-9, cells: dbCells)
+        XCTAssertEqual(calc("DSUM(A1:E8,0,G1:G2)", dbCells), err("#VALUE!"))
+        XCTAssertEqual(calc("DSUM(A1:E8,9,G1:G2)", dbCells), err("#VALUE!"))
+        XCTAssertEqual(calc("DSUM(A1:E8,\"Nope\",G1:G2)", dbCells), err("#VALUE!"))
+        numNear("DCOUNT(A1:E8,2,G1:G2)", 3, accuracy: 1e-9, cells: dbCells)
+        XCTAssertEqual(calc("DCOUNT(A1:E8,0,G1:G2)", dbCells), err("#VALUE!"))
+        XCTAssertEqual(calc("DCOUNT(A1:E8,9,G1:G2)", dbCells), err("#VALUE!"))
+        XCTAssertEqual(calc("DCOUNT(A1:E8,\"Nope\",G1:G2)", dbCells), err("#VALUE!"))
+        XCTAssertEqual(calc("DGET(A1:E8,2,G1:G2)", dbCells), err("#NUM!"))
+        XCTAssertEqual(calc("DGET(A1:E8,0,G1:G2)", dbCells), err("#VALUE!"))
+        XCTAssertEqual(calc("DGET(A1:E8,9,G1:G2)", dbCells), err("#VALUE!"))
+        XCTAssertEqual(calc("DGET(A1:E8,\"Nope\",G1:G2)", dbCells), err("#VALUE!"))
+        // Ngoai golden.
+        XCTAssertEqual(calc("DGET(A1:E8,\"Yield\",J1:K2)", dbCells), n(14), "DGET dung 1 hang")
+        XCTAssertEqual(calc("DGET(A1:E8,\"Tree\",J1:K2)", dbCells), s("Apple"), "DGET tra chuoi")
+        numNear("DSUM(A1:E8,\"yield\",G1:G2)", 30, accuracy: 1e-9, cells: dbCells, "field khong phan biet hoa/thuong")
+        numNear("DSUM(A1:E8,\"Yield\",G1:G1)", 64, accuracy: 1e-9, cells: dbCells, "criteria chi co tieu de = khop tat ca")
+        numNear("DCOUNTA(A1:E8,\"Tree\",G1:G2)", 3, accuracy: 1e-9, cells: dbCells, "DCOUNTA dem ca o chu")
+        numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 0, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Nope"), "T2": s("x")]) { _, new in new }, "tieu chi cot la = khong khop")
+        numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 30, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Tree"), "T2": s("App")]) { _, new in new }, "tieu chi van ban khop phan dau")
+        numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 0, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Tree"), "T2": s("=A*")]) { _, new in new }, "\"=A*\" khong dung ky tu dai dien")
+        numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 34, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Tree"), "T2": s("<>Apple")]) { _, new in new }, "tieu chi <>")
+        numNear("DSUM(A1:E8,\"Yield\",T1:T2)", 14, accuracy: 1e-9, cells: dbCells.merging(["T1": s("Height"), "T2": n(18)]) { _, new in new }, "tieu chi so")
+        numNear("DSUM(A1:E8,Z1,G1:G2)", 30, accuracy: 1e-9, cells: dbCells.merging(["Z1": s("Yield")]) { _, new in new }, "field la tham chieu o")
+        XCTAssertEqual(calc("DSUM(A1:E8,\"Yield\")", dbCells), err("#VALUE!"), "thieu doi so")
+        XCTAssertEqual(calc("DSUM(A1:E8,\"Yield\",G1:G2,1)", dbCells), err("#VALUE!"), "thua doi so")
+        XCTAssertEqual(calc("DSUM(A1:B2,\"V\",D1:D2)", ["A1": s("K"), "B1": s("V"), "A2": s("x"), "B2": err("#N/A"), "D1": s("K"), "D2": s("x")]), err("#N/A"), "loi o cot field lan truyen")
+        XCTAssertEqual(calc("DGET(A1:B2,\"V\",D1:D2)", ["A1": s("K"), "B1": s("V"), "A2": s("x"), "D1": s("K"), "D2": s("x")]), n(0), "DGET 1 hang, field trong -> 0")
+    }
 
     /// E-3: định dạng số nâng cao của TEXT (giá trị khớp LibreOffice 24.2 trong bộ oracle, Excel cùng kết quả).
     func testTextAdvancedNumberFormats() {
