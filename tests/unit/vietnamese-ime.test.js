@@ -196,5 +196,85 @@ export async function runVietnameseImeUnitTests() {
     normalizer.destroy();
   });
 
+  await asyncTest("IME caret: composition defers input normalization and preserves selection", async () => {
+    const handlers = {};
+    const input = { tagName: "INPUT", value: "", selectionStart: 0, selectionEnd: 0,
+      addEventListener(type, fn) { handlers[type] = fn; }, removeEventListener() {},
+      setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; } };
+    const normalizer = new InputNormalizer().attach(input);
+    try {
+      handlers.compositionstart();
+      input.value = "a\u0301bc"; input.selectionStart = 2; input.selectionEnd = 4;
+      handlers.input({ isComposing: true });
+      await new Promise(r => setTimeout(r, 90));
+      normalizer.normalizeNow();
+      assert.equal(input.value, "a\u0301bc");
+      assert.deepEqual([input.selectionStart, input.selectionEnd], [2, 4]);
+      handlers.compositionend();
+      await new Promise(r => setTimeout(r, 50));
+      assert.equal(input.value, "ábc");
+      assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
+    } finally { normalizer.destroy(); }
+  });
+
+  await asyncTest("IME caret: backspace burst settles without composition events", async () => {
+    const handlers = {};
+    const input = { tagName: "INPUT", value: "", selectionStart: 0, selectionEnd: 0,
+      addEventListener(type, fn) { handlers[type] = fn; }, removeEventListener() {},
+      setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; } };
+    const normalizer = new InputNormalizer().attach(input);
+    try {
+      handlers.keydown({ key: "Backspace" });
+      input.value = "a\u0301x"; input.selectionStart = input.selectionEnd = 2;
+      handlers.input({});
+      normalizer.normalizeNow();
+      assert.equal(input.value, "a\u0301x");
+      await new Promise(r => setTimeout(r, 100));
+      assert.equal(input.value, "áx");
+      assert.equal(input.selectionStart, 1);
+    } finally { normalizer.destroy(); }
+  });
+
+  for (const mode of ["text selection", "element selection", "text caret"]) {
+    await asyncTest(`IME caret: contenteditable ${mode} survives composition`, async () => {
+      const elementStart = mode === "element selection";
+      const caret = mode === "text caret";
+      const old = { window: globalThis.window, document: globalThis.document, Node: globalThis.Node, NodeFilter: globalThis.NodeFilter };
+      const handlers = {};
+      const textNode = { nodeType: 3, data: "a\u0301bc" };
+      const root = { nodeType: 1, isContentEditable: true, textContent: "a\u0301bc",
+        addEventListener(type, fn) { handlers[type] = fn; }, removeEventListener() {} };
+      const range = { startContainer: elementStart ? root : textNode, startOffset: elementStart ? 0 : 2,
+        endContainer: textNode, endOffset: caret ? 2 : 4,
+        setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+        setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; } };
+      const selection = { rangeCount: 1, anchorNode: textNode, anchorOffset: caret ? 2 : 4,
+        focusNode: range.startContainer, focusOffset: range.startOffset, getRangeAt: () => range,
+        setBaseAndExtent(a, ao, f, fo) { this.anchorNode = a; this.anchorOffset = ao; this.focusNode = f; this.focusOffset = fo; } };
+      globalThis.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
+      globalThis.NodeFilter = { SHOW_TEXT: 4 };
+      globalThis.window = { getSelection: () => selection };
+      globalThis.document = { createTreeWalker: () => { let done = false; return { nextNode: () => done ? null : (done = true, textNode) }; } };
+      const normalizer = new InputNormalizer().attach(root);
+      try {
+        handlers.compositionstart(); handlers.input({ isComposing: true });
+        await new Promise(r => setTimeout(r, 90));
+        assert.equal(textNode.data, "a\u0301bc");
+        assert.equal(selection.anchorOffset, caret ? 2 : 4);
+        handlers.compositionend();
+        await new Promise(r => setTimeout(r, 50));
+        assert.equal(textNode.data, "ábc");
+        assert.equal(selection.anchorOffset, caret ? 1 : 3);
+        assert.equal(selection.focusOffset, elementStart ? 0 : 1);
+        assert.equal(selection.focusNode, elementStart ? root : textNode);
+      } finally {
+        normalizer.destroy();
+        for (const [key, value] of Object.entries(old)) {
+          if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+        }
+      }
+    });
+  }
+
   return results;
 }

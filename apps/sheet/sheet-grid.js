@@ -2498,10 +2498,14 @@ export class SheetGridController {
     } else {
       session.update(value, caret);
     }
-    if (this.formulaInput) {
+    if (this.formulaInput && !(options.source === "input" && options.composing)) {
+      const preserveSelection = this.formulaInput.value === session.value &&
+        this.formulaInput.selectionStart === session.caret;
+      const selectionEnd = preserveSelection ? this.formulaInput.selectionEnd : session.caret;
+      const direction = preserveSelection ? this.formulaInput.selectionDirection : undefined;
       this.formulaInput.value = session.value;
       if (typeof this.formulaInput.setSelectionRange === "function") {
-        this.formulaInput.setSelectionRange(session.caret, session.caret);
+        this.formulaInput.setSelectionRange(session.caret, selectionEnd ?? session.caret, direction);
       }
     }
     if (session.sheet === this.activeSheet && session.coord?.c === this.selectedCoord.c && session.coord?.r === this.selectedCoord.r) {

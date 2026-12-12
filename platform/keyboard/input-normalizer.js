@@ -113,35 +113,40 @@ export function normalizeContentEditableNfc(root) {
   const node = range.startContainer;
   if (!node) return false;
 
-  if (node.nodeType === Node.TEXT_NODE) {
-    const origText = node.data;
-    const normText = origText.normalize("NFC");
-    if (origText !== normText) {
-      const origOffset = range.startOffset;
-      const normOffset = origText.slice(0, origOffset).normalize("NFC").length;
-      node.data = normText;
-      range.setStart(node, Math.min(normOffset, normText.length));
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      return true;
-    }
-  } else if (node.nodeType === Node.ELEMENT_NODE) {
-    // Check all descendant text nodes
-    let modified = false;
+  const start = { node: range.startContainer, offset: range.startOffset };
+  const end = { node: range.endContainer, offset: range.endOffset };
+  const anchor = { node: sel.anchorNode, offset: sel.anchorOffset };
+  const focus = { node: sel.focusNode, offset: sel.focusOffset };
+  const points = [start, end, anchor, focus];
+  const nodes = [];
+  if (node.nodeType === Node.TEXT_NODE) nodes.push(node);
+  else if (node.nodeType === Node.ELEMENT_NODE) {
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     let current;
-    while ((current = walker.nextNode())) {
-      const orig = current.data;
-      const norm = orig.normalize("NFC");
-      if (orig !== norm) {
-        current.data = norm;
-        modified = true;
-      }
-    }
-    return modified;
+    while ((current = walker.nextNode())) nodes.push(current);
   }
-  return false;
+  let modified = false;
+  for (const textNode of nodes) {
+    const original = textNode.data;
+    const normalized = original.normalize("NFC");
+    if (original === normalized) continue;
+    for (const point of points) {
+      if (point.node === textNode) point.offset = original.slice(0, point.offset).normalize("NFC").length;
+    }
+    textNode.data = normalized;
+    modified = true;
+  }
+  if (modified) {
+    if (typeof sel.setBaseAndExtent === "function" && anchor.node && focus.node) {
+      sel.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    } else {
+      range.setStart(start.node, start.offset);
+      range.setEnd(end.node, end.offset);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+  return modified;
 }
 
 /**
@@ -182,6 +187,8 @@ export class InputNormalizer {
 
     this._lastBackspaceTime = 0;
     this._burstSettleTimer = null;
+    this._isComposing = false;
+    this._normalizePending = false;
     this._listeners = [];
   }
 
@@ -218,15 +225,20 @@ export class InputNormalizer {
     // 2. Input listener: detect burst insertions and normalize
     const onInput = (e) => {
       const now = Date.now();
-      if (now - this._lastBackspaceTime < IME_BURST_WINDOW_MS || globalImeTracker.isBurstActive()) {
+      if (e.isComposing || now - this._lastBackspaceTime < IME_BURST_WINDOW_MS || globalImeTracker.isBurstActive()) {
         globalImeTracker.notifyBurstStart();
         globalImeTracker.scheduleBurstEnd(IME_BURST_WINDOW_MS);
       }
 
       if (this._burstSettleTimer) clearTimeout(this._burstSettleTimer);
-      this._burstSettleTimer = setTimeout(() => {
-        this.normalizeNow();
-      }, IME_BURST_WINDOW_MS);
+      this._burstSettleTimer = null;
+      this._normalizePending = true;
+      if (!this._isComposing && !e.isComposing && !globalImeTracker.isBurstActive()) {
+        this._burstSettleTimer = setTimeout(() => {
+          this._burstSettleTimer = null;
+          this.normalizeNow();
+        }, IME_BURST_WINDOW_MS);
+      }
       // Bước hoàn tác chỉ ghi khi người gõ DỪNG (như Office: hoàn tác theo cụm chữ), không phải sau từng ký tự:
       // trước đây khoảng nghỉ > 60 ms giữa hai phím đã tạo một bước riêng, Ctrl+Z chỉ bỏ được một ký tự.
       // Ranh giới từ (dấu cách, dấu câu, Enter) vẫn ghi ngay ở onKeyDown.
@@ -238,10 +250,16 @@ export class InputNormalizer {
     };
 
     // 3. Composition events (TSF / Windows built-in IME)
-    const onCompositionStart = () => globalImeTracker.notifyBurstStart();
+    const onCompositionStart = () => {
+      this._isComposing = true;
+      if (this._burstSettleTimer) clearTimeout(this._burstSettleTimer);
+      this._burstSettleTimer = null;
+      globalImeTracker.notifyBurstStart();
+    };
     const onCompositionEnd = () => {
+      this._isComposing = false;
+      this._normalizePending = true;
       globalImeTracker.scheduleBurstEnd(20);
-      this.normalizeNow();
       this._recordWordSnapshot();
     };
 
@@ -258,6 +276,9 @@ export class InputNormalizer {
     element.addEventListener("blur", onBlur);
 
     this._listeners.push(
+      globalImeTracker.onBurstStateChange(active => {
+        if (!active && this._normalizePending && !this._isComposing) this.normalizeNow();
+      }),
       () => element.removeEventListener("keydown", onKeyDown, true),
       () => element.removeEventListener("input", onInput),
       () => element.removeEventListener("compositionstart", onCompositionStart),
@@ -280,6 +301,11 @@ export class InputNormalizer {
 
   normalizeNow() {
     if (!this.target) return;
+    if (this._isComposing || globalImeTracker.isBurstActive()) {
+      this._normalizePending = true;
+      return;
+    }
+    this._normalizePending = false;
     if (this.target.isContentEditable || this.target.getAttribute?.("contenteditable") === "true") {
       normalizeContentEditableNfc(this.target);
     } else if (this.target.tagName === "INPUT" || this.target.tagName === "TEXTAREA") {
