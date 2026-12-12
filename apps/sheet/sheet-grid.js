@@ -3135,23 +3135,17 @@ export class SheetGridController {
     const startColNum = this._columnNumber(norm.start.c);
     const endColNum = this._columnNumber(norm.end.c);
 
-    // Gắn tay cầm di chuyển cho các cạnh của vùng chọn (hoặc ô đơn)
-    for (let cNum = startColNum; cNum <= endColNum; cNum++) {
-      const col = this._columnLabel(cNum);
-      const topCell = this.container?.querySelector?.(`.vno-grid-cell[data-coord="${col}${norm.start.r}"]`);
-      if (topCell) this._attachMoveHandleSide(topCell, "top");
-      const bottomCell = this.container?.querySelector?.(`.vno-grid-cell[data-coord="${col}${norm.end.r}"]`);
-      if (bottomCell) this._attachMoveHandleSide(bottomCell, "bottom");
-    }
-    for (let r = norm.start.r; r <= norm.end.r; r++) {
-      const leftCell = this.container?.querySelector?.(`.vno-grid-cell[data-coord="${norm.start.c}${r}"]`);
-      if (leftCell) this._attachMoveHandleSide(leftCell, "left");
-      const rightCell = this.container?.querySelector?.(`.vno-grid-cell[data-coord="${norm.end.c}${r}"]`);
-      if (rightCell) this._attachMoveHandleSide(rightCell, "right");
-    }
-
-    const endCell = this.container?.querySelector?.(`.vno-grid-cell[data-coord="${norm.end.c}${norm.end.r}"]`);
-    if (endCell) this._attachAutofillHandle(endCell);
+    // Only rendered cells can carry handles; logical selections may span the entire sheet.
+    this.container?.querySelectorAll?.(".vno-grid-cell[data-coord]").forEach(cell => {
+      const row = Number(cell.dataset.row);
+      const col = this._columnNumber(cell.dataset.col);
+      if (row < norm.start.r || row > norm.end.r || col < startColNum || col > endColNum) return;
+      if (row === norm.start.r) this._attachMoveHandleSide(cell, "top");
+      if (row === norm.end.r) this._attachMoveHandleSide(cell, "bottom");
+      if (col === startColNum) this._attachMoveHandleSide(cell, "left");
+      if (col === endColNum) this._attachMoveHandleSide(cell, "right");
+      if (row === norm.end.r && col === endColNum) this._attachAutofillHandle(cell);
+    });
 
     if (this.nameBox) {
       const label = this.getSelectionNameLabel();

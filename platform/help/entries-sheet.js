@@ -7,6 +7,20 @@ import { registerHelpEntries } from "./help-catalog.js";
 
 export const SHEET_HELP_ENTRIES = [
   {
+    id: "sheet.diagnostic.inputWatchdog",
+    app: "sheet",
+    commandIds: [],
+    title: "Ghi log chẩn đoán khi Sheet treo do chuột",
+    summary: "Bật chế độ chẩn đoán tạm thời để ghi sự kiện chuột và dấu hiệu giao diện ngừng phản hồi.",
+    ribbon: { tab: "Trợ giúp", tabId: "help", group: "Hướng dẫn" },
+    keywords: ["treo", "chuột", "chẩn đoán", "watchdog", "log"],
+    steps: [
+      "Đóng mọi cửa sổ 3T Office. Mở PowerShell và chạy $env:VNO_INPUT_WATCHDOG = \"1\", rồi khởi động 3T Office Sheet từ cùng cửa sổ đó.",
+      `Thao tác chuột đến khi gặp lỗi. Gửi tệp %LOCALAPPDATA%\\${["VN", "Office"].join("")}\\updates\\sheet-input-watchdog.log cho người hỗ trợ; log không ghi nội dung ô.`,
+      "Để tắt chế độ chẩn đoán, đóng ứng dụng rồi chạy Remove-Item Env:VNO_INPUT_WATCHDOG hoặc mở PowerShell mới. Khi bật, việc ghi log có thể làm Sheet chậm hơn."
+    ]
+  },
+  {
     id: "sheet.goTo.special",
     app: "sheet",
     commandIds: ["sheet.edit.goTo"],

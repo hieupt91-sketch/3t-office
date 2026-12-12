@@ -3843,6 +3843,10 @@ class VnOfficeApi:
 
     def __init__(self, app_kind: str | None = None, initial_file: str | None = None, server_port: int | None = None):
         self._app_kind = app_kind
+        self._input_watchdog_state = None
+        if app_kind == "sheet" and os.environ.get("VNO_INPUT_WATCHDOG") == "1":
+            self._input_watchdog_state = {"last": None, "event": None, "reported": False, "lock": threading.Lock(), "stopped": False}
+            threading.Thread(target=self._input_watchdog_loop, daemon=True, name="vno-input-watchdog").start()
         self._initial_file = initial_file
         self._server_port = server_port
         self._window_uid: str | None = None
@@ -3873,6 +3877,43 @@ class VnOfficeApi:
             # AutoRecover storage failure must never prevent opening the editor.
             self._autorecover_store = None
         self._autorecover_session_closed = False
+
+    def _input_watchdog_write(self, record):
+        try:
+            path = _user_data_dir() / "updates" / "sheet-input-watchdog.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps(record, ensure_ascii=False, default=str)
+            with self._input_watchdog_state["lock"]:
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(line + "\n")
+            print("[VNO Input Watchdog] " + line, flush=True)
+        except OSError as exc:
+            print(f"[VNO Input Watchdog] log error: {exc}", file=sys.stderr, flush=True)
+
+    def _input_watchdog_loop(self):
+        while True:
+            time.sleep(0.1)
+            state = self._input_watchdog_state
+            if state["stopped"]:
+                return
+            if state["last"] is None:
+                continue
+            age = time.monotonic() - state["last"]
+            if age > 0.4 and not state["reported"]:
+                state["reported"] = True
+                self._input_watchdog_write({"kind": "heartbeat_missing", "elapsed_ms": round(age * 1000), "last_event": state["event"], "timestamp": time.time()})
+
+    def report_input_watchdog(self, record):
+        state = self._input_watchdog_state
+        if state is None or not isinstance(record, dict):
+            return False
+        state["last"] = time.monotonic()
+        state["reported"] = False
+        if record.get("event"):
+            state["event"] = record["event"]
+        if record.get("kind") != "heartbeat":
+            self._input_watchdog_write(record)
+        return True
 
     def _get_print_pipeline(self):
         if self._print_pipeline is not None:
@@ -6216,6 +6257,8 @@ def _register_app_window(api: VnOfficeApi, window) -> None:
                 return
             close_finalized = True
         _startup_trace("window_close_cleanup_started", app=api._app_kind)
+        if getattr(api, "_input_watchdog_state", None) is not None:
+            api._input_watchdog_state["stopped"] = True
         try:
             api.close_autorecover_session()
         except Exception as exc:
@@ -6316,6 +6359,8 @@ def build_launch_url(
         query["perfDebug"] = "1"
     if os.environ.get("VNO_WRITER_VERIFY") == "1":
         query["writerVerify"] = "1"
+    if app_kind == "sheet" and os.environ.get("VNO_INPUT_WATCHDOG") == "1":
+        query["inputWatchdog"] = "1"
     if app_kind == "sheet" and _view_first_enabled():
         query["viewFirst"] = "1"
     return f"http://localhost:{port}/?{urlencode(query)}"
