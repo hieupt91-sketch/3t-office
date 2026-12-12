@@ -1,5 +1,5 @@
 // Kiem tra nhan bo dung trang in khong lo ten thu vien ben trong.
-import { engineDisplayName, preparePrintSource, waitForScreenPrintReady } from "../../platform/print/print-dialog.js";
+import { engineDisplayName, preparePrintSource, startPrintDialogLoading, waitForScreenPrintReady } from "../../platform/print/print-dialog.js";
 
 export async function runPrintEngineNameTests() {
   const results = [];
@@ -58,5 +58,19 @@ export async function runPrintEngineNameTests() {
   check("Không có nguồn màn hình thì tạo PDF", fallback.prepared?.sessionId === "pdf" && prepareCalls === 1);
   const office = await preparePrintSource({ useOffice: true, getScreenSource: () => readySource, maxWaitMs: 0, prepareOffice });
   check("Chọn phần mềm văn phòng thì tạo PDF", office.prepared?.sessionId === "pdf" && !office.screenSource && prepareCalls === 2);
+  let resolveOffice, resolvePrinters;
+  const pendingOffice = new Promise((resolve) => { resolveOffice = resolve; });
+  const pendingPrinters = new Promise((resolve) => { resolvePrinters = resolve; });
+  const calls = [];
+  const preview = startPrintDialogLoading({
+    preparePreview: async (useOffice) => { calls.push(`preview:${useOffice}`); return "visible"; },
+    loadOffice: async () => { calls.push("office"); await pendingOffice; calls.push("office done"); },
+    loadPrinters: async () => { calls.push("printers"); await pendingPrinters; calls.push("printers done"); },
+  });
+  const previewResult = await preview;
+  check("Preview mặc định hoàn tất khi dò Office và máy in vẫn đang chờ",
+    previewResult === "visible" && calls[0] === "preview:false" && calls.includes("office") && calls.includes("printers") && !calls.includes("office done") && !calls.includes("printers done"), calls.join(", "));
+  resolveOffice();
+  resolvePrinters();
   return results;
 }

@@ -120,6 +120,13 @@ export async function preparePrintSource({ useOffice, getScreenSource, maxWaitMs
   return { screenSource: null, prepared: await prepareOffice() };
 }
 
+export function startPrintDialogLoading({ preparePreview, loadOffice, loadPrinters }) {
+  const preview = preparePreview(false);
+  Promise.resolve().then(loadOffice);
+  Promise.resolve().then(loadPrinters);
+  return preview;
+}
+
 /** Open the shared, document-backed print dialog. The engine is supplied by an adapter. */
 export async function openPrintDialog({
   appKind,
@@ -154,6 +161,9 @@ export async function openPrintDialog({
     slidesPerPage: 3,
     sessionId: "",
     printers: [],
+    printersLoaded: false,
+    printerError: "",
+    officeTouched: false,
     printing: false,
     preparing: false,
     officeAvailable: false,
@@ -184,7 +194,7 @@ export async function openPrintDialog({
           <input id="vno-print-copies" name="copies" type="number" min="1" max="999" value="1" inputmode="numeric">
 
           <div class="vno-print-engine-options">
-            <label class="vno-print-office-option" hidden><input id="vno-print-use-office" type="checkbox" checked disabled> <span>Dùng phần mềm văn phòng có sẵn trên máy để in (chính xác nhất)</span></label>
+            <label class="vno-print-office-option" hidden><input id="vno-print-use-office" type="checkbox" disabled> <span>Dùng phần mềm văn phòng có sẵn trên máy để in (chính xác nhất)</span></label>
             <p class="vno-print-engine-used" role="status" aria-live="polite">Bộ dựng trang in: đang kiểm tra…</p>
           </div>
 
@@ -414,6 +424,8 @@ export async function openPrintDialog({
     }
     const copies = Number(copiesInput.value);
     try {
+      if (!state.printersLoaded) throw new Error("Đang tải danh sách máy in…");
+      if (state.printerError) throw new Error(state.printerError);
       selectedPages(state);
       if (!printerSelect.value) throw new Error("Hãy chọn một máy in trong danh sách.");
       if (!Number.isInteger(copies) || copies < 1 || copies > 999) throw new Error("Số bản phải từ 1 đến 999.");
@@ -553,6 +565,7 @@ export async function openPrintDialog({
   printerSelect.addEventListener("change", validateOptions);
   officeOption.addEventListener("change", async () => {
     if (!state.officeAvailable || state.preparing) return;
+    state.officeTouched = true;
     writeOfficePreference(officeOption.checked);
     const previousSession = state.sessionId;
     await preparePreview(officeOption.checked, previousSession);
@@ -621,36 +634,52 @@ export async function openPrintDialog({
     if (!engine?.preparePrintDocument || !engine?.getInstalledPrinters) {
       throw new Error("Dịch vụ in chỉ hoạt động trong 3T Office bản cài trên máy.");
     }
-    const [engineStatus, printerResult] = await Promise.all([
-      engine.getPrintEngineStatus?.(appKind) || Promise.resolve({ officeAvailable: false, preferredEngine: "LibreOffice" }),
-      engine.getInstalledPrinters()
-    ]);
-    if (state.closed) return false;
-    state.officeAvailable = engineStatus?.status === "ok" && Boolean(engineStatus.officeAvailable);
-    state.preferredEngine = String(engineStatus?.preferredEngine || "LibreOffice");
-    officeOption.parentElement.hidden = !state.officeAvailable;
-    officeOptionLabel.textContent = "Dùng phần mềm văn phòng có sẵn trên máy để in (chính xác nhất)";
-    // Fast path by default: the built-in engine renders the preview in a few seconds. Starting Word/WPS through COM can
-    // take a minute or more (activation prompts, first start) and used to be the default whenever it was installed.
-    // The person can still opt in; the choice is remembered.
-    const preferOffice = state.officeAvailable && readOfficePreference();
-    officeOption.checked = preferOffice;
-    state.useOfficeSelected = preferOffice;
-    if (printerResult?.status !== "ok") throw new Error(printerResult?.message || "Không đọc được danh sách máy in Windows.");
-    state.printers = Array.isArray(printerResult.printers) ? printerResult.printers : [];
-    printerSelect.replaceChildren();
-    if (!state.printers.length) {
-      printerSelect.add(new Option("Không tìm thấy máy in", ""));
-      printerSelect.disabled = true;
-    } else {
-      for (const printer of state.printers) printerSelect.add(new Option(
-        printer.name.replace(/Microsoft Print to PDF/gi, "In ra PDF").replace(/Microsoft XPS Document Writer/gi, "In ra XPS"),
-        printer.name
-      ));
-      printerSelect.value = chooseDefaultPrinter(state.printers);
-      printerSelect.disabled = false;
-    }
-    return await preparePreview(preferOffice);
+    let initialPreview;
+    return await startPrintDialogLoading({
+      preparePreview: (useOffice) => (initialPreview = preparePreview(useOffice)),
+      loadOffice: async () => {
+        try {
+          const engineStatus = await engine.getPrintEngineStatus?.(appKind);
+          if (state.closed) return;
+          state.officeAvailable = engineStatus?.status === "ok" && Boolean(engineStatus.officeAvailable);
+          state.preferredEngine = String(engineStatus?.preferredEngine || "LibreOffice");
+          officeOption.parentElement.hidden = !state.officeAvailable;
+          officeOptionLabel.textContent = "Dùng phần mềm văn phòng có sẵn trên máy để in (chính xác nhất)";
+          if (state.officeAvailable && readOfficePreference()) {
+            await initialPreview;
+            if (state.closed || state.officeTouched || state.preparing || state.printing) return;
+            officeOption.checked = true;
+            await preparePreview(true, state.sessionId);
+          } else {
+            officeOption.disabled = !state.officeAvailable || state.preparing;
+          }
+        } catch { /* Office detection failure leaves the screen preview available. */ }
+      },
+      loadPrinters: async () => {
+        try {
+          const printerResult = await engine.getInstalledPrinters();
+          if (state.closed) return;
+          if (printerResult?.status !== "ok") throw new Error(printerResult?.message || "Không đọc được danh sách máy in Windows.");
+          state.printers = Array.isArray(printerResult.printers) ? printerResult.printers : [];
+          printerSelect.replaceChildren();
+          if (!state.printers.length) {
+            printerSelect.add(new Option("Không tìm thấy máy in", ""));
+          } else {
+            for (const printer of state.printers) printerSelect.add(new Option(
+              printer.name.replace(/Microsoft Print to PDF/gi, "In ra PDF").replace(/Microsoft XPS Document Writer/gi, "In ra XPS"),
+              printer.name
+            ));
+            printerSelect.value = chooseDefaultPrinter(state.printers);
+            printerSelect.disabled = false;
+          }
+        } catch (error) {
+          if (state.closed) return;
+          state.printerError = getPrintErrorMessage(error);
+        }
+        state.printersLoaded = true;
+        validateOptions();
+      },
+    });
   } catch (error) {
     status.textContent = getPrintErrorMessage(error);
     status.classList.add("is-error");
