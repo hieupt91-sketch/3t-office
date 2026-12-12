@@ -213,6 +213,7 @@ _PRINT_PIPELINE_MODULE = None
 _OFFICE_COM_PATH = Path(__file__).resolve().parent / "platform" / "print" / "office_com.py"
 _OFFICE_COM_MODULE = None
 _OOXML_ENGINE_CLIENT_PATH = Path(__file__).resolve().parent / "platform" / "ooxml" / "engine_client.py"
+_OOXML_ENGINE_OPEN_PATH = Path(__file__).resolve().parent / "platform" / "ooxml" / "engine_open.py"
 _LAZY_LOCAL_MODULE_LOCK = threading.Lock()
 
 
@@ -3856,6 +3857,7 @@ class VnOfficeApi:
         self._api_report_depth = 0
         self._updater = _UPDATE_MANAGER
         self._sheet_open_sessions: dict[str, dict[str, object]] = {}
+        self._sheet_engine_sessions: dict[str, object] = {}
         self._sheet_open_session_lock = threading.RLock()
         self._last_sheet_open_id: str | None = None
         self._sheet_view_doc_ids: set[str] = set()
@@ -4246,6 +4248,107 @@ class VnOfficeApi:
         with self._sheet_open_session_lock:
             for open_id in list(self._sheet_open_sessions):
                 self._remove_sheet_open_session_locked(open_id)
+            self._close_sheet_engine_sessions_locked()
+
+    def _close_sheet_engine_sessions_locked(self, keep_open_id=None):
+        # S3: phiên engine đóng khi tài liệu đóng hoặc mở tệp khác (§3.2).
+        for open_id, session in list(self._sheet_engine_sessions.items()):
+            if keep_open_id is not None and open_id == keep_open_id:
+                continue
+            self._sheet_engine_sessions.pop(open_id, None)
+            try:
+                session.close()
+            except Exception:
+                pass
+
+    def _register_sheet_engine_session(self, session):
+        with self._sheet_open_session_lock:
+            self._close_sheet_engine_sessions_locked(keep_open_id=session.open_id)
+            self._sheet_engine_sessions[session.open_id] = session
+
+    def _try_sheet_engine_open(self, src_path, opened_fingerprint, python_total_started, target_ext):
+        """S3-1: thử mở XLSX qua engine sau cờ VNO_OOXML_ENGINE_OPEN (§3.1).
+
+        Trả payload hoàn chỉnh khi mở đạt; None khi cờ tắt hoặc bất kỳ lỗi
+        nào — phía gọi đi tiếp đường FODS y như cũ.
+        """
+        started = time.perf_counter()
+        try:
+            client_module = _load_local_module("vno_ooxml_engine_client", _OOXML_ENGINE_CLIENT_PATH)
+            if not client_module.engine_open_enabled():
+                return None
+            engine_path = client_module.find_engine_path()
+            if not engine_path:
+                return None
+            open_module = _load_local_module("vno_ooxml_engine_open", _OOXML_ENGINE_OPEN_PATH)
+            client = client_module.EngineClient(engine_path)
+            session, reason = open_module.open_full_load_detailed(src_path, client=client)
+        except Exception as exc:
+            _open_perf_log(
+                "sheet_open_stage", (time.perf_counter() - started) * 1000,
+                phase="engine_open_failed", reason=f"engine_error:{type(exc).__name__}",
+            )
+            logging.getLogger("vnoffice.ooxml_engine").warning(
+                "event=engine_open_failed file=%s error=%s", Path(src_path).name, type(exc).__name__,
+            )
+            return None
+        if session is None:
+            _open_perf_log(
+                "sheet_open_stage", (time.perf_counter() - started) * 1000,
+                phase="engine_open_failed", reason=reason or "fallback",
+            )
+            return None
+        self._register_sheet_engine_session(session)
+        payload = {
+            "status": "ok",
+            "sourcePath": src_path,
+            "fileName": Path(src_path).name,
+            "format": target_ext,
+            "enginePayload": session.payload(),
+            "openId": session.open_id,
+        }
+        if session.ooxml_workbook_xml:
+            payload["ooxmlWorkbookXml"] = session.ooxml_workbook_xml
+        if session.doc_props.get("core"):
+            payload["ooxmlCorePropertiesXml"] = session.doc_props["core"]
+        if session.doc_props.get("app"):
+            payload["ooxmlAppPropertiesXml"] = session.doc_props["app"]
+        if session.doc_props.get("custom"):
+            payload["ooxmlCustomPropertiesXml"] = session.doc_props["custom"]
+        self._current_file_path = src_path
+        self._record_disk_fingerprint(src_path, opened_fingerprint)
+        self._document_password = None
+        _open_perf_log(
+            "sheet_open_stage", (time.perf_counter() - started) * 1000,
+            phase="engine_open", sheets=len(session.sheets),
+            cells=len(session.first_window.get("cells") or []),
+        )
+        _open_perf_log(
+            "document_open_stage", (time.perf_counter() - python_total_started) * 1000,
+            phase="python_total", app="sheet",
+        )
+        return payload
+
+    def sheet_engine_window(self, open_id, sheet, r0, r1):
+        """S3: đọc cửa sổ hàng từ phiên engine đang mở (§3.2).
+
+        Trả nguyên cells/styleRuns của bridge + rows của layout; map sang
+        model UI làm ở JS (lát S3-2).
+        """
+        try:
+            started = time.perf_counter()
+            with self._sheet_open_session_lock:
+                session = self._sheet_engine_sessions.get(str(open_id))
+            if session is None:
+                return {"ok": False, "error": "Không còn phiên engine cho lần mở này. Hãy mở lại tệp."}
+            result = session.window(str(sheet), int(r0), int(r1))
+            _open_perf_log(
+                "sheet_engine_window", (time.perf_counter() - started) * 1000,
+                sheet=str(sheet), r0=int(r0), r1=int(r1), ok=result.get("ok") is True,
+            )
+            return result
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:300]}
 
     def _store_sheet_open_fallback(self, fods_content: str, source_path: str, workbook_xml: str | None) -> str:
         self._prune_sheet_open_sessions()
@@ -5467,6 +5570,16 @@ class VnOfficeApi:
             target_ext = "fodp"
         else:
             return {"status": "error", "message": f"Loại ứng dụng không hợp lệ: {app_kind}"}
+
+        if app_kind == "sheet" and not encrypted_source and src_path.lower().endswith(".xlsx"):
+            # S3-1: thử mở qua engine trước _run_soffice_convert (§3.1).
+            # Cờ tắt hoặc mọi lỗi engine/cổng → None và đi tiếp đường FODS
+            # bên dưới y như cũ.
+            engine_payload = self._try_sheet_engine_open(
+                src_path, opened_fingerprint, _python_total_started, target_ext
+            )
+            if engine_payload is not None:
+                return engine_payload
 
         writer_ooxml_metadata = None
         slides_ooxml_metadata = None
