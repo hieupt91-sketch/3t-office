@@ -1,6 +1,7 @@
 import { globalImeTracker } from "../keyboard/input-normalizer.js";
 
 const MARKER_SELECTOR = "[data-vno-spelling-uncertain]";
+const TYPING_IDLE_MS = 600;
 // Có "div": Enter hai lần để thoát danh sách tạo <div> (không phải <p>); thiếu nó thì con trỏ trong <div> rơi về cả tài liệu
 // và sau lượt kiểm tra chính tả bị đặt lại về cuối mục danh sách cuối.
 const EDITABLE_BLOCK_SELECTOR = "p,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,div";
@@ -245,7 +246,13 @@ export class SpellcheckDomController {
     this._focusBeforeMenu = null;
     this._dirtyBlocks = new Set();
     this._needFull = true;
-    this._onInput = () => { this._markDirtyFromSelection(); this.schedule(); };
+    this._lastTyping = 0;
+    this._composingRoots = new Set();
+    this._pendingCleanup = new Set();
+    this._revision = 0;
+    this._onInput = () => { this._lastTyping = Date.now(); this._revision++; this._markDirtyFromSelection(); this.schedule(); };
+    this._onCompositionStart = event => { this._composingRoots.add(event.currentTarget); this._lastTyping = Date.now(); this._revision++; this._needFull = true; clearTimeout(this.timer); };
+    this._onCompositionEnd = event => { this._composingRoots.delete(event.currentTarget); this._lastTyping = Date.now(); this._revision++; this._needFull = true; this.schedule(); };
     this._onContextMenu = event => this._handleContextMenu(event);
     this._onDocumentPointer = event => {
       if (this.menu && !this.menu.contains(event.target)) this.closeMenu();
@@ -262,12 +269,12 @@ export class SpellcheckDomController {
     if (this.enabled === next) return;
     this.enabled = next;
     if (!this.enabled) {
-      clearTimeout(this.timer);
       this.closeMenu();
-      for (const root of this.roots) {
-        unwrapMarkers(root);
-      }
+      for (const root of this.roots) this._pendingCleanup.add(root);
+      if (this._isUnsafe()) this.schedule();
+      else this._cleanupMarkers();
     } else {
+      for (const root of this.roots) this._pendingCleanup.delete(root);
       this.refresh();
     }
   }
@@ -276,9 +283,11 @@ export class SpellcheckDomController {
     if (!root || this.roots.includes(root)) return;
     this.roots.push(root);
     root.addEventListener?.("input", this._onInput);
+    root.addEventListener?.("compositionstart", this._onCompositionStart);
+    root.addEventListener?.("compositionend", this._onCompositionEnd);
     root.addEventListener?.("contextmenu", this._onContextMenu);
     if (this._onShiftF10) root.addEventListener?.("keydown", this._onShiftF10);
-    if (this.enabled) this._refreshRoot(root);
+    if (this.enabled) { this._needFull = true; this.schedule(0); }
   }
 
   removeRoot(root) {
@@ -286,9 +295,13 @@ export class SpellcheckDomController {
     if (idx < 0) return;
     this.roots.splice(idx, 1);
     root.removeEventListener?.("input", this._onInput);
+    root.removeEventListener?.("compositionstart", this._onCompositionStart);
+    root.removeEventListener?.("compositionend", this._onCompositionEnd);
+    this._composingRoots.delete(root);
     root.removeEventListener?.("contextmenu", this._onContextMenu);
     if (this._onShiftF10) root.removeEventListener?.("keydown", this._onShiftF10);
-    unwrapMarkers(root);
+    this._pendingCleanup.add(root);
+    if (this._isUnsafe()) this.schedule(); else this._cleanupMarkers();
   }
 
   attach() {
@@ -308,6 +321,8 @@ export class SpellcheckDomController {
     };
     for (const root of this.roots) {
       root.addEventListener?.("input", this._onInput);
+      root.addEventListener?.("compositionstart", this._onCompositionStart);
+      root.addEventListener?.("compositionend", this._onCompositionEnd);
       root.addEventListener?.("contextmenu", this._onContextMenu);
       root.addEventListener?.("keydown", this._onShiftF10);
     }
@@ -319,7 +334,8 @@ export class SpellcheckDomController {
     if (this.enabled) {
       this.schedule(0);
     } else {
-      for (const root of this.roots) unwrapMarkers(root);
+      for (const root of this.roots) this._pendingCleanup.add(root);
+      if (this._isUnsafe()) this.schedule(); else this._cleanupMarkers();
     }
     return this;
   }
@@ -329,6 +345,8 @@ export class SpellcheckDomController {
     this._burstUnsubscribe?.();
     for (const root of this.roots) {
       root.removeEventListener?.("input", this._onInput);
+      root.removeEventListener?.("compositionstart", this._onCompositionStart);
+      root.removeEventListener?.("compositionend", this._onCompositionEnd);
       root.removeEventListener?.("contextmenu", this._onContextMenu);
       root.removeEventListener?.("keydown", this._onShiftF10);
     }
@@ -337,14 +355,22 @@ export class SpellcheckDomController {
     this.closeMenu();
   }
 
+  _isUnsafe() {
+    return this._composingRoots.size > 0 || globalImeTracker.isBurstActive() || Date.now() - this._lastTyping < TYPING_IDLE_MS;
+  }
+
+  _cleanupMarkers() {
+    if (this._isUnsafe()) { this.schedule(); return; }
+    for (const root of this._pendingCleanup) unwrapMarkers(root);
+    this._pendingCleanup.clear();
+  }
+
   schedule(delay = this.debounceMs) {
     clearTimeout(this.timer);
-    if (!this.enabled) return;
-    if (globalImeTracker.isBurstActive()) {
-      // Defer until burst ends
-      return;
-    }
-    this.timer = setTimeout(() => this._refreshPending(), delay);
+    if (!this.enabled && !this._pendingCleanup.size) return;
+    if (this._composingRoots.size || globalImeTracker.isBurstActive()) return;
+    const idleDelay = Math.max(0, TYPING_IDLE_MS - (Date.now() - this._lastTyping));
+    this.timer = setTimeout(() => { this.timer = null; this._cleanupMarkers(); this._refreshPending(); }, Math.max(delay, idleDelay));
   }
 
   /** Khối (đoạn, mục, ô…) chứa con trỏ: chỉ khối này cần kiểm tra lại sau khi gõ. */
@@ -362,7 +388,7 @@ export class SpellcheckDomController {
   /** Gõ phím: chỉ kiểm tra lại vài khối đã đổi (tài liệu 160 trang: toàn bộ mất ~1 s và làm bố cục lại cả tài liệu). */
   _refreshPending() {
     if (!this.enabled) return;
-    if (globalImeTracker.isBurstActive()) return;
+    if (this._isUnsafe()) { this.schedule(); return; }
     const blocks = [...this._dirtyBlocks].filter((block) => block.isConnected !== false);
     const full = this._needFull || !blocks.length || blocks.length > 6;
     this._dirtyBlocks.clear();
@@ -376,19 +402,20 @@ export class SpellcheckDomController {
 
   refresh() {
     if (!this.enabled) return;
-    if (globalImeTracker.isBurstActive()) {
-      return;
-    }
+    if (this._isUnsafe()) { this._needFull = true; this.schedule(); return; }
     this._dirtyBlocks.clear();
     this._needFull = false;
     for (const root of this.roots) this._refreshRoot(root);
   }
 
   _refreshRoot(root) {
+    if (this._isUnsafe()) { this._needFull = true; this.schedule(); return; }
     this._refreshScope(root, root);
   }
 
   _refreshScope(root, scope) {
+    if (!this.enabled) return;
+    if (this._isUnsafe()) { this._needFull = true; this.schedule(); return; }
     const doc = root?.ownerDocument || (typeof document !== "undefined" ? document : null);
     if (!doc || typeof doc.createTreeWalker !== "function") return;
     const NodeFilterObj = globalThis.NodeFilter || { SHOW_TEXT: 4 };
@@ -397,6 +424,12 @@ export class SpellcheckDomController {
     if (hasPendingTypingStyle(root, doc) && (this._pendingDeferStreak = (this._pendingDeferStreak || 0) + 1) <= 3) return;
     this._pendingDeferStreak = 0;
     const selection = captureSelectionBookmark(root);
+    const revision = this._revision;
+    const textBefore = root.textContent;
+    const selectionObject = globalThis.getSelection?.();
+    let selectionChanged = false;
+    const onSelectionChange = () => { selectionChanged = true; };
+    doc.addEventListener?.("selectionchange", onSelectionChange);
     unwrapMarkers(scope);
     const walker = doc.createTreeWalker(scope, NodeFilterObj.SHOW_TEXT);
     const nodes = [];
@@ -423,7 +456,10 @@ export class SpellcheckDomController {
       fragment.append?.(textNode.data.slice(cursor));
       textNode.replaceWith?.(fragment);
     }
-    restoreSelectionBookmark(root, selection);
+    doc.removeEventListener?.("selectionchange", onSelectionChange);
+    if (!selectionChanged && revision === this._revision && !this._isUnsafe() && root.textContent === textBefore && globalThis.getSelection?.() === selectionObject) {
+      restoreSelectionBookmark(root, selection);
+    }
   }
 
   _handleContextMenu(event) {
@@ -515,6 +551,7 @@ export class SpellcheckDomController {
 
   applySuggestion(marker, suggestion) {
     if (!marker || !marker.isConnected) return;
+    if (this._isUnsafe()) return;
     const word = marker.textContent;
     const parent = marker.parentElement;
     const root = this.roots.find(r => r.contains(marker)) || parent?.closest?.("[contenteditable]") || parent;
