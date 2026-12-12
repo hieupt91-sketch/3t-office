@@ -22881,41 +22881,36 @@ export class SheetGridController {
    * Sum/Average của vùng chọn.
    */
   _calculateStats() {
-    const ranges = this._getSelectionRanges();
+    const ranges = this._getSelectionRanges().map(selection => {
+      const range = this._normalizeRange(selection);
+      return { startRow: range.start.r, endRow: range.end.r,
+        startCol: this._columnIndexInCols(range.start.c), endCol: this._columnIndexInCols(range.end.c) };
+    });
     let total = 0;
     let count = 0;
     let counta = 0;
     let minValue = Infinity;
     let maxValue = -Infinity;
-    const seenCoords = new Set();
     let hasCurrency = false;
-    for (const selection of ranges) {
-      const range = this._normalizeRange(selection);
-      const startCol = this.cols.indexOf(range.start.c);
-      const endCol = this.cols.indexOf(range.end.c);
-      for (let r = range.start.r; r <= range.end.r; r++) {
-        for (let ci = startCol; ci <= endCol; ci++) {
-          const col = this.cols[ci];
-          if (!col) continue;
-          const coord = `${col}${r}`;
-          if (seenCoords.has(coord)) continue;
-          seenCoords.add(coord);
-          const itm = this.cellsData.get(coord);
-          if (!itm || itm.val === undefined || itm.val === null || itm.val === "") continue;
-          counta++;
-          const num = typeof itm.val === "number"
-            ? itm.val
-            : parseFloat(String(itm.val).replace(/\./g, "").replace(/,/g, ".").replace(/[^\d.-]/g, ""));
-          if (!Number.isFinite(num)) continue;
-          count++;
-          total += num;
-          if (num < minValue) minValue = num;
-          if (num > maxValue) maxValue = num;
-          const cat = itm.style?.numberFormat?.category;
-          if (cat === "currency" || cat === "accounting") {
-            hasCurrency = true;
-          }
-        }
+    for (const [coord, itm] of this.cellsData) {
+      const match = /^([A-Z]+)([1-9]\d*)$/.exec(coord);
+      if (!match) continue;
+      const col = this._columnIndexInCols(match[1]);
+      const row = Number(match[2]);
+      if (col < 0 || !ranges.some(range => col >= range.startCol && col <= range.endCol && row >= range.startRow && row <= range.endRow)) continue;
+      if (!itm || itm.val === undefined || itm.val === null || itm.val === "") continue;
+      counta++;
+      const num = typeof itm.val === "number"
+        ? itm.val
+        : parseFloat(String(itm.val).replace(/\./g, "").replace(/,/g, ".").replace(/[^\d.-]/g, ""));
+      if (!Number.isFinite(num)) continue;
+      count++;
+      total += num;
+      if (num < minValue) minValue = num;
+      if (num > maxValue) maxValue = num;
+      const cat = itm.style?.numberFormat?.category;
+      if (cat === "currency" || cat === "accounting") {
+        hasCurrency = true;
       }
     }
     const avg = count > 0 ? total / count : 0;
