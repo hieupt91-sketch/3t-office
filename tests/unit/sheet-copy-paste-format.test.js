@@ -159,6 +159,130 @@ export async function runSheetCopyPasteFormatTests() {
     assert.equal(grid.cellsData.get("E3")?.formula, "=D3*2", "Formula must shift from A10:B10 to D3:E3, not from parsed HTML A1:B1");
   });
 
+  await test("Native paste of a clipboard image inserts it via grid.insertImage at the selected cell", async () => {
+    const originalFileReader = globalThis.FileReader;
+    globalThis.FileReader = class {
+      readAsDataURL(_file) {
+        this.result = "data:image/png;base64,iVBORw0KGgo=";
+        Promise.resolve().then(() => this.onload?.({ target: { result: this.result } }));
+      }
+    };
+    try {
+      const grid = new SheetGridController(mockContainer(), { isBlank: true });
+      const adapter = new SheetAdapter(grid);
+      adapter._bindNativeClipboardEvents();
+      assert.ok(adapter._nativeClipboardHandlers?.paste, "paste handler must be bound");
+
+      let inserted = null;
+      grid.insertImage = (src, anchor) => { inserted = { src, anchor }; return { id: "img-paste" }; };
+      grid.selectedCoord = { c: "B", r: 3 };
+
+      const imgFile = { type: "image/png", name: "pasted.png" };
+      let prevented = false;
+      const event = {
+        target: { closest: () => null },
+        clipboardData: {
+          items: [{ kind: "file", type: "image/png", getAsFile: () => imgFile }],
+          files: [imgFile],
+          types: ["Files"],
+          getData: () => ""
+        },
+        preventDefault() { prevented = true; }
+      };
+
+      await adapter._nativeClipboardHandlers.paste(event);
+
+      assert.ok(inserted, "grid.insertImage must be called for a clipboard image");
+      assert.ok(String(inserted.src).startsWith("data:image/"), "insertImage must receive a data:image URL");
+      assert.equal(inserted.anchor?.c, "B", "image must anchor at the selected column");
+      assert.equal(inserted.anchor?.r, 3, "image must anchor at the selected row");
+      assert.equal(prevented, true, "image paste must preventDefault");
+    } finally {
+      if (originalFileReader === undefined) delete globalThis.FileReader;
+      else globalThis.FileReader = originalFileReader;
+    }
+  });
+
+  await test("Keyboard/menu paste inserts a clipboard image from the native bridge (native.image data URL)", async () => {
+    const grid = new SheetGridController(mockContainer(), { isBlank: true });
+    const adapter = new SheetAdapter(grid);
+    const dataUrl = "data:image/bmp;base64,Qk0=";
+    adapter._readClipboardData = async () => ({ status: "ok", text: "", html: "", image: dataUrl });
+
+    let inserted = null;
+    grid.insertImage = (src, anchor) => { inserted = { src, anchor }; return { id: "img-kbd" }; };
+    grid.selectCell("C", 4);
+
+    const result = await adapter._pasteIntoSelectedCell(false);
+    assert.equal(result, true, "paste must report success when an image is inserted");
+    assert.ok(inserted, "insertImage must be called for a bridge image");
+    assert.equal(inserted.src, dataUrl, "insertImage must receive the bridge data URL");
+    assert.equal(inserted.anchor?.c, "C", "image must anchor at the selected cell column");
+    assert.equal(inserted.anchor?.r, 4, "image must anchor at the selected cell row");
+  });
+
+  await test("Keyboard paste of an internal cell copy does NOT insert image even if clipboard also has an image", async () => {
+    const grid = new SheetGridController(mockContainer(), { isBlank: true });
+    const adapter = new SheetAdapter(grid);
+    adapter.attach();
+    grid.selectCell("A", 1);
+    grid.setCellValue("A", 1, "Keep cells");
+    await globalCommandBus.execute("common.edit.copy");
+    const internalText = adapter._clipboardText;
+    adapter._readClipboardData = async () => ({ status: "ok", text: internalText, html: "", image: "data:image/bmp;base64,Qk0=" });
+
+    let imageInserted = false;
+    grid.insertImage = () => { imageInserted = true; return { id: "x" }; };
+
+    grid.selectCell("C", 1);
+    await adapter._pasteIntoSelectedCell(false);
+    assert.equal(imageInserted, false, "internal cell copy must paste cells, not the clipboard image");
+    assert.equal(grid.cellsData.get("C1")?.val, "Keep cells", "internal cell copy must still paste the cell value");
+  });
+
+  await test("DIB->BMP data URL dimensions are parsed by grid._extractImageDimensions", async () => {
+    const grid = new SheetGridController(mockContainer(), { isBlank: true });
+    const buf = Buffer.alloc(54);
+    buf.write("BM", 0, "latin1");
+    buf.writeUInt32LE(54, 2);
+    buf.writeUInt32LE(54, 10);
+    buf.writeUInt32LE(40, 14);
+    buf.writeInt32LE(120, 18);
+    buf.writeInt32LE(60, 22);
+    buf.writeUInt16LE(1, 26);
+    buf.writeUInt16LE(24, 28);
+    const dataUrl = "data:image/bmp;base64," + buf.toString("base64");
+    const dims = grid._extractImageDimensions(dataUrl);
+    assert.ok(dims, "BMP dimensions must be parsed");
+    assert.equal(dims.width, 120, "BMP width must be 120");
+    assert.equal(dims.height, 60, "BMP height must be 60");
+  });
+
+  await test("Native paste of plain text (no image file) does NOT trigger image insert", async () => {
+    const grid = new SheetGridController(mockContainer(), { isBlank: true });
+    const adapter = new SheetAdapter(grid);
+    adapter._bindNativeClipboardEvents();
+
+    let insertCalled = false;
+    grid.insertImage = () => { insertCalled = true; return false; };
+    grid.selectedCoord = { c: "A", r: 1 };
+
+    const event = {
+      target: { closest: () => null },
+      clipboardData: {
+        items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+        files: [],
+        types: ["text/plain"],
+        getData: type => (type === "text/plain" ? "hello\tworld" : "")
+      },
+      preventDefault() {}
+    };
+
+    await adapter._nativeClipboardHandlers.paste(event);
+    assert.equal(insertCalled, false, "plain-text paste must not call insertImage");
+    assert.equal(grid.cellsData.get("A1")?.val, "hello", "plain-text paste must still fill cells");
+  });
+
   await test("Copy/paste carries source column widths in the same Undo/Redo history step", async () => {
     const grid = new SheetGridController(mockContainer(), { isBlank: true });
     const adapter = new SheetAdapter(grid);

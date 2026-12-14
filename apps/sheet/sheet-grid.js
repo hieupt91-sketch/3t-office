@@ -10380,6 +10380,15 @@ export class SheetGridController {
       }
     }
 
+    // BMP (ảnh dán từ clipboard Windows CF_DIB được bọc thành BMP)
+    if (b(0) === 0x42 && b(1) === 0x4d && binary.length >= 26) {
+      // BITMAPINFOHEADER: width @ offset 18 (LE), height @ offset 22 (LE, có thể âm nếu top-down)
+      const width = (b(18) | (b(19) << 8) | (b(20) << 16) | (b(21) << 24)) >>> 0;
+      let height = (b(22) | (b(23) << 8) | (b(24) << 16) | (b(25) << 24)) | 0;
+      height = Math.abs(height);
+      if (width > 0 && height > 0) return { width, height };
+    }
+
     // JPEG
     if (b(0) === 0xff && b(1) === 0xd8) {
       let offset = 2;

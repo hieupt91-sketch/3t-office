@@ -3720,6 +3720,43 @@ def _extract_clipboard_html_with_styles(raw: bytes) -> str:
     return "\n".join(part for part in ("\n".join(style_blocks), body) if part).strip()
 
 
+def _dib_to_bmp_data_url(dib: bytes) -> str:
+    """Bọc một khối CF_DIB (BITMAPINFOHEADER + dữ liệu điểm ảnh) thành tệp BMP
+    hoàn chỉnh rồi trả về data URL base64. Trình duyệt/WebView2 hiển thị BMP
+    trong <img>, và grid.insertImage chấp nhận mọi 'data:image/...'.
+    Không cần thư viện ngoài (Pillow không được đóng gói)."""
+    try:
+        if not dib or len(dib) < 24:
+            return ""
+        header_size = int.from_bytes(dib[0:4], "little")
+        # Chỉ hỗ trợ BITMAPINFOHEADER (40) trở lên (V2/V3/V4/V5). OS/2 (12) hiếm.
+        if header_size < 40 or header_size > len(dib):
+            return ""
+        bit_count = int.from_bytes(dib[14:16], "little")
+        compression = int.from_bytes(dib[16:20], "little")
+        clr_used = int.from_bytes(dib[32:36], "little")
+        if bit_count <= 8:
+            palette_entries = clr_used if clr_used else (1 << bit_count)
+        else:
+            palette_entries = clr_used
+        palette_bytes = palette_entries * 4
+        # BI_BITFIELDS (3) với BITMAPINFOHEADER 40 byte: thêm 3 mask DWORD.
+        bitfields_bytes = 12 if (compression == 3 and header_size == 40) else 0
+        pixel_offset = 14 + header_size + palette_bytes + bitfields_bytes
+        file_size = 14 + len(dib)
+        file_header = (
+            b"BM"
+            + file_size.to_bytes(4, "little")
+            + (0).to_bytes(2, "little")
+            + (0).to_bytes(2, "little")
+            + pixel_offset.to_bytes(4, "little")
+        )
+        bmp = file_header + dib
+        return "data:image/bmp;base64," + base64.b64encode(bmp).decode("ascii")
+    except Exception:
+        return ""
+
+
 def _read_windows_clipboard_data() -> dict[str, object]:
     """Read plain text and HTML locally from the Windows clipboard via Win32."""
     if os.name != "nt":
@@ -3763,10 +3800,21 @@ def _read_windows_clipboard_data() -> dict[str, object]:
         text = text_bytes.decode("utf-16-le", errors="replace").split("\x00", 1)[0] if text_bytes else ""
         html_format = int(user32.RegisterClipboardFormatW("HTML Format"))
         html_bytes = read_format(html_format) if html_format else b""
+        # CF_DIB (8): ảnh bitmap trên clipboard (chụp màn hình, sao chép ảnh từ
+        # app khác). Dán ảnh vào Sheet cần dữ liệu này vì lưới không phải vùng
+        # contenteditable để trình duyệt tự chèn.
+        image_url = ""
+        try:
+            dib_bytes = read_format(8)  # CF_DIB
+            if dib_bytes:
+                image_url = _dib_to_bmp_data_url(dib_bytes)
+        except Exception:
+            image_url = ""
         return {
             "status": "ok",
             "text": text,
             "html": _extract_clipboard_html_with_styles(html_bytes),
+            "image": image_url,
         }
     finally:
         user32.CloseClipboard()
