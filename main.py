@@ -923,6 +923,32 @@ def _user_data_dir() -> Path:
     return _legacy_user_data_dir()
 
 
+def _webview_storage_path(app_kind: str) -> Path:
+    kind = app_kind if app_kind in VALID_APP_KINDS else "writer"
+    return _user_data_dir() / f"webview-storage-{kind}"
+
+
+def _prepare_webview_storage(app_kind: str) -> Path:
+    target = _webview_storage_path(app_kind)
+    legacy = target.parent / "webview-storage"
+    try:
+        if not target.exists() and legacy.is_dir():
+            lockfile = legacy / "EBWebView" / "lockfile"
+            if lockfile.exists():
+                # Kiểm tra trước để bỏ qua sớm hồ sơ đang bị khóa độc quyền.
+                with lockfile.open("rb"):
+                    pass
+            # Sao chép vào thư mục tạm để lỗi hoặc khóa không để lại bản dở dang.
+            with tempfile.TemporaryDirectory(dir=target.parent, prefix="webview-migration-") as temp_dir:
+                copy = Path(temp_dir) / "storage"
+                shutil.copytree(legacy, copy)
+                copy.rename(target)
+    except OSError:
+        # Di trú chỉ là dự phòng; vẫn cho phép ứng dụng khởi động sạch.
+        pass
+    return target
+
+
 def _legacy_user_data_dir() -> Path:
     """Thư mục dữ liệu người dùng theo từng hệ điều hành (Windows/Linux/macOS). Bản cũ, giữ làm dự phòng."""
     system = platform.system()
@@ -6846,7 +6872,7 @@ def main(argv: list[str] | None = None):
             gui=cdp_webview_gui,
             debug=os.environ.get("VNO_PERF_DEBUG") == "1",
             icon=app_icon,
-            storage_path=str(_user_data_dir() / "webview-storage"),
+            storage_path=str(_prepare_webview_storage(app_kind)),
             private_mode=False,
         )
     except SystemExit:

@@ -41,6 +41,50 @@ class DesktopLaunchTests(unittest.TestCase):
         self.assertIn("lo-profile-writer", uris["writer"])
         self.assertIn("lo-profile-shared", uris[None])
 
+    def test_webview_storage_is_stable_isolated_and_guarded(self):
+        with tempfile.TemporaryDirectory() as temp_dir, \
+             patch.object(main, "_user_data_dir", return_value=Path(temp_dir)):
+            paths = {kind: main._webview_storage_path(kind) for kind in main.VALID_APP_KINDS}
+            self.assertEqual(len(set(paths.values())), 3)
+            for kind, path in paths.items():
+                self.assertEqual(path, Path(temp_dir) / f"webview-storage-{kind}")
+                self.assertEqual(path, main._webview_storage_path(kind))
+            self.assertEqual(main._webview_storage_path("../unsafe"), paths["writer"])
+
+    def test_webview_migration_seeds_each_new_app_storage(self):
+        with tempfile.TemporaryDirectory() as temp_dir, \
+             patch.object(main, "_user_data_dir", return_value=Path(temp_dir)):
+            root = Path(temp_dir)
+            legacy = root / "webview-storage" / "EBWebView"
+            legacy.mkdir(parents=True)
+            (legacy / "state").write_text("old", encoding="utf-8")
+            targets = {kind: main._prepare_webview_storage(kind) for kind in ("writer", "sheet", "slides")}
+            for target in targets.values():
+                self.assertEqual((target / "EBWebView" / "state").read_text(encoding="utf-8"), "old")
+            self.assertTrue(legacy.is_dir())
+            (legacy / "state").write_text("new", encoding="utf-8")
+            for kind, target in targets.items():
+                self.assertEqual(main._prepare_webview_storage(kind), target)
+                self.assertEqual((target / "EBWebView" / "state").read_text(encoding="utf-8"), "old")
+
+    def test_webview_migration_tolerates_missing_or_locked_legacy(self):
+        with tempfile.TemporaryDirectory() as temp_dir, \
+             patch.object(main, "_user_data_dir", return_value=Path(temp_dir)):
+            target = main._prepare_webview_storage("writer")
+            self.assertFalse(target.exists())
+            (Path(temp_dir) / "webview-storage").mkdir()
+            with patch.object(main.shutil, "copytree", side_effect=PermissionError("locked")):
+                self.assertEqual(main._prepare_webview_storage("writer"), target)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(Path(temp_dir).glob("webview-migration-*")), [])
+            lockfile = Path(temp_dir) / "webview-storage" / "EBWebView" / "lockfile"
+            lockfile.parent.mkdir()
+            lockfile.touch()
+            with patch.object(Path, "open", side_effect=PermissionError("locked")), \
+                 patch.object(main.shutil, "copytree") as copytree:
+                self.assertEqual(main._prepare_webview_storage("writer"), target)
+                copytree.assert_not_called()
+
     def test_taskbar_relaunch_labels_are_short_and_keep_app_window_titles(self):
         expected = {
             "writer": ("VNOffice.Writer", "Doc", "Doc"),
@@ -79,7 +123,8 @@ class DesktopLaunchTests(unittest.TestCase):
         self.assertIs(second._updater, updater)
 
     def test_initial_file_is_consumed_once_through_existing_open_api(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory() as temp_dir, \
+             patch.object(main, "_user_data_dir", return_value=Path(temp_dir)):
             source_path = Path(temp_dir) / "Bao cao.xlsx"
             with zipfile.ZipFile(source_path, "w") as package:
                 package.writestr("[Content_Types].xml", "<Types/>")
@@ -104,7 +149,8 @@ class DesktopLaunchTests(unittest.TestCase):
                 output.write_text("<office:document/>", encoding="utf-8")
                 return str(output)
 
-            with patch.object(main, "_run_soffice_convert", side_effect=fake_convert):
+            with patch.object(main, "_run_soffice_convert", side_effect=fake_convert), \
+                 patch.object(api, "_open_sheet_quick_view_if_enabled", return_value=False):
                 result = api.open_document_dialog("sheet")
 
             self.assertEqual(result["status"], "ok")
@@ -113,7 +159,9 @@ class DesktopLaunchTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "the desktop error dialog uses Windows MessageBoxW")
     def test_main_returns_exit_code_when_no_port_available(self):
-        with patch.object(main, "_start_static_server", side_effect=RuntimeError(
+        with tempfile.TemporaryDirectory() as temp_dir, \
+             patch.object(main, "_user_data_dir", return_value=Path(temp_dir)), \
+             patch.object(main, "_start_static_server", side_effect=RuntimeError(
             "Không tìm thấy cổng trống trong khoảng 8080–8099"
         )), patch("ctypes.windll.user32.MessageBoxW"):
             exit_code = main.main(["--app=writer"])
