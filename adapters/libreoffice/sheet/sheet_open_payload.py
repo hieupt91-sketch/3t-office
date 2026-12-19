@@ -80,7 +80,7 @@ class _PayloadRows:
         self.emit(["end-sheet"])
 
     def add_row(self, row_xml: str) -> None:
-        self.emit(["row-xml", row_xml])
+        self.emit(["row-xml", _grid_row(row_xml)])
         self.rows += 1
 
     def finish(self) -> bytes:
@@ -89,6 +89,9 @@ class _PayloadRows:
 
 
 def _empty_row(row_xml: str) -> str:
+    # The support DOM imports embedded objects at their original cell anchors.
+    if "\0" in row_xml:
+        return row_xml
     open_end = row_xml.find(">")
     if open_end < 0:
         return row_xml
@@ -98,7 +101,7 @@ def _empty_row(row_xml: str) -> str:
     return opening[:-1] + "/>"
 
 
-def _iter_frame_blocks(xml: str):
+def _iter_frame_spans(xml: str):
     """Yield every complete top-level `<draw:frame>…</draw:frame>` block of `xml`.
 
     Depth counting on `<draw:frame>`/`</draw:frame>` only, so an embedded
@@ -155,8 +158,36 @@ def _iter_frame_blocks(xml: str):
         if end < 0:
             i = j if j > start else start + 1
             continue
-        yield xml[start:end]
+        yield start, end
         i = end
+
+
+def _iter_frame_blocks(xml: str):
+    for start, end in _iter_frame_spans(xml):
+        yield xml[start:end]
+
+
+# NUL cannot occur in a well-formed XML document. These internal references
+# survive the XF and worker chunk passes without exposing any embedded tables.
+_FRAME_REF = re.compile(r"\0(\d+)\0")
+
+
+def _mask_embedded_tables(xml: str):
+    parts, frames, cursor = [], [], 0
+    for start, end in _iter_frame_spans(xml):
+        if xml.find("<table:table", start, end) < 0:
+            continue
+        parts.extend((xml[cursor:start], f"\0{len(frames)}\0"))
+        frames.append(xml[start:end])
+        cursor = end
+    if not frames:
+        return xml, frames
+    parts.append(xml[cursor:])
+    return "".join(parts), frames
+
+
+def _grid_row(row: str) -> str:
+    return _FRAME_REF.sub("", row) if "\0" in row else row
 
 
 def _extract_chart_frames(table_xml: str) -> str:
@@ -353,7 +384,7 @@ def _transform_payload_rows_chunk(args):
     for row_start, row_end in patcher._flat_xml_blocks(output, ("table:table-row",)):
         lines.append(
             (
-                json.dumps(["row-xml", output[row_start:row_end]], ensure_ascii=False, separators=(",", ":"))
+                json.dumps(["row-xml", _grid_row(output[row_start:row_end])], ensure_ascii=False, separators=(",", ":"))
                 + "\n"
             ).encode("utf-8")
         )
@@ -367,6 +398,7 @@ def build_sheet_open_payload_legacy(xlsx_bytes: bytes, fods_xml: str, patcher) -
     """Return the final XF-adjusted FODS and its validated v2 open payload."""
     # superseded by P1b - xoa chi khi chu so huu duyet
     sink = _PayloadRows()
+    fods_xml, frames = _mask_embedded_tables(fods_xml)
     strip_xf = getattr(patcher, "strip_vno_xf_attributes", None)
     # Big FODS: strip vno:xf per table (in the workers for the big ones) instead of one pass over the whole string.
     defer_strip = (
@@ -504,6 +536,12 @@ def build_sheet_open_payload_legacy(xlsx_bytes: bytes, fods_xml: str, patcher) -
     final_fods = "".join(output_parts)
     support_xml = "".join(support_parts)
     support_xml = _support_with_chart_frames(support_xml, clean)
+    if frames:
+        def restore_frame(match):
+            return frames[int(match[1])]
+
+        final_fods = _FRAME_REF.sub(restore_frame, final_fods)
+        support_xml = _FRAME_REF.sub(restore_frame, support_xml)
     if by_sheet and not re.search(r"xmlns:vno\s*=", final_fods, re.IGNORECASE):
         match = patcher._OFFICE_DOCUMENT_OPEN_RE.search(final_fods)
         if match:

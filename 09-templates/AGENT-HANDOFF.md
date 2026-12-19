@@ -2186,3 +2186,25 @@ RISKS: Khi story bi danh dau modified, ca part document.xml se serialize lai tu 
 DEPENDENCIES/BLOCKERS: Win: ap patch nhanh + patch op, build lai ParityCLI, chay stage ooxml (d24 phai PASS); day nhanh (user tu Win/Mac, VM khong day duoc).
 CORE PATCH ID (if any): None.
 NEXT ACTION: Giao patch cho Win chay lai stage ooxml; sau do xet full lo/mso (can ~5 GB trong) va merge cac nhanh dot thieu + textbox khi co duyet.
+
+---
+
+## S-01 — Cache biểu đồ lọt vào lưới VN Sheet
+
+TASK: Chặn mất dữ liệu ô khi mở và lưu XLSX có biểu đồ nhúng.
+AGENT/ROLE: Codex / Sheet adapter.
+BRANCH: codex/sheet-chart-grid-leak, base 214807d9 (0.9.32).
+WORKTREE: E:\VNOffice-codex-s01leak.
+FINDINGS: Fixture openpyxl có 5 hàng. Trên base, payload phát 6 hàng. Desktop đọc B3=4500000, C3 trống và A6="Tai nghe".
+IMPLEMENTATION SUMMARY: Dùng lại bộ duyệt frame có đếm độ sâu. Thay tạm frame chứa bảng bằng tham chiếu nội bộ trước khi tách sheet/hàng/ô và chia chunk. Bỏ tham chiếu khỏi bản ghi lưới và khôi phục frame nguyên vẹn tại vị trí gốc trong FODS và support XML.
+FILES CHANGED: adapters/libreoffice/sheet/sheet_open_payload.py, tests/test_sheet_open_payload.py, handoff này.
+COMMANDS RUN: Tạo fixture và đối chứng bằng E:\VNOffice-oracle-venv\Scripts\python.exe -I; CDP desktop mở/sửa A10/lưu/mở lại; openpyxl đối chiếu; python -m unittest discover -s tests -p test_sheet_open_payload.py; npm test; batch_document_audit.py xlsx với VNO_AUDIT_MARK_DIRTY=1, --no-reuse-saved trên lan07, lan24, lan02.
+TEST RESULTS:
+- PASS desktop và openpyxl. Khi mở: đúng 15 ô A1:C5, B2:B5=[10,25,8,40], C2:C5=[4500000,4500000,20000000,12800000]. Sau lưu: 15 ô gốc nguyên vẹn, A10="S01", hàng 6–9 trống, 1 chart trên đĩa và 1 chart hiển thị khi mở lại. Đối chứng không chart có cùng 15 ô.
+- PASS 12/12 test adapter. Fixture thật qua single và ép worker pool có cùng 5 bản ghi hàng, cùng FODS/support, 1 chart. FODS đối chứng 5.075.047 ký tự / 5.000 hàng cho kết quả y hệt base theo byte.
+- PASS npm test 4072/4072, 0 FAIL với LOCALAPPDATA riêng. Lần đầu dùng profile mặc định: 4071/4072, ca xuất .xltx hết thời gian.
+- PASS dirty-save 3/3 mẫu LAN (16 sheet), diffs=0, lint clean, Excel mở 3/3. Tổng 3 media parts trước/sau, từng nội dung khớp theo SHA-256. Các mẫu LAN đã chọn không chứa chart; kiểm chart bằng fixture riêng.
+BUILD RESULT: NOT RUN (đóng gói desktop).
+KNOWN LIMITATION: Chart nguồn có categories tại A và một series tại C. Bản lưu giữ chart và series C, đồng thời có thêm series từ B do bộ dựng biểu đồ sử dụng hình chữ nhật A:C. Đây là sai khác về lựa chọn series của chart, tách biệt với cache ghi vào ô.
+DEPENDENCIES/BLOCKERS: Không có blocker cho gate S-01. CORE PATCH: Không.
+NEXT ACTION: Theo dõi riêng độ trung thực của chart dùng cột nguồn không liền nhau.
