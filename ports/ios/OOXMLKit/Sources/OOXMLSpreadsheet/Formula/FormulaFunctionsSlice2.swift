@@ -621,7 +621,30 @@ extension FormulaEvaluator {
             if let m = maxRows, eff.end.row - eff.start.row + 1 > m {
                 eff = CellRange(eff.start, CellReference(column: eff.end.column, row: eff.start.row + max(m, 1) - 1))
             }
-            let nr = eff.end.row - eff.start.row + 1, nc = eff.end.column - eff.start.column + 1
+            var nr = eff.end.row - eff.start.row + 1, nc = eff.end.column - eff.start.column + 1
+            if nr * nc > maxGridCells, let ext = context.usedExtent(sheet: sh) {
+                // M7 lat 426: tham chieu cham canh sheet (toan cot/hang)
+                // vuot gioi han luoi thi cat theo vung dung + 1 o trong
+                // guard (giu o tran qua overlay) nhu duong trim o tren;
+                // goc eff.start giu nguyen nen vi tri tra cuu van tuyet
+                // doi. Vung lon that van #VALUE! nhu cu.
+                let ov = fullOverlay ?? spillOverlay(sheet: sh, range: eff)
+                fullOverlay = ov
+                var endRow = eff.end.row, endCol = eff.end.column
+                if eff.end.row == CellReference.maxRow {
+                    var last = ext.maxRow
+                    for ref in ov.keys where eff.contains(ref) { last = max(last, ref.row) }
+                    endRow = min(endRow, max(last + 1, eff.start.row))
+                }
+                if eff.end.column == CellReference.maxColumn {
+                    var last = ext.maxColumn
+                    for ref in ov.keys where eff.contains(ref) { last = max(last, ref.column) }
+                    endCol = min(endCol, max(last + 1, eff.start.column))
+                }
+                eff = CellRange(eff.start, CellReference(column: endCol, row: endRow))
+                nr = eff.end.row - eff.start.row + 1
+                nc = eff.end.column - eff.start.column + 1
+            }
             guard nr * nc <= maxGridCells else { throw fail(FormulaErrors.value) }
             // M7 lát 125: vùng thường bao neo tràn đọc cả giá trị tràn.
             let overlay = fullOverlay ?? spillOverlay(sheet: sh, range: eff)

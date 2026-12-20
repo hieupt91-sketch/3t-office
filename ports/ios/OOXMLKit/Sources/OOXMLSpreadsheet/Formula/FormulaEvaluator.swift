@@ -2045,21 +2045,50 @@ struct FormulaEvaluator {
         // Tham số LAMBDA bị bỏ qua dùng như mảng → lưới chứa #VALUE! (M7 lát 87).
         case .omitted: return [[.error(FormulaErrors.value)]]
         case .array(let rows), .areas(let rows, _):
-            guard rows.reduce(0, { $0 + $1.count }) <= Self.maxElementwiseCells else { return nil }
+            // M7 lat 426: mang toan cot (ROW(B:B) = 1048576 o) phai
+            // materialize duoc cho TAKE/DROP/toan tu phan tu nhu Excel;
+            // tran cu 1000000 lam TAKE(ROW(B:B),524288) -> #VALUE!.
+            // Tran moi = chieu cao sheet (toan cot); mang lon hon van nil.
+            guard rows.reduce(0, { $0 + $1.count }) <= CellReference.maxRow else { return nil }
             return rows
         case .ref(let sh, let r):
-            let nr = r.end.row - r.start.row + 1, nc = r.end.column - r.start.column + 1
-            guard nr * nc <= Self.maxElementwiseCells else { return nil }
             // M7 lát 125: vùng thường bao neo tràn đọc cả giá trị tràn
             // (ô tràn không lưu vào lưới ô) — phủ lưới tràn lên trên giá
             // trị đã lưu, một lần cho cả vùng.
             let overlay = spillOverlay(sheet: sh, range: r)
+            var eff = r
+            var nr = eff.end.row - eff.start.row + 1, nc = eff.end.column - eff.start.column + 1
+            if nr * nc > Self.maxElementwiseCells, let ext = context.usedExtent(sheet: sh) {
+                // M7 lat 426: tham chieu cham canh sheet (toan cot B:B,
+                // toan hang 12:12, vung mo B2:B1048576) vuot gioi han
+                // luoi thi cat theo vung dung + 1 o trong guard (giu ca
+                // o tran ngoai vung dung qua overlay) nhu Excel toi uu
+                // tham chieu toan cot theo vung dung trong ham mang
+                // dong/tra cuu; ROWS/COUNTBLANK khong di duong nay nen
+                // van dem du 1048576. Vung lon that (vung dung cung
+                // vuot gioi han) van nil nhu cu.
+                var endRow = eff.end.row, endCol = eff.end.column
+                if eff.end.row == CellReference.maxRow {
+                    var last = ext.maxRow
+                    for ref in overlay.keys where eff.contains(ref) { last = max(last, ref.row) }
+                    endRow = min(endRow, max(last + 1, eff.start.row))
+                }
+                if eff.end.column == CellReference.maxColumn {
+                    var last = ext.maxColumn
+                    for ref in overlay.keys where eff.contains(ref) { last = max(last, ref.column) }
+                    endCol = min(endCol, max(last + 1, eff.start.column))
+                }
+                eff = CellRange(eff.start, CellReference(column: endCol, row: endRow))
+                nr = eff.end.row - eff.start.row + 1
+                nc = eff.end.column - eff.start.column + 1
+            }
+            guard nr * nc <= Self.maxElementwiseCells else { return nil }
             var rows: [[CellValue]] = []
             rows.reserveCapacity(nr)
-            for row in r.start.row...r.end.row {
+            for row in eff.start.row...eff.end.row {
                 var line: [CellValue] = []
                 line.reserveCapacity(nc)
-                for col in r.start.column...r.end.column {
+                for col in eff.start.column...eff.end.column {
                     let ref = CellReference(column: col, row: row)
                     line.append(overlay[ref] ?? context.cellValue(sheet: sh, ref: ref))
                 }
@@ -4657,7 +4686,8 @@ struct FormulaEvaluator {
     /// không đối số / vô hướng / hợp nhất / 3D → nil để đường vô hướng cũ
     /// xử lý (giữ ROW(A1:B3) = 1 ở ô neo, ROW() = hàng ô công thức).
     /// Trong ô CSE → ánh xạ theo vị trí từng ô như scalar() (lát 70).
-    /// Vượt maxElementwiseCells (vd. ROW(A:A)) → #VALUE! cho cả lần gọi.
+    /// M7 lat 426: ROW(A:A)/COLUMN(1:1) sinh day du toi canh sheet nhu
+    /// Excel (truoc day vuot maxElementwiseCells -> #VALUE!).
     private func rowColumnArray(_ isRow: Bool, _ args: [FormulaExpr]) -> EvalValue? {
         guard args.count == 1 else { return nil }
         switch eval(args[0]) {
@@ -4667,15 +4697,21 @@ struct FormulaEvaluator {
             let nRows = r.end.row - r.start.row + 1
             let nCols = r.end.column - r.start.column + 1
             if nRows == 1, nCols == 1 { return nil }
-            guard (isRow ? nRows : nCols) <= Self.maxElementwiseCells else {
-                return .scalar(.error(FormulaErrors.value))
-            }
+            // M7 lat 426: trong CSE chi can cua so dich nen xet vi tri
+            // CSE truoc gioi han kich thuoc (ROW(B:B) trong CSE 3 o cho
+            // 1,2,3 nhu Excel); ngoai CSE day ROW/COLUMN toan cot/hang
+            // duoc sinh du toi canh sheet (1048576/16384) nhu Excel
+            // tran day so — gioi han maxElementwiseCells van ap o cac
+            // duong materialize khac.
             if let pos = position, let origin = arrayOrigin {
                 guard let (ri, cj) = cseGridIndex(rowCount: nRows, colCount: nCols, pos: pos, origin: origin) else {
                     return .scalar(.error(FormulaErrors.na))
                 }
                 let n = isRow ? r.start.row + ri : r.start.column + cj
                 return .scalar(.number(Double(n)))
+            }
+            guard (isRow ? nRows : nCols) <= (isRow ? CellReference.maxRow : CellReference.maxColumn) else {
+                return .scalar(.error(FormulaErrors.value))
             }
             if isRow {
                 return .array((r.start.row...r.end.row).map { [.number(Double($0))] })
@@ -4733,15 +4769,17 @@ struct FormulaEvaluator {
             let nRows = r.end.row - r.start.row + 1
             let nCols = r.end.column - r.start.column + 1
             if nRows == 1, nCols == 1 { return nil }
-            guard (isRow ? nRows : nCols) <= Self.maxElementwiseCells else {
-                return .scalar(.error(FormulaErrors.value))
-            }
+            // M7 lat 426: cung quy tac cua so CSE + day toi canh sheet
+            // nhu nhanh .ref o tren.
             if let pos = position, let origin = arrayOrigin {
                 guard let (ri, cj) = cseGridIndex(rowCount: nRows, colCount: nCols, pos: pos, origin: origin) else {
                     return .scalar(.error(FormulaErrors.na))
                 }
                 let n = isRow ? r.start.row + ri : r.start.column + cj
                 return .scalar(.number(Double(n)))
+            }
+            guard (isRow ? nRows : nCols) <= (isRow ? CellReference.maxRow : CellReference.maxColumn) else {
+                return .scalar(.error(FormulaErrors.value))
             }
             if isRow {
                 return .array((r.start.row...r.end.row).map { [.number(Double($0))] })
@@ -6097,8 +6135,11 @@ struct FormulaEvaluator {
         }
         let r0 = nums[0].rounded(.towardZero), c0 = nums[1].rounded(.towardZero)
         guard r0 >= 1, c0 >= 1 else { return .scalar(.error(FormulaErrors.value)) }
-        guard r0 <= Double(Self.maxElementwiseCells), c0 <= Double(Self.maxElementwiseCells),
-              r0 * c0 <= Double(Self.maxElementwiseCells) else {
+        // M7 lat 426: SEQUENCE du mot cot (1048576 hang) hop le nhu Excel;
+        // tran tong = chieu cao sheet giu khoa cu SEQUENCE(1000000,2)
+        // (2 trieu o) -> #CALC!.
+        guard r0 <= Double(CellReference.maxRow), c0 <= Double(CellReference.maxColumn),
+              r0 * c0 <= Double(CellReference.maxRow) else {
             return .scalar(.error(FormulaErrors.calc))
         }
         let rows = Int(r0), cols = Int(c0)
