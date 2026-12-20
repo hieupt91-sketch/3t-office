@@ -2932,7 +2932,7 @@ export class SheetAdapter {
     const extracted = extractSheetChartData(cells, {
       start: { c: this._columnName(left), r: top },
       end: { c: this._columnName(right), r: bottom }
-    }, columns, chart.switchRowsColumns === true);
+    }, columns, chart.switchRowsColumns === true, chart.sourceRanges);
     if (!extracted.series.length) return null;
     const plotStart = `${this._columnName(left)}${top}`;
     const plotEnd = `${this._columnName(right)}${bottom}`;
@@ -5170,6 +5170,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       });
       const categoryAttrs = chartMatch[2].match(/<chart:categories\b([^>]*)\/?\s*>/i)?.[1] || "";
       const ranges = [];
+      const sourceSeries = [];
       for (const attrs of seriesAttrs) {
         const values = this._parseOdfTargetRange(
           attrs.match(/chart:values-cell-range-address=["']([^"']+)["']/i)?.[1] || "",
@@ -5181,6 +5182,7 @@ ${pristineXlsxMarker}${docPropsMarker}
           workbook.sheets[0]
         );
         if (label) ranges.push(label);
+        if (values) sourceSeries.push({ ...values.range, labelCell: label?.range.start || null });
       }
       const categories = this._parseOdfTargetRange(
         categoryAttrs.match(/table:cell-range-address=["']([^"']+)["']/i)?.[1] || "",
@@ -5257,10 +5259,13 @@ ${pristineXlsxMarker}${docPropsMarker}
       if (this._unescapeXml(String(frameAttrs || "").match(/vno:chart-kind=["']([^"']+)["']/i)?.[1] || "") === "pivot") {
         chart.kind = "pivot";
         chart.pivotId = this._unescapeXml(String(frameAttrs || "").match(/vno:pivot-id=["']([^"']+)["']/i)?.[1] || "");
+      } else if (sourceSeries.length === seriesAttrs.length && ranges.every(({ sheet, range }) =>
+        sheet === union.sheet && (range.start.c === range.end.c || range.start.r === range.end.r))) {
+        chart.sourceRanges = { series: sourceSeries, categories: categories?.range || null };
       }
       const cells = workbook.sheetsData[union.sheet];
       if (cells instanceof Map) {
-        const extracted = extractSheetChartData(cells, chart.range, this._columnsForChartExtract(), chart.switchRowsColumns === true);
+        const extracted = extractSheetChartData(cells, chart.range, this._columnsForChartExtract(), chart.switchRowsColumns === true, chart.sourceRanges);
         chart.labels = extracted.labels;
         chart.series = extracted.series.map((item, seriesIndex) => ({
           ...item,

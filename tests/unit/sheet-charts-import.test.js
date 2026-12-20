@@ -311,6 +311,23 @@ export async function runSheetChartsImportTests() {
     assert(roundTripChart.w === 610 && roundTripChart.h === 335, `Mất kích thước chart: ${JSON.stringify(roundTripChart)}`);
   });
 
+  test("Dirty save preserves a single nonadjacent chart series", () => {
+    const grid = new SheetGridController(container());
+    const adapter = new SheetAdapter(grid);
+    const xml = SOFFICE_CHART_FODS.replaceAll("DoanhThu.B", "DoanhThu.C");
+    assert(adapter.loadFromFods(xml), "loadFromFods failed");
+    grid.setCellValue("C", 1, "Revenue");
+    for (let row = 2; row <= 5; row++) grid.setCellValue("C", row, row * 100);
+    grid.setCellValue("A", 7, "DIRTY7");
+    const saved = adapter.serializeToFods();
+    const ranges = [...saved.matchAll(/chart:values-cell-range-address="([^"]+)"/g)].map(match => match[1]);
+    assert(ranges.length === 1 && ranges[0] === "DoanhThu.C2:DoanhThu.C5", JSON.stringify(ranges));
+    const reopened = adapter.parseFods(saved);
+    const [chart] = reopened.chartsBySheet.DoanhThu;
+    assert(chart.sourceRanges.categories.start.c === "A" && chart.data.join() === "200,300,400,500", "chart source or values changed");
+    assert(reopened.sheetsData.DoanhThu.get("A7")?.val === "DIRTY7", "missing edit");
+  });
+
   await asyncTest("adapter.open() nạp FODS soffice: nhận chart, không mất số liệu", async () => {
     const grid = new SheetGridController(container());
     const adapter = new SheetAdapter(grid);

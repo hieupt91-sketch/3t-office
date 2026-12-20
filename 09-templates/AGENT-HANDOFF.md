@@ -2208,3 +2208,12 @@ BUILD RESULT: NOT RUN (đóng gói desktop).
 KNOWN LIMITATION: Chart nguồn có categories tại A và một series tại C. Bản lưu giữ chart và series C, đồng thời có thêm series từ B do bộ dựng biểu đồ sử dụng hình chữ nhật A:C. Đây là sai khác về lựa chọn series của chart, tách biệt với cache ghi vào ô.
 DEPENDENCIES/BLOCKERS: Không có blocker cho gate S-01. CORE PATCH: Không.
 NEXT ACTION: Theo dõi riêng độ trung thực của chart dùng cột nguồn không liền nhau.
+
+## S-02 — Giữ tập series khi lưu XLSX đã sửa
+
+TASK / OWNER: Codex, VN Sheet. Nhánh codex/sheet-chart-grid-leak, base 7abfbf18, worktree E:\VNOffice-codex-s01leak.
+FINDINGS: Fixture openpyxl có 1 chart, 1 series C. Desktop sửa A7 thành DIRTY7 rồi lưu qua bridge trên base cho 2 series B và C. FODS đầu vào giữ đúng C. _attachImportedCharts gộp các tham chiếu thành A1:C5, _chartSeriesPlan suy lại mọi cột số trong vùng này trước khi gọi soffice.
+IMPLEMENTATION: Giữ thứ tự và địa chỉ vùng giá trị, ô tên, vùng nhãn phân loại của chart nhập cùng sheet. Dùng lại chúng khi đọc ô cho chart, refresh và serialize. Khi người dùng đổi vùng hoặc chuyển hàng/cột, dùng vùng mới. Thêm ca dirty round-trip trong sheet-charts-import.test.js.
+ACCEPTANCE: PASS. Grid desktop 15 ô trong A1:C5, B3:B5 = 25/8/40. Sau khi desktop nạp đầy đủ, sửa và lưu tại chỗ bằng adapter.save(), openpyxl xác nhận 1 chart, đúng 1 series C2:C5, tên C1, categories A2:A5. Toàn bộ 15 ô khớp fixture, chỉ thêm A7=DIRTY7.
+GATES: PASS unittest test_sheet_open_payload.py 12/12, runSheetChartsImportTests 13/13, npm test 4073/4073. Batch VNO_AUDIT_MARK_DIRTY=1 --no-reuse-saved trên lan07/24/02 PASS 3/3, 16 sheet, diffs=0, lint clean, Excel mở 3/3. SHA-256 khớp 3/3 media. Các mẫu LAN này kiểm đường lưu và ảnh, chart kiểm trên fixture riêng.
+BUILD: NOT RUN (đóng gói). Không sửa Core. Hoàn tác bằng revert commit S-02.

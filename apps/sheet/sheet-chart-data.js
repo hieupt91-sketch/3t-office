@@ -15,12 +15,34 @@ export function extractSheetRangeData(cellsData, range, columns) {
   return { labels: chartData.labels, data: chartData.series[0]?.values || [] };
 }
 
+// Imported charts can select individual series in a different order from the grid.
+function readChartSources(cells, columns, sources) {
+  const read = cell => cells.get(`${cell.c}${cell.r}`)?.val ?? "";
+  const readRange = ({ start, end }) => {
+    if (start.c === end.c) {
+      return Array.from({ length: end.r - start.r + 1 }, (_, i) => read({ c: start.c, r: start.r + i }));
+    }
+    return columns.slice(columns.indexOf(start.c), columns.indexOf(end.c) + 1)
+      .map(c => read({ c, r: start.r }));
+  };
+  const series = sources.series.map(({ start, end, labelCell }, i) => ({
+    start, end, labelCell,
+    name: String(labelCell && read(labelCell) || `Series ${i + 1}`),
+    orientation: start.c === end.c ? "column" : "row",
+    values: readRange({ start, end }).map(value => numberValue(value) ?? 0)
+  }));
+  const categories = sources.categories;
+  const labels = categories ? readRange(categories).map(String) : series[0].values.map((_, i) => String(i + 1));
+  return { series, labels, categoryStart: categories?.start, categoryEnd: categories?.end };
+}
+
 /**
  * Read a rectangular source as chart categories plus numeric series. The first
  * row/column is treated as labels when it contains text. switchRowsColumns
  * makes each data row a series, matching the familiar chart command.
  */
-export function extractSheetChartData(cellsData, range, columns, switchRowsColumns = false) {
+export function extractSheetChartData(cellsData, range, columns, switchRowsColumns = false, sources = null) {
+  if (sources) return readChartSources(cellsData, columns, sources);
   const left = Math.min(columns.indexOf(range.start.c), columns.indexOf(range.end.c));
   const right = Math.max(columns.indexOf(range.start.c), columns.indexOf(range.end.c));
   const top = Math.min(range.start.r, range.end.r);

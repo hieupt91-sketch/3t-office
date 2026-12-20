@@ -10097,6 +10097,7 @@ export class SheetGridController {
     if (Object.hasOwn(values || {}, "dataLabels")) chart.dataLabels = Boolean(values.dataLabels);
     if (Object.hasOwn(values || {}, "trendline")) chart.trendline = Boolean(values.trendline);
     if (Object.hasOwn(values || {}, "switchRowsColumns")) {
+      if (Boolean(chart.switchRowsColumns) !== Boolean(values.switchRowsColumns)) delete chart.sourceRanges;
       chart.switchRowsColumns = Boolean(values.switchRowsColumns);
       this._updateChartData(chart, sheetName);
     }
@@ -10130,6 +10131,7 @@ export class SheetGridController {
       || normalized.start.r < 1 || normalized.end.r > this.rowCount) return false;
     const before = structuredClone(chart);
     chart.range = normalized;
+    delete chart.sourceRanges;
     this._updateChartData(chart, sheetName);
     const after = structuredClone(chart);
     if (recordUndo) this._recordHistory({ type: "collection", sheet: sheetName, collection: "chartsBySheet", operation: "update", id: chartId, before, after });
@@ -10262,7 +10264,7 @@ export class SheetGridController {
   }
 
   _updateChartData(chart, sheetName = this.activeSheet) {
-    const extracted = extractSheetChartData(this.sheetsData[sheetName] || this.cellsData, chart.range, this.cols, chart.switchRowsColumns === true);
+    const extracted = extractSheetChartData(this.sheetsData[sheetName] || this.cellsData, chart.range, this.cols, chart.switchRowsColumns === true, chart.sourceRanges);
     chart.labels = extracted.labels;
     chart.series = extracted.series;
     chart.data = extracted.series[0]?.values || [];
