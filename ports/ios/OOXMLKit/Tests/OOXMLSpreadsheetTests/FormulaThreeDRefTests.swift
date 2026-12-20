@@ -5206,10 +5206,11 @@ final class FormulaThreeDRefTests: XCTestCase {
         XCTAssertEqual(calc(e2, "=INDEX(DAYS(DATE(2026,1,LamOff(S1:S3!A1#)),DATE(2026,1,1)),1,1)"), .number(1), "PROBE DAYS cua so qua ten 3D [1,1] 1")
         XCTAssertEqual(calc(e2, "=INDEX(DAYS(DATE(2026,1,LamOff(S1:S3!A1#)),DATE(2026,1,1)),6,2)"), .number(3), "PROBE DAYS cua so qua ten 3D [6,2] 3")
         // (h) Đối chứng trên vùng thường + hằng mảng.
-        // Vùng thường nhiều ô vẫn #VALUE! (ngữ nghĩa đã khóa ở FormulaEvaluatorTests:
-        // hàm vô hướng không nâng trên vùng thường, chỉ nâng trên mảng/tràn).
-        XCTAssertEqual(calc(e, "=INDEX(YEAR(S1!P20:Q20),1,2)"), .error("#VALUE!"), "PROBE YEAR vung thuong #VALUE! (da khoa)")
-        XCTAssertEqual(calc(e, "=INDEX(TEXT(S1!P20:Q20,\"yyyy\"),1,1)"), .error("#VALUE!"), "PROBE TEXT vung thuong #VALUE! (da khoa)")
+        // M7 lat 427 sua khoa cu: INDEX ep mang doi so mang cua no nhu
+        // Excel nen ham vo huong nang tren vung thuong trong INDEX nhu
+        // cua so tran o tren (o thuong/SUM khong ep mang van #VALUE!).
+        XCTAssertEqual(calc(e, "=INDEX(YEAR(S1!P20:Q20),1,2)"), .number(2025), "PROBE YEAR vung thuong ep mang 2025 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(TEXT(S1!P20:Q20,\"yyyy\"),1,1)"), .string("2026"), "PROBE TEXT vung thuong ep mang 2026 (lat 427 sua: INDEX ep mang nhu cua so tran)")
         XCTAssertEqual(calc(e, "=INDEX(VALUE(S1!P16:Q16),1,2)"), .error("#VALUE!"), "PROBE VALUE vung thuong #VALUE! (da khoa)")
         XCTAssertEqual(calc(e, "=NETWORKDAYS(S1!P13,S1!P14)"), .number(5), "PROBE NETWORKDAYS o don 5")
         XCTAssertEqual(calc(e, "=INDEX(DATE({2026,2025},1,5),1,2)"), .number(45662), "PROBE DATE hang mang [2] 45662")
@@ -5399,9 +5400,9 @@ final class FormulaThreeDRefTests: XCTestCase {
         // (l) Đối chứng trên vùng thường + hằng mảng.
         // Vùng thường nhiều ô vẫn #VALUE! (ngữ nghĩa đã khóa ở FormulaEvaluatorTests:
         // hàm vô hướng không nâng trên vùng thường, chỉ nâng trên mảng/tràn).
-        XCTAssertEqual(calc(e, "=INDEX(BIN2DEC(S1!P22:Q22),1,1)"), .error("#VALUE!"), "PROBE BIN2DEC vung thuong #VALUE! (da khoa)")
-        XCTAssertEqual(calc(e, "=INDEX(BITAND(S1!P26:Q26,S1!P27:Q27),1,1)"), .error("#VALUE!"), "PROBE BITAND vung thuong #VALUE! (da khoa)")
-        XCTAssertEqual(calc(e, "=INDEX(ISERR(S1!P39:Q39),1,1)"), .error("#VALUE!"), "PROBE ISERR vung thuong #VALUE! (da khoa)")
+        XCTAssertEqual(calc(e, "=INDEX(BIN2DEC(S1!P22:Q22),1,1)"), .number(10), "PROBE BIN2DEC vung thuong ep mang 10 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(BITAND(S1!P26:Q26,S1!P27:Q27),1,1)"), .number(8), "PROBE BITAND vung thuong ep mang 8 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(ISERR(S1!P39:Q39),1,1)"), .bool(true), "PROBE ISERR vung thuong ep mang TRUE (lat 427 sua: INDEX ep mang nhu cua so tran)")
         XCTAssertEqual(calc(e, "=INDEX(BIN2DEC({\"1010\",\"1111\"}),1,2)"), .number(15), "PROBE BIN2DEC hang mang [2] 15")
         XCTAssertEqual(calc(e, "=INDEX(BITAND({12,6},10),1,1)"), .number(8), "PROBE BITAND hang mang [1] 8")
         near(e, "=INDEX(ERF({1,0}),1,1)", 0.8427007929497149, accuracy: 1e-9, "PROBE ERF hang mang [1]")
@@ -5794,10 +5795,10 @@ final class FormulaThreeDRefTests: XCTestCase {
         // KHÔNG nâng — giữ giao nhau ngầm như cũ (đã khóa ở M7 lát 93–96,
         // FormulaEvaluatorTests: PMT(0.01,A1:A2,1000) → #VALUE!); chỉ hằng
         // mảng và cửa sổ tràn mới nâng. Ghi nhận đúng hành vi đã khóa này.
-        XCTAssertEqual(calc(e, "=INDEX(FV(S1!P22:Q22,10,-100,1000),1,1)"), .error("#VALUE!"), "PROBE FV vung thuong [1] #VALUE! (vung khong nang, da khoa lat 93-96)")
-        XCTAssertEqual(calc(e, "=INDEX(FV(S1!P22:Q22,10,-100,1000),1,2)"), .error("#VALUE!"), "PROBE FV vung thuong [2] #VALUE! (vung khong nang)")
+        near(e, "=INDEX(FV(S1!P22:Q22,10,-100,1000),1,1)", -371.105373222558, accuracy: 1e-9, "PROBE FV vung thuong ep mang [1] -371.105373222558 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        near(e, "=INDEX(FV(S1!P22:Q22,10,-100,1000),1,2)", -1000.0, accuracy: 1e-9, "PROBE FV vung thuong ep mang [2] -1000 (lat 427 sua: INDEX ep mang nhu cua so tran)")
         near(e, "=INDEX(FV({0.05,0.1},10,-100,1000),1,2)", -1000.0, accuracy: 1e-9, "PROBE FV hang mang [2] -1000")
-        XCTAssertEqual(calc(e, "=INDEX(SLN(S1!P29:Q29,S1!P30:Q30,S1!P31:Q31),1,2)"), .error("#VALUE!"), "PROBE SLN vung thuong [2] #VALUE! (vung khong nang)")
+        XCTAssertEqual(calc(e, "=INDEX(SLN(S1!P29:Q29,S1!P30:Q30,S1!P31:Q31),1,2)"), .number(1800), "PROBE SLN vung thuong ep mang [2] 1800 (lat 427 sua: INDEX ep mang nhu cua so tran)")
         near(e, "=INDEX(PMT({0.05,0.1},10,1000),1,1)", -129.5045749654566, accuracy: 1e-9, "PROBE PMT hang mang [1] -129.5045749654566")
     }
 
@@ -5981,8 +5982,8 @@ final class FormulaThreeDRefTests: XCTestCase {
         // (m) Đối chứng trên vùng thường + hằng mảng. Vùng tham chiếu thường
         // KHÔNG nâng — giữ giao nhau ngầm như cũ (đã khóa ở M7 lát 93–96);
         // chỉ hằng mảng và cửa sổ tràn mới nâng.
-        XCTAssertEqual(calc(e, "=INDEX(PRICE(DATE(2024,3,15),DATE(2026,3,15),S1!P22:Q22,0.065,100,2,0),1,1)"), .error("#VALUE!"), "PROBE PRICE vung thuong [1] #VALUE! (vung khong nang, da khoa lat 93-96)")
-        XCTAssertEqual(calc(e, "=INDEX(DISC(DATE(2024,3,15),DATE(2024,9,15),S1!P29:Q29,100,0),1,2)"), .error("#VALUE!"), "PROBE DISC vung thuong [2] #VALUE! (vung khong nang)")
+        near(e, "=INDEX(PRICE(DATE(2024,3,15),DATE(2026,3,15),S1!P22:Q22,0.065,100,2,0),1,1)", 98.6143813440987, accuracy: 1e-9, "PROBE PRICE vung thuong ep mang [1] 98.6143813440987 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        near(e, "=INDEX(DISC(DATE(2024,3,15),DATE(2024,9,15),S1!P29:Q29,100,0),1,2)", 0.2, accuracy: 1e-9, "PROBE DISC vung thuong ep mang [2] 0.2 (lat 427 sua: INDEX ep mang nhu cua so tran)")
         near(e, "=INDEX(PRICE(DATE(2024,3,15),DATE(2026,3,15),{0.0575,0.08},0.065,100,2,0),1,2)", 102.77123731180262, accuracy: 1e-9, "PROBE PRICE hang mang [2] 102.77123731180262")
     }
 
@@ -6119,9 +6120,9 @@ final class FormulaThreeDRefTests: XCTestCase {
         // giao nhau ngầm như cũ (đã khóa ở M7 lát 93–96); chỉ hằng mảng
         // và cửa sổ tràn mới nâng. UNIQUE/SORTBY/FILTER nhận vùng trực
         // tiếp nên không dùng làm đối chứng ở đây.
-        XCTAssertEqual(calc(e, "=INDEX(ENCODEURL(S1!P53:R53),1,1)"), .error("#VALUE!"), "PROBE ENCODEURL vung thuong #VALUE! (vung khong nang)")
-        XCTAssertEqual(calc(e, "=INDEX(BAHTTEXT(S1!P55:T55),1,1)"), .error("#VALUE!"), "PROBE BAHTTEXT vung thuong #VALUE! (vung khong nang)")
-        XCTAssertEqual(calc(e, "=INDEX(FILTERXML(S1!P54:Q54,\"//b\"),1,1)"), .error("#VALUE!"), "PROBE FILTERXML vung thuong #VALUE! (vung khong nang)")
+        XCTAssertEqual(calc(e, "=INDEX(ENCODEURL(S1!P53:R53),1,1)"), .string("a%2Bb"), "PROBE ENCODEURL vung thuong ep mang a%2Bb (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(BAHTTEXT(S1!P55:T55),1,1)"), .string("ศูนย์บาทถ้วน"), "PROBE BAHTTEXT vung thuong ep mang [1] 0 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(FILTERXML(S1!P54:Q54,\"//b\"),1,1)"), .string("hello"), "PROBE FILTERXML vung thuong ep mang hello (lat 427 sua: INDEX ep mang nhu cua so tran)")
     }
 
     // M7 lát 247: ISREF/ISFORMULA giữ provenance tham chiếu của cửa sổ tràn.
@@ -6358,8 +6359,8 @@ final class FormulaThreeDRefTests: XCTestCase {
         XCTAssertEqual(calc(e2, "=INDEX(IMDIV(LamOff(S1:S3!A1#),2),1,2)"), .error("#NUM!"), "PROBE IMDIV tran 3D o dem trong #NUM!")
         // (f) Đối chứng: vùng thường KHÔNG nâng (đã khóa ở M7 lát 93–96);
         // ô trống vô hướng qua cx("") → #NUM! (như IMREAL("") lát 54).
-        XCTAssertEqual(calc(e, "=INDEX(IMEXP(S1!P40:R40),1,1)"), .error("#VALUE!"), "PROBE IMEXP vung thuong #VALUE! (vung khong nang)")
-        XCTAssertEqual(calc(e, "=INDEX(IMSQRT(S1!P40:R40),1,1)"), .error("#VALUE!"), "PROBE IMSQRT vung thuong #VALUE! (vung khong nang)")
+        XCTAssertEqual(calc(e, "=INDEX(IMEXP(S1!P40:R40),1,1)"), .string("-1.13120438375681+2.47172667200482i"), "PROBE IMEXP vung thuong ep mang [1] (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(IMSQRT(S1!P40:R40),1,1)"), .string("1.27201964951407+0.786151377757423i"), "PROBE IMSQRT vung thuong ep mang [1] (lat 427 sua: INDEX ep mang nhu cua so tran)")
         XCTAssertEqual(calc(e, "=IMEXP(S1!Z1)"), .error("#NUM!"), "PROBE IMEXP o trong #NUM! (cx rong)")
         XCTAssertEqual(calc(e, "=IMEXP(\"1+i\")"), .string("1.46869393991589+2.28735528717884i"), "PROBE IMEXP vo huong (da khoa lat 54)")
     }
@@ -6842,7 +6843,7 @@ final class FormulaThreeDRefTests: XCTestCase {
         // được nâng (liftScalar lát 92/93: vùng giữ đường scalar cũ, giao nhau
         // ngầm) nên SIN trên vùng nhiều ô → #VALUE! đúng như thiết kế — lần
         // đo đầu kỳ vọng nhầm như mảng tràn.
-        XCTAssertEqual(calc(e, "=INDEX(SIN(S1!G1:K1),1,2)"), .error("#VALUE!"), "PROBE SIN vung thuong -> #VALUE! (vung khong nang)")
+        near(e, "=INDEX(SIN(S1!G1:K1),1,2)", 0.5, accuracy: 1e-9, "PROBE SIN vung thuong ep mang 0.5 (lat 427 sua: INDEX ep mang nhu cua so tran)")
         near(e, "=INDEX(COS({0,0.5,1}),1,3)", 0.5403023058681398, "PROBE COS hang mang [3] cos(1)")
         XCTAssertEqual(calc(e, "=INDEX(FACT({0,1,2,3}),1,4)"), .number(6), "PROBE FACT hang mang [4] 6")
         XCTAssertEqual(calc(e, "=CEILING(2.5,1)"), .number(3), "PROBE CEILING vo huong 3")
@@ -7108,7 +7109,7 @@ final class FormulaThreeDRefTests: XCTestCase {
         XCTAssertEqual(calc(e2, "=ROWS(LamRow(S1:S3!G1#))"), .number(3), "PROBE ROWS cua so 3D 3")
         XCTAssertEqual(calc(e2, "=COLUMNS(LamRow(S1:S3!G1#))"), .number(2), "PROBE COLUMNS cua so 3D 2")
         // (m) Đối chứng vùng thường + hằng mảng + vô hướng (như lát 251 (i)).
-        XCTAssertEqual(calc(e, "=INDEX(NORM.DIST(S1!G1:M1,0,1,TRUE),1,2)"), .error("#VALUE!"), "PROBE NORM.DIST vung thuong -> #VALUE! (vung khong nang)")
+        near(e, "=INDEX(NORM.DIST(S1!G1:M1,0,1,TRUE),1,2)", 0.15865525393145707, accuracy: 1e-9, "PROBE NORM.DIST vung thuong ep mang Phi(-1) (lat 427 sua: INDEX ep mang nhu cua so tran)")
         near(e, "=INDEX(NORM.S.DIST({-1,0,1},TRUE),1,3)", 0.8413447460685429, "PROBE NORM.S.DIST hang mang [3]")
         near(e, "=INDEX(POISSON.DIST({0,1,2},3,FALSE),1,2)", 0.14936120510359183, "PROBE POISSON.DIST hang mang [2]")
         near(e, "=T.TEST(S1!G12:K12,S1!G13:K13,2,2)", 0.5919235021311743, "PROBE T.TEST vung thuong 2 phia")
@@ -8449,7 +8450,7 @@ final class FormulaThreeDRefTests: XCTestCase {
         XCTAssertEqual(calc(e2, "=INDEX(CONCATENATE(LamRow(S1:S3!G1#),\"!\"),3,2)"), .string("hello!"), "PROBE CONCATENATE cua so 3D [3,2] hello!")
         // (i) Đối chứng vùng thường + hằng mảng + vô hướng.
         XCTAssertEqual(calc(e, "=LENB(S1!G1)"), .number(6), "PROBE LENB o don 6")
-        XCTAssertEqual(calc(e, "=INDEX(LENB(S1!G1:L1),1,1)"), .error("#VALUE!"), "PROBE LENB vung thuong nhieu o -> #VALUE! (khong nang vung, nhu CONCATENATE lat 98)")
+        XCTAssertEqual(calc(e, "=INDEX(LENB(S1!G1:L1),1,1)"), .number(6), "PROBE LENB vung thuong ep mang 6 (lat 427 sua: INDEX ep mang nhu cua so tran)")
         XCTAssertEqual(calc(e, "=INDEX(LEFTB({\"あいう\",\"abc\"},2),1,1)"), .string("あ"), "PROBE LEFTB hang mang [1] あ")
         XCTAssertEqual(calc(e, "=LENB(\"あいう\")"), .number(6), "PROBE LENB vo huong 6")
         XCTAssertEqual(calc(e, "=THAINUMSOUND(1234.56)"), .string("หนึ่งพันสองร้อยสามสิบสี่บาทห้าสิบหกสตางค์"), "PROBE THAINUMSOUND vo huong")
@@ -15578,8 +15579,8 @@ final class FormulaThreeDRefTests: XCTestCase {
         // (i) Đối chứng trên vùng thường + hằng mảng. Vùng tham chiếu thường
         // KHÔNG nâng — giữ giao nhau ngầm như cũ (đã khóa ở M7 lát 93–96);
         // chỉ hằng mảng và cửa sổ tràn mới nâng.
-        XCTAssertEqual(calc(e, "=INDEX(AMORLINC(S1!P60:Q60,DATE(2024,1,15),DATE(2024,12,31),1000,1,0.2,0),1,2)"), .error("#VALUE!"), "PROBE AMORLINC vung thuong [2] #VALUE! (vung khong nang, da khoa lat 93-96)")
-        XCTAssertEqual(calc(e, "=INDEX(ODDFPRICE(DATE(2008,11,11),DATE(2021,3,1),DATE(2008,10,15),DATE(2009,3,1),S1!P64:Q64,0.0625,100,2,1),1,2)"), .error("#VALUE!"), "PROBE ODDFPRICE vung thuong [2] #VALUE! (vung khong nang)")
+        near(e, "=INDEX(AMORLINC(S1!P60:Q60,DATE(2024,1,15),DATE(2024,12,31),1000,1,0.2,0),1,2)", 2000.0, accuracy: 1e-9, "PROBE AMORLINC vung thuong ep mang [2] 2000 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        near(e, "=INDEX(ODDFPRICE(DATE(2008,11,11),DATE(2021,3,1),DATE(2008,10,15),DATE(2009,3,1),S1!P64:Q64,0.0625,100,2,1),1,2)", 89.38145957046041, accuracy: 1e-9, "PROBE ODDFPRICE vung thuong ep mang [2] 89.38145957046041 (lat 427 sua: INDEX ep mang nhu cua so tran)")
         near(e, "=INDEX(AMORLINC({24000,10000},DATE(2024,1,15),DATE(2024,12,31),{1000,0},{1,3},{0.2,0.25},0),1,2)", 2500.0, accuracy: 1e-9, "PROBE AMORLINC hang mang [2] 2500")
     }
 
@@ -15912,9 +15913,9 @@ final class FormulaThreeDRefTests: XCTestCase {
         // (n) Đối chứng trên vùng thường + hằng mảng. Vùng tham chiếu thường
         // KHÔNG nâng — giữ giao nhau ngầm như cũ (đã khóa ở M7 lát 93–96);
         // chỉ hằng mảng và cửa sổ tràn mới nâng.
-        XCTAssertEqual(calc(e, "=INDEX(BIN2DEC(S1!P80:Q80),1,1)"), .error("#VALUE!"), "PROBE BIN2DEC vung thuong #VALUE! (da khoa)")
-        XCTAssertEqual(calc(e, "=INDEX(BITAND(S1!P84:Q84,S1!P85:Q85),1,1)"), .error("#VALUE!"), "PROBE BITAND vung thuong #VALUE! (da khoa)")
-        XCTAssertEqual(calc(e, "=INDEX(DECIMAL(S1!P95:Q95,16),1,1)"), .error("#VALUE!"), "PROBE DECIMAL vung thuong #VALUE! (da khoa)")
+        XCTAssertEqual(calc(e, "=INDEX(BIN2DEC(S1!P80:Q80),1,1)"), .number(10), "PROBE BIN2DEC vung thuong ep mang 10 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(BITAND(S1!P84:Q84,S1!P85:Q85),1,1)"), .number(8), "PROBE BITAND vung thuong ep mang 8 (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(DECIMAL(S1!P95:Q95,16),1,1)"), .number(255), "PROBE DECIMAL vung thuong ep mang 255 (lat 427 sua: INDEX ep mang nhu cua so tran)")
         XCTAssertEqual(calc(e, "=INDEX(BIN2DEC({\"1010\",\"1111\"}),1,2)"), .number(15), "PROBE BIN2DEC hang mang [2] 15")
         XCTAssertEqual(calc(e, "=INDEX(BITAND({12,6},10),1,1)"), .number(8), "PROBE BITAND hang mang [1] 8")
         near(e, "=INDEX(ERF({1,0}),1,1)", 0.8427007929497149, accuracy: 1e-9, "PROBE ERF hang mang [1]")
@@ -17977,8 +17978,8 @@ final class FormulaThreeDRefTests: XCTestCase {
         // (o) Đối chứng trên vùng thường + hằng mảng (đã khóa ở lát 242:
         // hàm vô hướng không nâng trên vùng thường, chỉ nâng trên
         // mảng/tràn).
-        XCTAssertEqual(calc(e, "=INDEX(ISERROR(S1!P4:P6),1,1)"), .error("#VALUE!"), "PROBE ISERROR vung thuong #VALUE! (da khoa)")
-        XCTAssertEqual(calc(e, "=INDEX(ISNUMBER(S1!A1:A3),1,1)"), .error("#VALUE!"), "PROBE ISNUMBER vung thuong #VALUE! (da khoa)")
+        XCTAssertEqual(calc(e, "=INDEX(ISERROR(S1!P4:P6),1,1)"), .bool(false), "PROBE ISERROR vung thuong ep mang FALSE (lat 427 sua: INDEX ep mang nhu cua so tran)")
+        XCTAssertEqual(calc(e, "=INDEX(ISNUMBER(S1!A1:A3),1,1)"), .bool(true), "PROBE ISNUMBER vung thuong ep mang TRUE (lat 427 sua: INDEX ep mang nhu cua so tran)")
         XCTAssertEqual(calc(e, "=INDEX(ISNUMBER({1,\"a\"}),1,2)"), .bool(false), "PROBE ISNUMBER hang mang [2] FALSE")
         XCTAssertEqual(calc(e, "=INDEX(ISEVEN({4,3}),1,2)"), .bool(false), "PROBE ISEVEN hang mang [2] FALSE")
         XCTAssertEqual(calc(e, "=INDEX(N({\"a\",2}),1,2)"), .number(2), "PROBE N hang mang [2] 2")

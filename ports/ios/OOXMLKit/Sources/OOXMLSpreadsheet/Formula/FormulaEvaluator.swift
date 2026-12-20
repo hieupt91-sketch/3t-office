@@ -466,6 +466,19 @@ struct FormulaEvaluator {
     /// mảng nhiều phần tử lấy góc trên-trái (M7 lát 90), vùng nhiều ô vẫn #VALUE!.
     var position: CellReference? = nil
     var arrayOrigin: CellReference? = nil
+    /// M7 lat 427: do sau ngu canh ep mang (SUMPRODUCT/INDEX doi so
+    /// mang qua grid()/index()) — trong ngu canh nay ham vo huong
+    /// nang tren vung thuong nhu Excel (SUMPRODUCT(--ISNUMBER(B:B))
+    /// dem so trong cot); o thuong khong ep mang van giao ngam/
+    /// #VALUE! nhu khoa lat 321/90.
+    var arrayForcedDepth: Int = 0
+
+    /// Danh gia bieu thuc trong ngu canh ep mang (lat 427).
+    func evalForced(_ e: FormulaExpr) -> EvalValue {
+        var sub = self
+        sub.arrayForcedDepth += 1
+        return sub.eval(e)
+    }
     /// Vị trí ô chứa công thức thường — chỉ dùng cho toán tử "@" (M7 lát 36);
     /// engine đặt luôn (khác `position` chỉ đặt cho công thức mảng CSE).
     var intersectAnchor: CellReference? = nil
@@ -3270,6 +3283,29 @@ struct FormulaEvaluator {
                 scalars.append(.empty) // không dùng khi grids[k] != nil
             case .lambda, .omitted:
                 return nil
+            case .ref where arrayForcedDepth > 0:
+                // M7 lat 427: trong ngu canh ep mang (SUMPRODUCT/
+                // INDEX), vung thuong nhieu o duoc materialize
+                // (toan cot cat theo vung dung + 1 nhu lat 426) roi
+                // nang theo tung o nhu mang — Excel ep mang doi so
+                // cua SUMPRODUCT/INDEX ke ca qua loi goi ham vo
+                // huong (SUMPRODUCT(--ISNUMBER(B:B)) = COUNT(B:B)).
+                // Ngoai ngu canh ep mang giu giao ngam cu.
+                guard let rows = materialize(v), !rows.isEmpty, !rows[0].isEmpty else {
+                    return .scalar(.error(FormulaErrors.value))
+                }
+                let r = rows.count, c = rows[0].count
+                if r == 1, c == 1 {
+                    grids.append(nil)
+                    scalars.append(rows[0][0])
+                    continue
+                }
+                if let s = shape, s.rows != r || s.cols != c {
+                    return .scalar(.error(FormulaErrors.value))
+                }
+                shape = (r, c)
+                grids.append(rows)
+                scalars.append(.empty)
             default:
                 grids.append(nil)
                 scalars.append(scalar(v))
@@ -5664,17 +5700,34 @@ struct FormulaEvaluator {
             return .array(rows.map { line in line.map { callScalar(name, [literal($0)]) } })
         }
         if let (sh, r) = plainRangeRef(of: args[0]), r.start != r.end {
-            let nRows = r.end.row - r.start.row + 1
-            let nCols = r.end.column - r.start.column + 1
-            guard nRows > 0, nCols > 0, nRows * nCols <= Self.maxElementwiseCells else {
+            var nRows = r.end.row - r.start.row + 1
+            var nCols = r.end.column - r.start.column + 1
+            guard nRows > 0, nCols > 0 else {
                 return .scalar(.error(FormulaErrors.value))
+            }
+            if nRows * nCols > Self.maxElementwiseCells {
+                // M7 lat 427: vung cham canh sheet (toan cot B:B =
+                // 1048576 o, toan hang 12:12) vuot tran luoi — CSE
+                // danh gia theo tung o nen luoi chi can phan tu toi
+                // o CSE dang tinh (do lech tu goc vung CSE); o CSE
+                // sau vung dung doc o trong that (ISNUMBER = FALSE)
+                // nhu Excel, khong #VALUE! ca luoi. Do lech vuot
+                // tran thi giu #VALUE! nhu cu.
+                guard let pos = position, let origin = arrayOrigin else {
+                    return .scalar(.error(FormulaErrors.value))
+                }
+                nRows = min(nRows, pos.row - origin.row + 1)
+                nCols = min(nCols, pos.column - origin.column + 1)
+                guard nRows > 0, nCols > 0, nRows * nCols <= Self.maxElementwiseCells else {
+                    return .scalar(.error(FormulaErrors.value))
+                }
             }
             var rows: [[CellValue]] = []
             rows.reserveCapacity(nRows)
-            for row in r.start.row...r.end.row {
+            for row in r.start.row...(r.start.row + nRows - 1) {
                 var line: [CellValue] = []
                 line.reserveCapacity(nCols)
-                for col in r.start.column...r.end.column {
+                for col in r.start.column...(r.start.column + nCols - 1) {
                     line.append(valueAt(sheet: sh, ref: CellReference(column: col, row: row)))
                 }
                 rows.append(line)
