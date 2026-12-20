@@ -10516,7 +10516,9 @@ def restore_docx_html_half_points_and_empty_paras(docx_bytes: bytes, html: str) 
             p_xml = m.group(0)
             txt = _paragraph_plain_text(p_xml).strip()
             has_drawing = any(tag in p_xml for tag in ("<w:drawing", "<w:pict", "<mc:AlternateContent", "<wps:"))
-            is_empty = not txt and not has_drawing
+            # A paragraph containing literal spaces is editable document text.
+            # Replacing it with a font-size carrier (<br/>) loses every space.
+            is_empty = not txt and not has_drawing and not re.search(r"<w:t\b[^>]*> +</w:t>", p_xml)
             sz = resolve_para_sz(p_xml)
             odd_runs = []
             for r_m in re.finditer(r"<w:r\b[^>]*>[\s\S]*?</w:r\s*>", p_xml, re.IGNORECASE):
@@ -26398,6 +26400,14 @@ def postprocess_writer_docx(
     new_xml = _restore_untouched_writer_equations(new_xml, original_xml)
     new_xml = _remove_writer_untouched_bookmarks(new_xml)
     new_xml = _writer_unique_docpr_ids(new_xml)
+    # LibreOffice marks leading/trailing spaces but omits xml:space for
+    # consecutive spaces inside a run. Source runs may also lack the flag.
+    new_xml = re.sub(
+        r'(<w:t\b(?![^>]*\bxml:space=)[^>/]*)>([^<]+)</w:t>',
+        lambda m: f'{m[1]} xml:space="preserve">{m[2]}</w:t>'
+        if re.search(r'^ | $| {2}', m[2]) else m[0],
+        new_xml,
+    )
 
     replacements: dict[str, bytes] = {}
     if new_xml != converted_xml or merged_numbering is not None:

@@ -2217,3 +2217,20 @@ IMPLEMENTATION: Giữ thứ tự và địa chỉ vùng giá trị, ô tên, vù
 ACCEPTANCE: PASS. Grid desktop 15 ô trong A1:C5, B3:B5 = 25/8/40. Sau khi desktop nạp đầy đủ, sửa và lưu tại chỗ bằng adapter.save(), openpyxl xác nhận 1 chart, đúng 1 series C2:C5, tên C1, categories A2:A5. Toàn bộ 15 ô khớp fixture, chỉ thêm A7=DIRTY7.
 GATES: PASS unittest test_sheet_open_payload.py 12/12, runSheetChartsImportTests 13/13, npm test 4073/4073. Batch VNO_AUDIT_MARK_DIRTY=1 --no-reuse-saved trên lan07/24/02 PASS 3/3, 16 sheet, diffs=0, lint clean, Excel mở 3/3. SHA-256 khớp 3/3 media. Các mẫu LAN này kiểm đường lưu và ảnh, chart kiểm trên fixture riêng.
 BUILD: NOT RUN (đóng gói). Không sửa Core. Hoàn tác bằng revert commit S-02.
+
+---
+
+# Agent Handoff
+TASK: CODEX D-01 — khoảng trắng khi sửa và lưu DOCX
+AGENT/ROLE: Codex / Writer adapter
+BRANCH: fix/doc-whitespace-preserve
+WORKTREE: E:\VNOffice-codex-d01ws
+OBJECTIVE: Giữ ký tự căn chỉnh qua DOCX → HTML → sửa → DOCX.
+FINDINGS: Fixture python-docx, sửa thật đoạn thứ sáu qua CDP. Trước sửa P1–P5 dài 14/14/0/18/26. Bước nhập thay đoạn chỉ-space bằng br để giữ cỡ chữ. Các đoạn khác còn dấu cách trong DOM, rồi bị bộ nhập HTML của LibreOffice gộp trước khi ghi DOCX.
+IMPLEMENTATION / FILES: writer-adapter.js giữ pre-wrap khi văn bản HTML khớp XML nguồn sau khi xử lý xuống dòng do StarWriter sinh. ooxml_zip_patch.py giữ đoạn chỉ-space ở bước nhập và đánh dấu w:t có khoảng trắng cần giữ sau chuyển đổi. writer-doc-font-spacing.test.js kiểm cả khoảng trắng qua ranh giới run.
+COMMANDS / RESULTS: npm test PASS 4073/4073. python -m unittest tests.test_writer_numbering_dedup PASS 5/5. Fixture sau sửa dài 22/24/5/26/26, khớp từng ký tự, 4/4 w:t cần preserve có cờ. Gõ trực tiếp vào P1 cũng giữ nguyên hai nhóm năm dấu cách.
+LAN: VNO_AUDIT_MARK_DIRTY=1, batch_document_audit.py docx, d01/d02/d06, thực sự chèn ZZ, 3/3 PASS cho sửa + lưu + số trang Word (19/11/3). Cả 3 khớp số trang nguồn. Ảnh d06 còn nguyên byte. Oracle python-docx mở được 15/15 tệp fixture và kết quả các lượt đo.
+KNOWN FAILURES: Nếu so văn bản ngoài khoảng trắng với nguồn sau khi trừ ZZ, d01 thừa 8 ký tự, d06 thiếu 534 ký tự. Đối chứng cùng thao tác trên 214807d9 cho kết quả giống bản sửa theo từng đoạn trên cả ba tệp, kể cả số bảng/hàng/ô, break/tab, numPr, sectPr và ảnh. Lượt đối chứng riêng không lấy được số trang nguồn d01 qua Word COM, lượt gate cuối lấy được cả hai số 19/19.
+BUILD RESULT: NOT RUN.
+EVIDENCE: C:\Users\3TCOMP~1\AppData\Local\Temp\d01ws-fe30ec0afc2f4c0c83dfb091aa5aa935
+ROLLBACK: Revert commit D-01 trên nhánh này.
