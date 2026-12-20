@@ -2006,13 +2006,13 @@ extension FormulaThreeDRefTests {
                        [.number(5), .number(0)],
                        "PROBE CSE N giao B2:B3 = [5,0] (lat 321)")
         // (a2) IS* trên giao trong ngữ cảnh vô hướng (qua hàm gộp/INDEX):
-        // vùng nhiều ô trong ô thường → #VALUE!, y hệt vùng thường
-        // tương đương (đối chứng (c2); đã khóa ở lát 310 (g) — Excel 365
-        // tràn, engine giữ quy tắc giao ngầm cũ; KHÔNG thuộc lát này).
-        XCTAssertEqual(calc(e, "=SUMPRODUCT(--ISNUMBER(S1!A1:C3 S1!B2:B3))"), .error("#VALUE!"),
-                       "PROBE SUMPRODUCT ISNUMBER giao -> #VALUE! nhu vung thuong (lat 321)")
-        XCTAssertEqual(calc(e, "=INDEX(ISNUMBER(S1!A1:C3 S1!B2:B3),2)"), .error("#VALUE!"),
-                       "PROBE INDEX(ISNUMBER giao,2) -> #VALUE! nhu vung thuong (lat 321)")
+        // M7 lat 427 sua khoa lat 321 co chung cu nhu (c2): SUMPRODUCT/
+        // INDEX ep mang nen giao B2:B3 nang nhu vung thuong tuong duong
+        // (B2=5 so, B3="tx"); o thuong khong ep mang van #VALUE!.
+        XCTAssertEqual(calc(e, "=SUMPRODUCT(--ISNUMBER(S1!A1:C3 S1!B2:B3))"), .number(1),
+                       "PROBE SUMPRODUCT ISNUMBER giao ep mang = 1 nhu vung thuong (lat 427 sua lat 321)")
+        XCTAssertEqual(calc(e, "=INDEX(ISNUMBER(S1!A1:C3 S1!B2:B3),2)"), .bool(false),
+                       "PROBE INDEX(ISNUMBER giao,2) ep mang = FALSE nhu vung thuong (lat 427 sua lat 321)")
         XCTAssertEqual(calc(e, "=ISNUMBER(S1!A1:C3 S1!B2:B3)"), .error("#VALUE!"),
                        "PROBE ISNUMBER giao o thuong -> #VALUE! nhu vung thuong (lat 321)")
         // (a3) CELL trên giao — vô hướng lấy góc trên-trái.
@@ -2146,10 +2146,14 @@ extension FormulaThreeDRefTests {
         // (c2) IS* trên vùng thường nhiều ô trong ô thường.
         XCTAssertEqual(calc(e, "=ISNUMBER(S1!B2:B3)"), .error("#VALUE!"),
                        "CTRL ISNUMBER vung thuong o thuong -> #VALUE! (lat 321)")
-        XCTAssertEqual(calc(e, "=SUMPRODUCT(--ISNUMBER(S1!B2:B3))"), .error("#VALUE!"),
-                       "CTRL SUMPRODUCT ISNUMBER vung thuong -> #VALUE! (lat 321)")
-        XCTAssertEqual(calc(e, "=INDEX(ISNUMBER(S1!B2:B3),2)"), .error("#VALUE!"),
-                       "CTRL INDEX(ISNUMBER vung thuong,2) -> #VALUE! (lat 321)")
+        // M7 lat 427 sua khoa lat 321 co chung cu: SUMPRODUCT va
+        // INDEX ep mang doi so mang cua chung nhu Excel (idiom
+        // SUMPRODUCT(--ISNUMBER(vung)) dem so; INDEX(ISNUMBER(vung),2)
+        // lay phan tu thu 2) — B2=5 so, B3="tx" chu.
+        XCTAssertEqual(calc(e, "=SUMPRODUCT(--ISNUMBER(S1!B2:B3))"), .number(1),
+                       "CTRL SUMPRODUCT ISNUMBER vung thuong ep mang = 1 (lat 427 sua lat 321)")
+        XCTAssertEqual(calc(e, "=INDEX(ISNUMBER(S1!B2:B3),2)"), .bool(false),
+                       "CTRL INDEX(ISNUMBER vung thuong,2) ep mang = FALSE (lat 427 sua lat 321)")
         XCTAssertEqual(calc(e, "=ROW(S1!B2:B3)"), .number(2),
                        "CTRL ROW vung thuong o thuong = 2 (hang goc tren-trai, lat 321)")
         XCTAssertEqual(calc(e, "=ISFORMULA(S1!B2:B3)"), .error("#VALUE!"),

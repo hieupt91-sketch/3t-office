@@ -586,7 +586,10 @@ extension FormulaEvaluator {
     /// p9: `maxRows` cắt hàng cho họ *IF(S)/SUMPRODUCT (qua `rowsNeeded`) — ô trống
     /// bị cắt được bù lại bằng `clippedEmptyCells` ở COUNTIF/COUNTIFS.
     private func grid(_ e: FormulaExpr, requireRange: Bool = false, trim: LookupTrim? = nil, maxRows: Int? = nil) throws -> Grid {
-        switch eval(e) {
+        // M7 lat 427: grid() la ngu canh ep mang (SUMPRODUCT va ho
+        // tong hop doc luoi) — ham vo huong trong bieu thuc nang
+        // tren vung thuong nhu Excel.
+        switch evalForced(e) {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
             return Grid(sheet: nil, origin: nil, rows: [[v]])
@@ -622,7 +625,15 @@ extension FormulaEvaluator {
                 eff = CellRange(eff.start, CellReference(column: eff.end.column, row: eff.start.row + max(m, 1) - 1))
             }
             var nr = eff.end.row - eff.start.row + 1, nc = eff.end.column - eff.start.column + 1
-            if nr * nc > maxGridCells, let ext = context.usedExtent(sheet: sh) {
+            // M7 lat 427: tham chieu cham canh sheet vuot 1M o (toan
+            // cot 1048576 o < tran luoi 4M nen truoc day khong cat,
+            // moi lan doc luoi dung 1M hang) cung cat theo vung dung
+            // + 1 nhu materialize lat 426 — o trong ngoai vung dung
+            // khong doi ket qua ho tong hop/doc luoi (SUMPRODUCT/
+            // GCD/LCM/TEXTJOIN TRUE/tra cuu), vi tri van tuyet doi
+            // nho goc eff.start giu nguyen.
+            let touchesEdge = eff.end.row == CellReference.maxRow || eff.end.column == CellReference.maxColumn
+            if nr * nc > maxGridCells || (touchesEdge && nr * nc > 1_000_000), let ext = context.usedExtent(sheet: sh) {
                 // M7 lat 426: tham chieu cham canh sheet (toan cot/hang)
                 // vuot gioi han luoi thi cat theo vung dung + 1 o trong
                 // guard (giu o tran qua overlay) nhu duong trim o tren;
@@ -1054,9 +1065,17 @@ extension FormulaEvaluator {
         case .lambda, .omitted: throw fail(FormulaErrors.value)
         case .array(let rows), .areas(let rows, _):
             return .number(Double(rows.flatMap { $0 }.filter(isBlank).count))
-        case .ref:
+        case .ref(let sh, let r):
+            // M7 lat 427: grid() cat tham chieu cham canh sheet theo
+            // vung dung + 1 — COUNTBLANK phai dem du o trong o duoi
+            // phan cat (COUNTBLANK(B:B) = 1048576 - so o khong trong,
+            // khoa lat 426): o khong trong nam tron trong luoi da
+            // cat (vung dung + overlay tran), phan con lai toan trong.
+            _ = sh
             let g = try grid(a[0])
-            return .number(Double(g.flat.filter(isBlank).count))
+            let total = Double(r.end.row - r.start.row + 1) * Double(r.end.column - r.start.column + 1)
+            let nonBlank = g.flat.filter { !isBlank($0) }.count
+            return .number(total - Double(nonBlank))
         }
     }
 
@@ -1297,7 +1316,10 @@ extension FormulaEvaluator {
             let picked = areas[Int(area) - 1]
             return try indexInRef(sheet: picked.sheet, range: picked.range, row: r, col: c)
         }
-        let raw0 = eval(a[0])
+        // M7 lat 427: doi so mang cua INDEX la ngu canh ep mang —
+        // INDEX(ISNUMBER(B2:B3),2) nang ISNUMBER tren vung thuong
+        // nhu Excel (khoa lat 321 #VALUE! duoc sua co chung cu).
+        let raw0 = evalForced(a[0])
         switch raw0 {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
