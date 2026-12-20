@@ -468,7 +468,7 @@ extension FormulaStructuredRefTests {
         XCTAssertEqual(calc(e, "=IFERROR(NORM.DIST(Data!AB10#,30,10,TRUE),-1)"), .number(-1), "PROBE IFERROR NORM.DIST tran CALC (lat 423)")
         XCTAssertEqual(calc(e, "=IFERROR(SLOPE(Data!AE10#,Data!BG60#),-1)"), .number(-1), "PROBE IFERROR SLOPE tran SPILL (lat 423)")
         XCTAssertEqual(calc(e, "=ISERROR(T.TEST(Data!AB10#,Data!BG60#,2,2))"), .bool(true), "PROBE ISERROR T.TEST tran CALC TRUE (lat 423)")
-        XCTAssertEqual(calc(e, "=NORM.DIST(INDIRECT(\"Data!AB10#\"),30,10,TRUE)"), .error("#REF!"), "PROBE NORM.DIST INDIRECT tran CALC REF (lat 423)")
+        XCTAssertEqual(calc(e, "=NORM.DIST(INDIRECT(\"Data!AB10#\"),30,10,TRUE)"), .error("#CALC!"), "PROBE NORM.DIST INDIRECT tran CALC lan CALC (lat 423, sua khoa lat 425)")
         nearAbs423(e, "=SUM(NORM.DIST(Data!BA60#,30,10,TRUE))", 4.658655253931458, "SUM NORM.DIST tran nang truc tiep")
         nearAbs423(e, "=SUM(T.DIST.2T(Data!BM60#,5))", 0.53636433886939, "SUM T.DIST.2T tran nang")
         nearAbs423(e, "=SUM(BINOM.DIST(Data!BM60#,5,0.5,TRUE))", 7.25, "SUM BINOM.DIST tran nang")

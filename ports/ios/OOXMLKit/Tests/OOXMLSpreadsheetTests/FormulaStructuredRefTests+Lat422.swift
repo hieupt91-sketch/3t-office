@@ -371,7 +371,7 @@ extension FormulaStructuredRefTests {
         XCTAssertEqual(calc(e, "=SUM(SORT(INDIRECT(\"Data!U10#\")))"), .number(150), "PROBE SUM SORT INDIRECT chuoi tran (lat 422)")
         XCTAssertEqual(calc(e, "=INDEX(INDIRECT(\"Data!BA40#\"),3,2)"), .number(20), "PROBE INDEX INDIRECT chuoi tran 2D (lat 422)")
         XCTAssertEqual(calc(e, "=SUM(SORT(INDIRECT(\"GiaTran\")))"), .number(150), "PROBE SUM SORT INDIRECT ten tran (lat 422)")
-        XCTAssertEqual(calc(e, "=SORT(INDIRECT(\"Data!AB10#\"))"), .error("#REF!"), "PROBE SORT INDIRECT tran CALC REF (lat 422)")
+        XCTAssertEqual(calc(e, "=SORT(INDIRECT(\"Data!AB10#\"))"), .error("#CALC!"), "PROBE SORT INDIRECT tran CALC lan CALC (lat 422, sua khoa lat 425)")
         XCTAssertEqual(cse(e, "=SORT(INDEX(Data!V10#,0,2))", "G1:G5"), [.number(2), .number(2), .number(3), .number(3), .number(5)], "PROBE CSE SORT INDEX tran cot SL (lat 422)")
         XCTAssertEqual(calc(e, "=SUM(SORT(INDEX(Data!V10#,0,1)))"), .number(150), "PROBE SUM SORT INDEX tran cot Gia (lat 422)")
         XCTAssertEqual(cse(e, "=SORT(INDEX(Data!CX40#,0,3))", "G1:G5"), [.string("x"), .string("x"), .string("x"), .string("y"), .string("y")], "PROBE CSE SORT INDEX tran cot Loai (lat 422)")

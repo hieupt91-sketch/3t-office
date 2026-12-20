@@ -6478,6 +6478,38 @@ extension FormulaEvaluator {
         switch v0 {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
+            // M7 lat 425: `@` tren tran/vung tra THAM CHIEU o giao
+            // (Excel: TRIMRANGE(@A1#) cat tren o giao nhu tham chieu
+            // mot o; truoc day eval `@` ra vo huong nen TRIMRANGE
+            // nem #VALUE! — SUM(@A1#) van dung vi SUM nhan vo huong).
+            // Giai o giao nhu lat 413 (vung mot cot -> hang o cong
+            // thuc, mot hang -> cot o cong thuc, hai chieu -> o cong
+            // thuc); o giao trong -> cat het -> #REF! o guard duoi
+            // nhu vung mot o trong. `@` tren mang hang (khong mo ta
+            // tham chieu) giu #VALUE! nhu Excel.
+            if case .intersect(let inner) = a[0], let anchor = intersectAnchor {
+                let single: (sheet: String, range: CellRange)?
+                if let d = multiAreaDescriptor(of: inner), case .single(let s0, let rg0) = d {
+                    single = (s0, rg0)
+                } else if let sr = try? spillRange(inner) {
+                    single = (sr.sheet, sr.range)
+                } else { single = nil }
+                if let (sh0, rg) = single {
+                    let target: CellReference
+                    if rg.start.column == rg.end.column {
+                        target = CellReference(column: rg.start.column, row: anchor.row)
+                    } else if rg.start.row == rg.end.row {
+                        target = CellReference(column: anchor.column, row: rg.start.row)
+                    } else {
+                        target = anchor
+                    }
+                    if rg.contains(target) {
+                        isRef = true; sh = sh0; r = CellRange(target, target)
+                        rows = [[v]]
+                        break
+                    }
+                }
+            }
             throw fail(FormulaErrors.value)
         case .lambda, .omitted: throw fail(FormulaErrors.value)
         case .array(let arr), .areas(let arr, _):
@@ -6998,7 +7030,10 @@ extension FormulaEvaluator {
             guard r.start == r.end else { throw fail(FormulaErrors.ref) }
             let v3d = eval(.spill(.range3D(firstSheet: first, lastSheet: last, range: r)))
             if case .scalar(let c) = v3d, case .error(let e) = c {
-                if e == FormulaErrors.spill { throw fail(FormulaErrors.spill) }
+                // M7 lat 425: neo la mang dong rong (#CALC!) thi vung tran
+                // ton tai nhung rong — INDIRECT lan #CALC! nhu tham chieu
+                // tran truc tiep, khac neo khong tran (#REF!).
+                if e == FormulaErrors.spill || e == FormulaErrors.calc { throw fail(e) }
                 throw fail(FormulaErrors.ref)
             }
             guard case .array = v3d else { throw fail(FormulaErrors.ref) }
@@ -7008,7 +7043,9 @@ extension FormulaEvaluator {
         }
         let v = eval(.spill(inner))
         if case .scalar(let c) = v, case .error(let e) = c {
-            if e == FormulaErrors.spill { throw fail(FormulaErrors.spill) }
+            // M7 lat 425: nhu nhanh 3D tren — #CALC! (mang dong rong)
+            // lan nguyen ven, neo khong tran moi #REF!.
+            if e == FormulaErrors.spill || e == FormulaErrors.calc { throw fail(e) }
             throw fail(FormulaErrors.ref)
         }
         guard case .array = v else { throw fail(FormulaErrors.ref) }

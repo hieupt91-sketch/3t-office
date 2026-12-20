@@ -534,7 +534,7 @@ extension FormulaStructuredRefTests {
         XCTAssertEqual(calc(e, "=IFERROR(COT(Data!AB10#),-1)"), .number(-1), "PROBE IFERROR COT tran CALC (lat 424)")
         XCTAssertEqual(calc(e, "=IFERROR(IMSUM(Data!AE10#),\"x\")"), .string("x"), "PROBE IFERROR IMSUM tran SPILL (lat 424)")
         XCTAssertEqual(calc(e, "=ISERROR(BESSELJ(Data!AB10#,0))"), .bool(true), "PROBE ISERROR BESSELJ tran CALC TRUE (lat 424)")
-        XCTAssertEqual(calc(e, "=COT(INDIRECT(\"Data!AB10#\"))"), .error("#REF!"), "PROBE COT INDIRECT tran CALC REF (lat 424)")
+        XCTAssertEqual(calc(e, "=COT(INDIRECT(\"Data!AB10#\"))"), .error("#CALC!"), "PROBE COT INDIRECT tran CALC lan CALC (lat 424, sua khoa lat 425)")
         nearAbs424(e, "=SUM(COT(Data!BA60#))", -4.876227271578032, "SUM COT tran nang truc tiep")
         nearAbs424(e, "=SUM(BESSELJ(Data!BM60#,0))", -0.4998382456714683, "SUM BESSELJ tran nang")
         nearAbs424(e, "=SUM(BESSELI(Data!BM60#,0))", 83.12125520001328, "SUM BESSELI tran nang")

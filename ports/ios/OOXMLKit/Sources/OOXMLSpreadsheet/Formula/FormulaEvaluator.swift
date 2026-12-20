@@ -5003,6 +5003,55 @@ struct FormulaEvaluator {
         return sub.eval(e)
     }
 
+    /// O giao cua `@` tren tran/vung (M7 lat 425, dung chung CELL +
+    /// ISREF/ISFORMULA/FORMULATEXT; cung cach giai o giao nhu
+    /// TRIMRANGE lat 425 / lat 413): vung mot cot -> hang o cong thuc,
+    /// mot hang -> cot o cong thuc, hai chieu -> o cong thuc. O giao
+    /// ngoai vung -> nil (duong eval lan #VALUE! nhu Excel).
+    func intersectTargetCell(of expr: FormulaExpr) -> (sheet: String, ref: CellReference)? {
+        guard case .intersect(let inner) = expr, let anchor = intersectAnchor else { return nil }
+        let single: (sheet: String, range: CellRange)?
+        if let d = multiAreaDescriptor(of: inner), case .single(let s0, let rg0) = d {
+            single = (s0, rg0)
+        } else if let sr = try? spillRange(inner) {
+            single = (sr.sheet, sr.range)
+        } else if let pr = plainRangeRef(of: inner) {
+            single = (pr.sheet, pr.range)
+        } else { single = nil }
+        guard let (sh0, rg) = single else { return nil }
+        let target: CellReference
+        if rg.start.column == rg.end.column {
+            target = CellReference(column: rg.start.column, row: anchor.row)
+        } else if rg.start.row == rg.end.row {
+            target = CellReference(column: anchor.column, row: rg.start.row)
+        } else {
+            target = anchor
+        }
+        guard rg.contains(target) else { return nil }
+        return (sh0, target)
+    }
+
+    /// Hop nhat ma moi phan deu la tham chieu (M7 lat 425): phan giao
+    /// rong tren tran lam eval hop nhat tra loi vo huong #NULL! thay
+    /// vi `.areas` nhu giao cau truc (lat 418), nhung hop nhat van la
+    /// tham chieu da vung — ISREF TRUE, ISFORMULA/FORMULATEXT #VALUE!
+    /// nhu khoa lat 418. Phan khong phai tham chieu (cot la, loi goi
+    /// tra gia tri) -> false de loi lan nguyen ven.
+    func unionPartsReferenceShaped(_ expr: FormulaExpr) -> Bool {
+        guard case .union(let parts) = expr, !parts.isEmpty else { return false }
+        for p in parts {
+            if referenceDescriptor(of: p) != nil { continue }
+            if case .spaceIntersect(let x, let y) = p,
+               referenceDescriptor(of: x) != nil, referenceDescriptor(of: y) != nil { continue }
+            if (try? spillRange(p)) != nil { continue }
+            switch eval(p) {
+            case .areas, .ref, .array: continue
+            default: return false
+            }
+        }
+        return true
+    }
+
     private func liftIsRefFormula(_ name: String, _ args: [FormulaExpr]) -> EvalValue? {
         guard args.count == 1 else { return nil }
         let isRef = name == "ISREF"
@@ -5026,6 +5075,20 @@ struct FormulaEvaluator {
             }
             return .array(out)
         }
+        // M7 lat 425: `@` tren tran/vung la tham chieu mot o (o giao)
+        // — ISREF TRUE, ISFORMULA theo o giao (o neo TRUE, o tran con
+        // FALSE). `@` ngoai vung -> eval loi vo huong: ISREF FALSE,
+        // ISFORMULA lan loi (nhu giao rong lat 404/411).
+        if case .intersect = args[0] {
+            if let (sh, target) = intersectTargetCell(of: args[0]) {
+                return isRef ? .scalar(.bool(true))
+                    : .scalar(.bool(context.formulaExpr(sheet: sh, ref: target) != nil))
+            }
+            if case .scalar(let cv) = eval(args[0]), case .error(let e) = cv {
+                return isRef ? .scalar(.bool(false)) : .scalar(.error(e))
+            }
+            return nil
+        }
         // M7 lát 275: hợp nhất là tham chiếu — ISREF → TRUE, ISFORMULA →
         // #VALUE! (không phải ô đơn, như vùng nhiều ô); thành viên lỗi thì
         // eval trả lỗi vô hướng: ISREF → FALSE (như neo không tràn),
@@ -5041,6 +5104,14 @@ struct FormulaEvaluator {
                 return isRef ? .scalar(.bool(true)) : .scalar(.error(FormulaErrors.value))
             case .scalar(let cv):
                 if case .error(let e) = cv {
+                    // M7 lat 425: hop nhat chua giao rong tren tran —
+                    // eval tra #NULL! vo huong (giao tran khong ra
+                    // `.areas` nhu giao cau truc lat 418) nhung hop
+                    // nhat van la tham chieu: ISREF TRUE, ISFORMULA
+                    // #VALUE! nhu khoa lat 418.
+                    if e == FormulaErrors.null, unionPartsReferenceShaped(args[0]) {
+                        return isRef ? .scalar(.bool(true)) : .scalar(.error(FormulaErrors.value))
+                    }
                     return isRef ? .scalar(.bool(false)) : .scalar(.error(e))
                 }
                 return nil
@@ -5364,6 +5435,38 @@ struct FormulaEvaluator {
                 out.append(line)
             }
             return .array(out)
+        }
+        // M7 lat 425: `@` tren tran/vung — FORMULATEXT cua o giao
+        // (chuoi cong thuc neu o giao la o neo, #N/A neu o tran con);
+        // `@` ngoai vung lan loi vo huong nhu duong thuong.
+        if case .intersect = args[0] {
+            if let (sh, target) = intersectTargetCell(of: args[0]) {
+                return .scalar(textOf(sheet: sh, ref: target))
+            }
+            if case .scalar(let cv) = eval(args[0]), case .error(let e) = cv {
+                return .scalar(.error(e))
+            }
+            return nil
+        }
+        // M7 lat 425: hop nhat — #VALUE! (da vung, khoa lat 325/418);
+        // hop nhat chua giao rong tren tran eval tra #NULL! vo huong
+        // nhung van #VALUE! nhu giao cau truc lat 418 (xem
+        // liftIsRefFormula); loi khac lan nguyen ven.
+        if case .union = args[0] {
+            switch eval(args[0]) {
+            case .areas:
+                return .scalar(.error(FormulaErrors.value))
+            case .scalar(let cv):
+                if case .error(let e) = cv {
+                    if e == FormulaErrors.null, unionPartsReferenceShaped(args[0]) {
+                        return .scalar(.error(FormulaErrors.value))
+                    }
+                    return .scalar(.error(e))
+                }
+                return nil
+            default:
+                return nil
+            }
         }
         // (1) Cửa sổ một sheet qua các đường đã có.
         if let w = spillWindow(of: args[0]) {
@@ -8919,7 +9022,13 @@ struct FormulaEvaluator {
                 // biến đã ghi trong `plainRefs`, hoặc theo biểu thức).
                 guard let (sh, anchor) = spillAnchor(of: args[1])
                     ?? spillWindow(of: args[1]).map({ (sheet: $0.sheet, anchor: $0.range.start) })
-                    ?? plainRangeRef(of: args[1]).map({ (sheet: $0.sheet, anchor: $0.range.start) }) else { return .error(FormulaErrors.value) }
+                    ?? plainRangeRef(of: args[1]).map({ (sheet: $0.sheet, anchor: $0.range.start) })
+                    // M7 lat 425: ten giu tran truc tiep (GiaDiemTran =
+                    // BA60#) va INDIRECT("BA60#") — neo qua
+                    // branchSpillAnchor/indirectSpillAnchor nhu
+                    // ISFORMULA (lat 247), truoc day #VALUE!.
+                    ?? branchSpillAnchor(of: args[1])
+                    ?? indirectSpillAnchor(of: args[1]) else { return .error(FormulaErrors.value) }
                 sheet = context.resolveSheet(sh) ?? sh
                 ref = anchor
             case .areas:
@@ -8954,6 +9063,14 @@ struct FormulaEvaluator {
                 // nguyên vẹn (#NULL! khi giao không chồng lấn, #REF!
                 // của INDIRECT lạ, ...); giá trị thường → #VALUE!.
                 if case .error(let e) = v { return .error(e) }
+                // M7 lat 425: `@` tren tran/vung eval ra vo huong cua
+                // o giao — CELL lay chinh o giao (dia chi/row/col/
+                // contents cua o do), khong phai #VALUE!.
+                if let (sh0, target) = intersectTargetCell(of: args[1]) {
+                    sheet = context.resolveSheet(sh0) ?? sh0
+                    ref = target
+                    break
+                }
                 return .error(FormulaErrors.value)
             default:
                 return .error(FormulaErrors.value)
