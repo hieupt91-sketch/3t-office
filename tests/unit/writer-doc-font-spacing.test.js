@@ -189,6 +189,18 @@ export async function runWriterDocFontSpacingTests() {
     check(kept === html, `a real break in a whitespace paragraph must stay: ${kept}`);
   });
 
+  test("D-01: preserve DOCX spaces across inline runs and keep space-only text at export", () => {
+    const adapter = new WriterAdapter(null);
+    const xml = "<w:p><w:r><w:t> A  </w:t></w:r><w:r><w:t>B </w:t></w:r></w:p>"
+      + "<w:p><w:r><w:t>     </w:t></w:r></w:p><w:p><w:r><w:t>Control</w:t></w:r></w:p>";
+    const html = '<p>\n A  <b>B </b></p><p style="font-size: 11pt">     \n</p><p>Control</p>';
+    const imported = adapter._preserveImportedParagraphSpaces(html, xml);
+    const saved = adapter._preserveEmptyParagraphFontSizesForExport(imported);
+    check(saved.includes('pre-wrap"> A  <b>B </b>'), "keep the styled run and spaces");
+    check(saved.includes('pre-wrap">     </p>'), "space-only paragraph must retain its text");
+    check(saved.endsWith("<p>Control</p>"), "leave ordinary paragraphs alone");
+  });
+
   test("W11: table-cell paragraphs take spacing/line from the paragraph pPr and the table style (TableGrid)", () => {
     // d13.docx: LibreOffice bá» w:spacing after=0 trong Ã´ vÃ  khÃ´ng Ã¡p TableGrid (after=0, line=240) â†’ hÃ ng 28px thay vÃ¬ 14px.
     const adapter = new WriterAdapter(null);

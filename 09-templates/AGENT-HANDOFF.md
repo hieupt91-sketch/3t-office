@@ -2186,3 +2186,20 @@ RISKS: Khi story bi danh dau modified, ca part document.xml se serialize lai tu 
 DEPENDENCIES/BLOCKERS: Win: ap patch nhanh + patch op, build lai ParityCLI, chay stage ooxml (d24 phai PASS); day nhanh (user tu Win/Mac, VM khong day duoc).
 CORE PATCH ID (if any): None.
 NEXT ACTION: Giao patch cho Win chay lai stage ooxml; sau do xet full lo/mso (can ~5 GB trong) va merge cac nhanh dot thieu + textbox khi co duyet.
+
+---
+
+# Agent Handoff
+TASK: CODEX D-01 — khoảng trắng khi sửa và lưu DOCX
+AGENT/ROLE: Codex / Writer adapter
+BRANCH: fix/doc-whitespace-preserve
+WORKTREE: E:\VNOffice-codex-d01ws
+OBJECTIVE: Giữ ký tự căn chỉnh qua DOCX → HTML → sửa → DOCX.
+FINDINGS: Fixture python-docx, sửa thật đoạn thứ sáu qua CDP. Trước sửa P1–P5 dài 14/14/0/18/26. Bước nhập thay đoạn chỉ-space bằng br để giữ cỡ chữ. Các đoạn khác còn dấu cách trong DOM, rồi bị bộ nhập HTML của LibreOffice gộp trước khi ghi DOCX.
+IMPLEMENTATION / FILES: writer-adapter.js giữ pre-wrap khi văn bản HTML khớp XML nguồn sau khi xử lý xuống dòng do StarWriter sinh. ooxml_zip_patch.py giữ đoạn chỉ-space ở bước nhập và đánh dấu w:t có khoảng trắng cần giữ sau chuyển đổi. writer-doc-font-spacing.test.js kiểm cả khoảng trắng qua ranh giới run.
+COMMANDS / RESULTS: npm test PASS 4073/4073. python -m unittest tests.test_writer_numbering_dedup PASS 5/5. Fixture sau sửa dài 22/24/5/26/26, khớp từng ký tự, 4/4 w:t cần preserve có cờ. Gõ trực tiếp vào P1 cũng giữ nguyên hai nhóm năm dấu cách.
+LAN: VNO_AUDIT_MARK_DIRTY=1, batch_document_audit.py docx, d01/d02/d06, thực sự chèn ZZ, 3/3 PASS cho sửa + lưu + số trang Word (19/11/3). Cả 3 khớp số trang nguồn. Ảnh d06 còn nguyên byte. Oracle python-docx mở được 15/15 tệp fixture và kết quả các lượt đo.
+KNOWN FAILURES: Nếu so văn bản ngoài khoảng trắng với nguồn sau khi trừ ZZ, d01 thừa 8 ký tự, d06 thiếu 534 ký tự. Đối chứng cùng thao tác trên 214807d9 cho kết quả giống bản sửa theo từng đoạn trên cả ba tệp, kể cả số bảng/hàng/ô, break/tab, numPr, sectPr và ảnh. Lượt đối chứng riêng không lấy được số trang nguồn d01 qua Word COM, lượt gate cuối lấy được cả hai số 19/19.
+BUILD RESULT: NOT RUN.
+EVIDENCE: C:\Users\3TCOMP~1\AppData\Local\Temp\d01ws-fe30ec0afc2f4c0c83dfb091aa5aa935
+ROLLBACK: Revert commit D-01 trên nhánh này.
