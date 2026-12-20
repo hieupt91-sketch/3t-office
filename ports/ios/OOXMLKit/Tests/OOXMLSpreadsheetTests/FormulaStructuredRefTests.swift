@@ -41,14 +41,14 @@ final class FormulaStructuredRefTests: XCTestCase {
         return e
     }
 
-    private func calc(_ e: FormulaEngine, _ formula: String, sheet: String = "KQ", at: String = "Z99") -> CellValue {
+    func calc(_ e: FormulaEngine, _ formula: String, sheet: String = "KQ", at: String = "Z99") -> CellValue {
         e.setFormula(formula, sheet: sheet, at: at)
         e.recalculate()
         return e.value(sheet: sheet, at: at)
     }
 
     /// Đặt công thức mảng (CSE) lên vùng rồi đọc toàn bộ giá trị theo thứ tự hàng (lát 396).
-    private func cse(_ e: FormulaEngine, _ formula: String, _ range: String, sheet: String = "KQ") -> [CellValue] {
+    func cse(_ e: FormulaEngine, _ formula: String, _ range: String, sheet: String = "KQ") -> [CellValue] {
         let r = CellRange(range)!
         e.setArrayFormula(formula, sheet: sheet, range: r)
         e.recalculate()
@@ -13804,7 +13804,7 @@ final class FormulaStructuredRefTests: XCTestCase {
     /// AL10 SORT(Tbl[[#All],[Gia]])=[10..50,150,"Gia"];
     /// AM10 SORT(Tbl[[#Totals],[Gia]])=[150]; U20 TRANSPOSE(Tbl[Gia]).
     /// Ten: TblGia=Tbl[Gia], GiaTran=Data!U10#.
-    private func make419Engine() throws -> FormulaEngine {
+    func make419Engine() throws -> FormulaEngine {
         let e = FormulaEngine()
         e.addSheet("Data")
         e.addSheet("KQ")
