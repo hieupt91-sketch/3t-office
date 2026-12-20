@@ -10692,7 +10692,11 @@ final class FormulaStructuredRefTests: XCTestCase {
         e = try make414Engine()
         nearAbs414(e, "=SUM(FV(0.1,(T7[Ky],Tbl[SL]),-100))", 3408.1200000000035, "SUM FV Ky hop nhat nang luoi")
         e = try make414Engine()
-        nearGrid414(e, "=PV(0.1,(T6[[Ngay]:[Thang]],T7[[DongTien]:[Lai]]),-100)", "G1:H10", [.error("#NUM!"), .number(90.90909090909098), .error("#NUM!"), .number(173.55371900826458), .error("#NUM!"), .number(248.68519909842243), .error("#NUM!"), .number(316.9865446349295), .error("#NUM!"), .number(379.07867694084507), .number(-2.4699329180060255e+44), .number(0.9526477407902727), .number(999.9999999996179), .number(1.9043879438625653), .number(1000), .number(2.8552214737803965), .number(999.9999999999999), .number(3.8051491942842257), .number(999.9999999999999), .number(4.754171968291231)], "CSE PV hop nhat 2D Ngay Thang DongTien Lai")
+        // Lat 421 sua 5 o Ngay (nper 45292..45658): khoa lat 414 #NUM! la
+        // tran Double cua dang (1+rate)^nper cu; dang on dinh q=(1+rate)^-nper
+        // cho gioi han nien kim 1000, khop LibreOffice headless do 10/12
+        // (PV(0.1,45292,-100)=1000) + gioi han toan hoc; Excel that cho P1.
+        nearGrid414(e, "=PV(0.1,(T6[[Ngay]:[Thang]],T7[[DongTien]:[Lai]]),-100)", "G1:H10", [.number(1000), .number(90.90909090909098), .number(1000), .number(173.55371900826458), .number(1000), .number(248.68519909842243), .number(1000), .number(316.9865446349295), .number(1000), .number(379.07867694084507), .number(-2.4699329180060255e+44), .number(0.9526477407902727), .number(999.9999999996179), .number(1.9043879438625653), .number(1000), .number(2.8552214737803965), .number(999.9999999999999), .number(3.8051491942842257), .number(999.9999999999999), .number(4.754171968291231)], "CSE PV hop nhat 2D Ngay Thang DongTien Lai")
         e = try make414Engine()
         nearAbs414(e, "=PV(0.1,INDEX((T7[Ky],Tbl[SL]),4),-100)", 316.9865446349295, "PV INDEX hop nhat mot o")
         e = try make414Engine()

@@ -6319,6 +6319,13 @@ extension FormulaEvaluator {
         sub.spillInProgress.insert(anchorAddr)
         let grid: [[CellValue]]
         switch sub.eval(expr) {
+        case .scalar(.error(let e)) where e == FormulaErrors.calc:
+            // M7 lat 421: neo la ham dong tra mang rong (#CALC!) thi
+            // OFFSET tren tham chieu tran lan #CALC! nhu Excel (cung
+            // quy tac lat 419 o spillValue); truoc day roi xuong
+            // default thanh #VALUE!. Loi vo huong khac cua neo van
+            // #VALUE! vi neo khong tran.
+            throw fail(e)
         case .array(let rows):
             // M7 lát 111: neo bị chặn tràn → #SPILL! lan qua toán tử "#".
             if rows.count > 1 || (rows.first?.count ?? 0) > 1,
@@ -12606,11 +12613,23 @@ extension FormulaEvaluator {
         return g
     }
 
+    /// Hệ số chiết khấu (1 + rate)^-nper tính ổn định qua exp/log1p
+    /// (M7 lat 421): (1+rate)^nper tràn Double khi nper lớn (vd
+    /// PV(0.1,45292,-100)) trong khi Excel cho giới hạn niên kim
+    /// 1000; dạng q không tràn phía nper dương lớn. q tràn (nper âm
+    /// lớn) hoặc rate ≤ -1 → #NUM!.
+    private func discount(_ rate: Double, _ nper: Double) throws -> Double {
+        guard rate > -1 else { throw fail(FormulaErrors.num) }
+        let q = exp(-nper * log1p(rate))
+        guard q.isFinite else { throw fail(FormulaErrors.num) }
+        return q
+    }
+
     /// PMT dạng số thuần (dùng chung cho IPMT/PPMT).
     private func pmtValue(rate: Double, nper: Double, pv: Double, fv: Double, type: Double) throws -> Double {
         if rate == 0 { return -(pv + fv) / nper }
-        let g = try growth(rate, nper)
-        return -(pv * g + fv) * rate / (g - 1) / (1 + rate * type)
+        let q = try discount(rate, nper)
+        return -(pv + fv * q) * rate / (1 - q) / (1 + rate * type)
     }
 
     /// PMT(rate, nper, pv, [fv], [type]): khoản trả định kỳ (âm = tiền ra).
@@ -12653,8 +12672,9 @@ extension FormulaEvaluator {
             // Excel: PV(-1, ...) chia cho (1+rate)^nper = 0 → #DIV/0!.
             throw fail(FormulaErrors.div0)
         } else {
-            let g = try growth(rate, nper)
-            res = -(fv + pmt * (1 + rate * type) * (g - 1) / rate) / g
+            // M7 lat 421: dang q=(1+rate)^-nper on dinh (xem discount).
+            let q = try discount(rate, nper)
+            res = -(fv * q + pmt * (1 + rate * type) * (1 - q) / rate)
         }
         guard res.isFinite else { throw fail(FormulaErrors.num) }
         return .number(res)
@@ -12827,10 +12847,18 @@ extension FormulaEvaluator {
     }
 
     /// Số dư nợ sau `per - 1` kỳ (dùng chung cho IPMT/PPMT).
+    /// M7 lat 421: dang on dinh qua qn=(1+rate)^-nper — so du bi
+    /// chan ve mat toan hoc khi per <= nper nhung (1+rate)^(per-1)
+    /// tran Double voi per lon; bal = (pv + fv*qn -
+    /// (1+rate)^(per-1-nper)*(pv+fv)) / (1-qn).
     private func loanBalance(rate: Double, per: Int, nper: Double, pv: Double, fv: Double, type: Double) throws -> Double {
-        let p = try pmtValue(rate: rate, nper: nper, pv: pv, fv: fv, type: type)
-        let g = pow(1 + rate, Double(per - 1))
-        return pv * g + p * (1 + rate * type) * (g - 1) / rate
+        // Sau 0 ky so du dung bang pv (dang on dinh cho 999.999... do
+        // lam tron (pv - pv*qn)/(1-qn); Excel IPMT ky 1 = -pv*rate).
+        if per == 1 { return pv }
+        let qn = try discount(rate, nper)
+        let back = exp((Double(per - 1) - nper) * log1p(rate))
+        guard back.isFinite else { throw fail(FormulaErrors.num) }
+        return (pv + fv * qn - back * (pv + fv)) / (1 - qn)
     }
 
     /// IPMT(rate, per, nper, pv, [fv], [type]): phần lãi của kỳ `per`.
@@ -12879,20 +12907,29 @@ extension FormulaEvaluator {
         return -(pv * g + pmt * (1 + rate * type) * (g - 1) / rate)
     }
 
-    /// PMT dạng số thuần theo đúng thứ tự phép tính của engine JS (dùng cho CUMPRINC).
+    /// PMT dạng số thuần (dùng cho CUMPRINC). M7 lat 421: dang
+    /// q=(1+rate)^-nper on dinh nhu pmtValue (xem discount).
     private func pmtOf(rate: Double, nper: Double, pv: Double, fv: Double, type: Double) -> Double {
         if rate == 0 { return -(pv + fv) / nper }
-        let g = pow(1 + rate, nper)
-        return -(pv * g + fv) * rate / ((1 + rate * type) * (g - 1))
+        guard rate > -1 else { return .nan }
+        let q = exp(-nper * log1p(rate))
+        return -(pv + fv * q) * rate / ((1 + rate * type) * (1 - q))
     }
 
     /// IPMT dạng số thuần theo Excel: kỳ 1 với type = 1 lãi 0; các kỳ khác
-    /// FV(rate, per-1, pmt, pv, type) * rate / (1 + rate*type).
+    /// -số dư sau per-1 kỳ * rate / (1 + rate*type) (số dư dạng ổn định
+    /// như loanBalance, M7 lat 421).
     /// (Engine JS của repo sai chỗ này với type = 1 — xem báo cáo lát 56.)
     private func ipmtOf(rate: Double, per: Int, nper: Double, pv: Double, fv: Double, type: Double) -> Double {
         if type == 1, per == 1 { return 0 }
-        let p = pmtOf(rate: rate, nper: nper, pv: pv, fv: fv, type: type)
-        return fvOf(rate: rate, nper: Double(per - 1), pmt: p, pv: pv, type: type) * rate / (1 + rate * type)
+        if rate == 0 { return 0 }
+        // Ky 1: so du sau 0 ky dung bang pv (nhu loanBalance).
+        if per == 1 { return -pv * rate / (1 + rate * type) }
+        guard rate > -1 else { return .nan }
+        let qn = exp(-nper * log1p(rate))
+        let back = exp((Double(per - 1) - nper) * log1p(rate))
+        let bal = (pv + fv * qn - back * (pv + fv)) / (1 - qn)
+        return -bal * rate / (1 + rate * type)
     }
 
     /// CUMIPMT/CUMPRINC(rate, nper, pv, start, end, type): tổng lãi / tổng gốc
