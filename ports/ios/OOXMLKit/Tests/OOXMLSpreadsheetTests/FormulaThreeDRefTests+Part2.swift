@@ -8379,8 +8379,8 @@ extension FormulaThreeDRefTests {
                        "PROBE SUM(SEQUENCE(2,2,1,0)) = 4 (buoc 0, lat 340)")
         XCTAssertEqual(calc(s, "=SUM(SEQUENCE(1.9,1))"), .number(1),
                        "PROBE SUM(SEQUENCE(1.9,1)) = 1 (cat phan le, lat 340)")
-        XCTAssertEqual(calc(s, "=SEQUENCE(0,1)"), .error("#VALUE!"),
-                       "PROBE SEQUENCE(0,1) = #VALUE! (lat 340)")
+        XCTAssertEqual(calc(s, "=SEQUENCE(0,1)"), .error("#CALC!"),
+                       "PROBE SEQUENCE(0,1) = #CALC! (lat 340, sua lat 431)")
         XCTAssertEqual(calc(s, "=SEQUENCE(-1)"), .error("#VALUE!"),
                        "PROBE SEQUENCE(-1) = #VALUE! (lat 340)")
         XCTAssertEqual(calc(s, "=SEQUENCE(\"x\",1)"), .error("#VALUE!"),
@@ -8402,10 +8402,10 @@ extension FormulaThreeDRefTests {
                        "PROBE COUNTA(SEQUENCE(2,giao I3)) nang = 12 (lat 340)")
         XCTAssertEqual(calc(s, "=SUM(SEQUENCE(2,\(i3)))"), .error("#N/A"),
                        "PROBE SUM(SEQUENCE(2,giao I3)) nang = #N/A (dem #N/A lan, lat 340)")
-        XCTAssertEqual(calc(s, "=SEQUENCE(\(i1),1)"), .error("#VALUE!"),
-                       "PROBE SEQUENCE giao I1,1 = #VALUE! (o rong -> 0 hang, lat 340)")
-        XCTAssertEqual(calc(s, "=SEQUENCE(\(i2),1)"), .error("#VALUE!"),
-                       "PROBE SEQUENCE giao I2,1 = #VALUE! (o rong -> 0 hang, lat 340)")
+        XCTAssertEqual(calc(s, "=SEQUENCE(\(i1),1)"), .error("#CALC!"),
+                       "PROBE SEQUENCE giao I1,1 = #CALC! (o rong -> 0 hang, lat 340; sua lat 431: 0 hang -> CALC, P1 cau 88)")
+        XCTAssertEqual(calc(s, "=SEQUENCE(\(i2),1)"), .error("#CALC!"),
+                       "PROBE SEQUENCE giao I2,1 = #CALC! (o rong -> 0 hang, lat 340; sua lat 431)")
         XCTAssertEqual(calc(e, "=SEQUENCE(CHOOSECOLS(\(i2),1),1)"), .error("#N/A"),
                        "PROBE SEQUENCE cot1 giao lan kieu I2 = #N/A (phan tu loi lan ca lan goi, lat 340)")
         // (f3) SEQUENCE — CSE: phân phối lưới + nâng theo từng ô (lát 320).
