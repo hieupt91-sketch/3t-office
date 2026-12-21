@@ -1852,6 +1852,11 @@ struct FormulaEvaluator {
     }
 
     private func unionValue(_ parts: [FormulaExpr], plain3D: Bool = false) -> EvalValue {
+        // M7 lat 429: trong ngu canh ep mang ngoai CSE, hop nhat hai
+        // toan cot xep chong 2097152 o phai dung duoc nhu Excel (tran
+        // 4M nhu materialize lat 428); tran 1M cu lam CORREL hop nhat
+        // toan cot -> #VALUE!.
+        let cap = (arrayForcedDepth > 0 && position == nil) ? 4_000_000 : Self.maxElementwiseCells
         var grids: [[[CellValue]]] = []
         var maxCols = 0
         var total = 0
@@ -1881,7 +1886,7 @@ struct FormulaEvaluator {
                     grids.append([[c]])
                     maxCols = max(maxCols, 1)
                     total += 1
-                    guard total <= Self.maxElementwiseCells else {
+                    guard total <= cap else {
                         return .scalar(.error(FormulaErrors.value))
                     }
                     continue
@@ -1919,7 +1924,7 @@ struct FormulaEvaluator {
             default: return .scalar(.error(FormulaErrors.value))
             }
             total += g.reduce(0) { $0 + $1.count }
-            guard total <= Self.maxElementwiseCells else {
+            guard total <= cap else {
                 return .scalar(.error(FormulaErrors.value))
             }
             maxCols = max(maxCols, g.first?.count ?? 0)
@@ -2062,7 +2067,10 @@ struct FormulaEvaluator {
             // materialize duoc cho TAKE/DROP/toan tu phan tu nhu Excel;
             // tran cu 1000000 lam TAKE(ROW(B:B),524288) -> #VALUE!.
             // Tran moi = chieu cao sheet (toan cot); mang lon hon van nil.
-            guard rows.reduce(0, { $0 + $1.count }) <= CellReference.maxRow else { return nil }
+            // M7 lat 429: hop nhat toan cot xep chong 2097152 o trong
+            // ngu canh ep mang phai materialize duoc (tran 4M nhu tren).
+            let areaCap = (arrayForcedDepth > 0 && position == nil) ? 4_000_000 : CellReference.maxRow
+            guard rows.reduce(0, { $0 + $1.count }) <= areaCap else { return nil }
             return rows
         case .ref(let sh, let r):
             // M7 lát 125: vùng thường bao neo tràn đọc cả giá trị tràn

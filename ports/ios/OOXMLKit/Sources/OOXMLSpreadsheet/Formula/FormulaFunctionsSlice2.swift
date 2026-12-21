@@ -13,9 +13,14 @@ private struct Grid {
     var sheet: String?
     var origin: CellReference?
     var rows: [[CellValue]]
+    // M7 lat 429: so o logic cua luoi truoc khi cat canh sheet
+    // (toan cot = 1048576) — ghep cap so sanh so o logic nhu Excel,
+    // luoi cat chi la toi uu doc.
+    var logicalCount: Int? = nil
     var nRows: Int { rows.count }
     var nCols: Int { rows.first?.count ?? 0 }
     var flat: [CellValue] { rows.flatMap { $0 } }
+    var logicalFlatCount: Int { logicalCount ?? flat.count }
 }
 
 private let maxGridCells = 4_000_000
@@ -625,6 +630,7 @@ extension FormulaEvaluator {
                 eff = CellRange(eff.start, CellReference(column: eff.end.column, row: eff.start.row + max(m, 1) - 1))
             }
             var nr = eff.end.row - eff.start.row + 1, nc = eff.end.column - eff.start.column + 1
+            let logicalCells = nr * nc
             // M7 lat 427: tham chieu cham canh sheet vuot 1M o (toan
             // cot 1048576 o < tran luoi 4M nen truoc day khong cat,
             // moi lan doc luoi dung 1M hang) cung cat theo vung dung
@@ -670,7 +676,7 @@ extension FormulaEvaluator {
                 }
                 rows.append(line)
             }
-            return Grid(sheet: sh, origin: eff.start, rows: rows)
+            return Grid(sheet: sh, origin: eff.start, rows: rows, logicalCount: logicalCells)
         }
     }
 
@@ -3812,7 +3818,47 @@ extension FormulaEvaluator {
         }
     }
 
+    /// Mo ta tham chieu co cham canh sheet khong (toan cot/hang,
+    /// M7 lat 429): single/multi cham hang/cot cuoi; union moi phan
+    /// deu cham; spill3D bat ky cua so nao cham.
+    func descriptorTouchesSheetEdge(_ d: ReferenceDescriptor) -> Bool {
+        switch d {
+        case .single(_, let r), .multi(_, let r):
+            return r.end.row >= CellReference.maxRow || r.end.column >= CellReference.maxColumn
+        case .union(let parts):
+            return !parts.isEmpty && parts.allSatisfy { descriptorTouchesSheetEdge($0) }
+        case .spill3D(let windows):
+            return windows.contains { $0.range.end.row >= CellReference.maxRow || $0.range.end.column >= CellReference.maxColumn }
+        }
+    }
+
     func isRegressionRefExpr(_ expr: FormulaExpr) -> Bool {
+        // M7 lat 429: tham chieu viet thang (o/vung/3D/ten vung) va
+        // nhanh IF/CHOOSE duoc chon la tham chieu nhu vay deu la tham
+        // chieu vung — truoc day hop nhat toan cot (W:W,AJ:AJ) khong
+        // duoc nhan (phan la vung thuong) nen cap trong bi ep (0,0),
+        // CORREL hop nhat ra 0.990476 thay vi 0.952153; IF(TRUE,AZ:AZ,..)
+        // chua chu bi ep #VALUE! thay vi bo cap nhu Excel.
+        // Thu hep: chi tham chieu cham canh sheet (toan cot/hang) moi
+        // doi duong — vung thuong don le da co grid().sheet, hop nhat
+        // vung thuong giu nguyen khoa lat 376-389 (khong phai tham
+        // chieu hoi quy, o trong dem 0/chu #VALUE!).
+        if let d = referenceDescriptor(of: expr), descriptorTouchesSheetEdge(d) { return true }
+        if case .call(let fname, let fargs) = expr {
+            switch fname.uppercased() {
+            case "IF" where fargs.count >= 2:
+                if case .scalar(let c) = eval(fargs[0]) {
+                    if case .bool(let b) = c { return isRegressionRefExpr(b ? fargs[1] : (fargs.count >= 3 ? fargs[2] : fargs[1])) }
+                    if case .number(let n) = c { return isRegressionRefExpr(n != 0 ? fargs[1] : (fargs.count >= 3 ? fargs[2] : fargs[1])) }
+                }
+            case "CHOOSE" where fargs.count >= 2:
+                if case .scalar(let c) = eval(fargs[0]), case .number(let n) = c {
+                    let idx = Int(n)
+                    if idx >= 1, idx < fargs.count { return isRegressionRefExpr(fargs[idx]) }
+                }
+            default: break
+            }
+        }
         // M7 lát 401: tham chiếu cấu trúc của bảng là tham chiếu
         // vùng thật — cặp/quan sát chữ/logic/rỗng bị bỏ như vùng
         // thường (kể cả da vùng `.areas` xếp chồng).
@@ -10401,7 +10447,20 @@ extension FormulaEvaluator {
     /// trong vùng bị bỏ qua như CORREL (cặp).
     private func chisqTest(_ a: [FormulaExpr]) throws -> CellValue {
         try need(a, 2...2)
-        let actual = try grid(a[0]), expected = try grid(a[1])
+        var actual = try grid(a[0]), expected = try grid(a[1])
+        // M7 lat 429: cung so o logic nhung khac so hang do cat canh
+        // sheet (CHISQ.TEST toan cot 2 cot voi E = AX:AY-AX:AY nang
+        // du 1048576 hang) thi dem hang trong cho phia ngan nhu
+        // pairedNumbers; khac so o logic van #N/A.
+        if actual.nRows != expected.nRows, actual.nCols == expected.nCols,
+           actual.logicalFlatCount == expected.logicalFlatCount {
+            let blankRow = [CellValue](repeating: .empty, count: actual.nCols)
+            if actual.nRows < expected.nRows {
+                actual.rows += [[CellValue]](repeating: blankRow, count: expected.nRows - actual.nRows)
+            } else {
+                expected.rows += [[CellValue]](repeating: blankRow, count: actual.nRows - expected.nRows)
+            }
+        }
         guard actual.nRows == expected.nRows, actual.nCols == expected.nCols else {
             throw fail(FormulaErrors.na)
         }
@@ -11100,8 +11159,21 @@ extension FormulaEvaluator {
     /// ép không được → #VALUE!; lỗi lan truyền; không còn cặp nào → #N/A.
     private func pairedNumbers(_ yExpr: FormulaExpr, _ xExpr: FormulaExpr) throws -> ([Double], [Double]) {
         let yg = try grid(yExpr), xg = try grid(xExpr)
-        let yv = yg.flat, xv = xg.flat
-        guard yv.count == xv.count else { throw fail(FormulaErrors.na) }
+        var yv = yg.flat, xv = xg.flat
+        // M7 lat 429: hai phia cung so o logic (vd. toan cot cat theo
+        // vung dung 43 o va mang nang toan cot 1048576 o) thi dem o
+        // trong cho phia ngan nhu Excel thay ca cot; khac so o logic
+        // van #N/A (PROB toan cot voi {0.5,0.5}, SLOPE toan cot voi
+        // SEQUENCE(10)).
+        if yv.count != xv.count {
+            // Chi dem khi mot phia bi cat canh sheet (logic > luoi)
+            // va phia kia du logic; hai phia cung cat/khong cat ma
+            // lech nhau van #N/A nhu cu (khoa T.TEST lat 389).
+            let yClipped = yg.logicalFlatCount > yv.count, xClipped = xg.logicalFlatCount > xv.count
+            guard yg.logicalFlatCount == xg.logicalFlatCount, yClipped != xClipped else { throw fail(FormulaErrors.na) }
+            if yv.count < xv.count { yv += [CellValue](repeating: .empty, count: xv.count - yv.count) }
+            else { xv += [CellValue](repeating: .empty, count: yv.count - xv.count) }
+        }
         // M7 lát 192: tham chiếu tràn (D1#) / tên LET giữ neo tràn LÀ một
         // tham chiếu vùng — ô chữ/logic/rỗng trong lưới tràn bị bỏ cùng
         // cặp như vùng thường (như regressionData lát 191); chỉ hằng
