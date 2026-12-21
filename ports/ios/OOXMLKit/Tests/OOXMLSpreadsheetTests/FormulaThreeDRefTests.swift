@@ -13115,9 +13115,10 @@ final class FormulaThreeDRefTests: XCTestCase {
                        "PROBE tran SEQUENCE chi so 2D = 10x1")
         XCTAssertEqual(calc(e, "=SUM(SEQUENCE(LamRow(S1!H1#)))"), .number(20),
                        "PROBE SUM SEQUENCE chi so 2D = 20")
-        // (f) SEQUENCE: phần tử 0 → #VALUE! cả lần gọi (hành vi vô hướng đã khóa).
-        XCTAssertEqual(calc(e, "=SEQUENCE(LamRow(S1!N1#))"), .error("#VALUE!"),
-                       "PROBE SEQUENCE so 0 trong cua so #VALUE!")
+        // (f) SEQUENCE: phần tử 0 → #CALC! cả lần gọi (sửa lát 431: 0 hàng là mảng rỗng
+        // như Excel, P1 câu 88; khóa cũ #VALUE! lát 280).
+        XCTAssertEqual(calc(e, "=SEQUENCE(LamRow(S1!N1#))"), .error("#CALC!"),
+                       "PROBE SEQUENCE so 0 trong cua so #CALC! (sua lat 431)")
         // (g) SEQUENCE: phần tử lỗi → lỗi đó cả lần gọi.
         XCTAssertEqual(calc(e, "=SEQUENCE(LamRow(S1!M1#))"), .error("#DIV/0!"),
                        "PROBE SEQUENCE chi so loi #DIV/0!")
@@ -18764,9 +18765,9 @@ final class FormulaThreeDRefTests: XCTestCase {
                        [.number(1), .number(2), .number(3), .number(4),
                         .number(5), .number(6)],
                        "PROBE tran SEQUENCE kich thuoc Win = 3x2")
-        XCTAssertEqual(calc(e, "=SEQUENCE(WinZero)"), .error("#VALUE!"), "PROBE SEQUENCE hang 0 ten #VALUE!")
+        XCTAssertEqual(calc(e, "=SEQUENCE(WinZero)"), .error("#CALC!"), "PROBE SEQUENCE hang 0 ten #CALC! (sua lat 431)")
         XCTAssertEqual(calc(e, "=SEQUENCE(WinErr)"), .error("#DIV/0!"), "PROBE SEQUENCE hang loi ten #DIV/0!")
-        XCTAssertEqual(calc(e, "=SEQUENCE(0)"), .error("#VALUE!"), "PROBE SEQUENCE 0 #VALUE!")
+        XCTAssertEqual(calc(e, "=SEQUENCE(0)"), .error("#CALC!"), "PROBE SEQUENCE 0 #CALC! (sua lat 431)")
         XCTAssertEqual(calc(e, "=SUM(SEQUENCE(WinTwo,WinTwo,0,0))"), .number(0), "PROBE SUM SEQUENCE ten 0,0 = 0")
         // (f) RANDARRAY: kích thước qua tên cửa sổ (chỉ kiểm tính chất
         // xác định: min==max cho toàn bộ bằng giá trị đó; khoảng giá
