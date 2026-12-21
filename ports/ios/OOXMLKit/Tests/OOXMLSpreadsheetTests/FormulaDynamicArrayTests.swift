@@ -127,7 +127,9 @@ final class FormulaDynamicArrayTests: XCTestCase {
 
     func testSequenceZeroOrNegativeIsValueError() {
         let e = engine()
-        XCTAssertEqual(calc(e, "=SEQUENCE(0)"), .error("#VALUE!"))
+        // M7 lat 431: SEQUENCE(0) la mang rong -> #CALC! nhu Excel
+        // (khoa cu #VALUE! sua co chung cu; P1 cho Windows xac nhan).
+        XCTAssertEqual(calc(e, "=SEQUENCE(0)"), .error("#CALC!"))
         XCTAssertEqual(calc(e, "=SEQUENCE(2,-1)"), .error("#VALUE!"))
         XCTAssertEqual(calc(e, "=SEQUENCE(-3)"), .error("#VALUE!"))
     }
@@ -2091,8 +2093,15 @@ final class FormulaDynamicArrayTests: XCTestCase {
     }
 
     func testExpandOversizeIsCalcError() {
-        XCTAssertEqual(calc(engine(), "=EXPAND(A1,2000,2000)"), .error("#CALC!"),
-                       "2000x2000 = 4.000.000 ô vượt giới hạn 1.000.000 phần tử")
+        // M7 lat 431: tran phan tu cua ham mang dong la 4.000.000 (nang tu
+        // 1.000.000 o lat 429 cho hop nhat toan cot xep chong) — 2000x2000
+        // = dung tran nen hop le, 2001x2000 vuot tran -> #CALC!. Khoa cu
+        // (2000x2000 -> #CALC! theo tran 1M) sua co chung cu; bien tran
+        // tren Excel that hoi P1 cau 92.
+        XCTAssertEqual(calc(engine(), "=INDEX(EXPAND(A1,2000,2000),2000,2000)"), .error("#N/A"),
+                       "2000x2000 = 4.000.000 o dung tran, o cuoi la dem #N/A (lat 431)")
+        XCTAssertEqual(calc(engine(), "=EXPAND(A1,2001,2000)"), .error("#CALC!"),
+                       "2001x2000 = 4.002.000 o vuot tran 4.000.000 phan tu (lat 431)")
     }
 
     func testExpandCombined() {

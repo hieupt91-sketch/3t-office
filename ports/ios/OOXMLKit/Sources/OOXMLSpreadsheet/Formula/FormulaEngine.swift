@@ -970,14 +970,18 @@ public final class FormulaEngine {
         let endCol = anchor.ref.column + cols - 1
         guard endRow <= CellReference.maxRow, endCol <= CellReference.maxColumn else { return true }
         guard let sheet = canonicalName(anchor.sheet), let cells = inputs[sheet] else { return false }
-        for r in anchor.ref.row...endRow {
-            for c in anchor.ref.column...endCol {
-                if r == anchor.ref.row, c == anchor.ref.column { continue }
-                guard let cell = cells[CellReference(column: c, row: r)] else { continue }
-                if cell.formula != nil { return true }
-                if case .empty = cell.value { continue }
-                return true
-            }
+        // M7 lat 431: vung tran toan cot cao 1048576 hang — quet
+        // theo o da dung nam trong hinh chu nhat tran thay vi quet
+        // tung o cua vung (tra cuu tu dien 1M lan moi lan tinh lai);
+        // cung ngu nghia: o co cong thuc hoac gia tri khac trong
+        // (tru chinh neo) chan tran.
+        for (ref, cell) in cells {
+            if ref == anchor.ref { continue }
+            guard ref.row >= anchor.ref.row, ref.row <= endRow,
+                  ref.column >= anchor.ref.column, ref.column <= endCol else { continue }
+            if cell.formula != nil { return true }
+            if case .empty = cell.value { continue }
+            return true
         }
         return false
     }

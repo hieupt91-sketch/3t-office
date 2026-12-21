@@ -1969,6 +1969,119 @@ struct FormulaEvaluator {
         }
     }
 
+    /// M7 lat 431 (sua hoi quy B2 structured): loi phan hop nhat lan
+    /// toan-lan-goi trong ham mang dong chi khi phan loi la tham
+    /// chieu thuong khong cau truc (giao rong toan cot
+    /// Data!W:W Data!X:X lan #NULL!), hoac tham chieu cau truc
+    /// khong phan giai duoc ten (bang/cot la — #REF! lan), hoac hop
+    /// nhat chua vung toan cot/toan hang (truc lat 431: totals vang
+    /// mat cung toan cot lan #REF!). Phan cau truc phan giai duoc
+    /// nhung rong (giao rong Tbl[Gia] Data!D2:D3, #Totals vang mat
+    /// tren truc cau truc lat 413/415) dong gop hang loi vao luoi
+    /// xep chong nhu unionValue: SORT xep loi cuoi, DROP bo hang
+    /// loi, TOCOL ignore_errors bo loi, CHOOSEROWS hang 2 lay duoc.
+    func dynamicUnionPartError(_ e: FormulaExpr) -> String? {
+        guard let (code, part) = unionErrorPart(e) else { return nil }
+        if structuredPartResolvable(part), !unionTouchesSheetEdge(e) { return nil }
+        return code
+    }
+
+    /// Phan hop nhat dau tien tra loi vo huong (cung dieu kien
+    /// unionPartReferenceError lat 430) kem bieu thuc phan do.
+    private func unionErrorPart(_ e: FormulaExpr) -> (code: String, part: FormulaExpr)? {
+        switch e {
+        case .union(let parts):
+            for p in parts {
+                if let hit = unionErrorPart(p) { return hit }
+                let v = eval(p)
+                if case .scalar(let c) = v, p.isReference, case .error(let code) = c,
+                   code != FormulaErrors.spill, !unionPartIsSpillOr3D(p) {
+                    return (code, p)
+                }
+            }
+            return nil
+        case .name(let n):
+            if let expr = context.definedNameExpr(n) { return unionErrorPart(expr) }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// Cay bieu thuc co nut structuredRef phan giai duoc ten khong:
+    /// true khi co it nhat mot structuredRef va MOI structuredRef
+    /// trong cay (ke ca qua ten dinh nghia) deu co bang ton tai +
+    /// moi cot duoc neu (ke ca hai dau khoang cot) deu ton tai
+    /// trong bang. Bang/cot la -> false (loi khong phan giai duoc
+    /// ten, lan toan-lan-goi). #Totals/#Headers vang mat van phan
+    /// giai duoc (muc ton tai, vung rong) — xep hang loi lat 415.
+    private func structuredPartResolvable(_ e: FormulaExpr) -> Bool {
+        var found = false
+        var allResolvable = true
+        func walk(_ x: FormulaExpr, _ seen: Set<String>) {
+            switch x {
+            case .structuredRef(let tname, _, let cols):
+                found = true
+                guard let t = context.table(named: tname) else { allResolvable = false; return }
+                for c in cols {
+                    for end in c.split(separator: ":", omittingEmptySubsequences: false) {
+                        if !t.columns.contains(where: { $0.caseInsensitiveCompare(String(end)) == .orderedSame }) {
+                            allResolvable = false
+                        }
+                    }
+                }
+            case .name(let n):
+                let key = n.uppercased()
+                if !seen.contains(key), let ex = context.definedNameExpr(n) { walk(ex, seen.union([key])) }
+            case .union(let parts):
+                for p in parts { walk(p, seen) }
+            case .spaceIntersect(let a, let b), .rangeOp(let a, let b), .binary(_, let a, let b):
+                walk(a, seen); walk(b, seen)
+            case .unary(_, let a), .intersect(let a), .spill(let a), .percent(let a):
+                walk(a, seen)
+            case .call(_, let args):
+                for a in args { walk(a, seen) }
+            case .apply(let f, let args):
+                walk(f, seen); for a in args { walk(a, seen) }
+            default:
+                break
+            }
+        }
+        walk(e, [])
+        return found && allResolvable
+    }
+
+    /// Hop nhat (ke ca qua ten dinh nghia) co chua vung toan
+    /// cot/toan hang (span tron chieu sheet) khong — truc lat 431.
+    private func unionTouchesSheetEdge(_ e: FormulaExpr) -> Bool {
+        var hit = false
+        func walk(_ x: FormulaExpr, _ seen: Set<String>) {
+            if hit { return }
+            switch x {
+            case .range(_, let r), .range3D(_, _, let r):
+                if (r.start.row == 1 && r.end.row == CellReference.maxRow)
+                    || (r.start.column == 1 && r.end.column == CellReference.maxColumn) { hit = true }
+            case .name(let n):
+                let key = n.uppercased()
+                if !seen.contains(key), let ex = context.definedNameExpr(n) { walk(ex, seen.union([key])) }
+            case .union(let parts):
+                for p in parts { walk(p, seen) }
+            case .spaceIntersect(let a, let b), .rangeOp(let a, let b), .binary(_, let a, let b):
+                walk(a, seen); walk(b, seen)
+            case .unary(_, let a), .intersect(let a), .spill(let a), .percent(let a):
+                walk(a, seen)
+            case .call(_, let args):
+                for a in args { walk(a, seen) }
+            case .apply(let f, let args):
+                walk(f, seen); for a in args { walk(a, seen) }
+            default:
+                break
+            }
+        }
+        walk(e, [])
+        return hit
+    }
+
     /// Phần hợp nhất có phải tham chiếu tràn hay 3D thường không (M7
     /// lat 413): mô tả chứa `.spill3D` hay `.multi` nhiều sheet (kể
     /// cả qua tên/LET/nhánh IF-CHOOSE mà `referenceDescriptor` theo
@@ -2095,7 +2208,7 @@ struct FormulaEvaluator {
             // Tran moi = chieu cao sheet (toan cot); mang lon hon van nil.
             // M7 lat 429: hop nhat toan cot xep chong 2097152 o trong
             // ngu canh ep mang phai materialize duoc (tran 4M nhu tren).
-            let areaCap = (arrayForcedDepth > 0 && position == nil) ? 4_000_000 : CellReference.maxRow
+            let areaCap = (arrayForcedDepth > 0 && position == nil) ? 8_388_608 : CellReference.maxRow
             guard rows.reduce(0, { $0 + $1.count }) <= areaCap else { return nil }
             return rows
         case .ref(let sh, let r):
@@ -2152,6 +2265,264 @@ struct FormulaEvaluator {
                 rows.append(line)
             }
             return rows
+        }
+    }
+
+    /// M7 lat 431: luoi logic cua mot gia tri mang — kich thuoc LOGIC
+    /// day du (toan cot 1048576 hang, toan hang 16384 cot, hop nhat
+    /// xep chong cong don) kem luoi cat theo vung dung + 1 o guard
+    /// (nhu materialize) de cac ham mang dong nhay kich thuoc
+    /// (SORT/TAKE/DROP/CHOOSEROWS/UNIQUE/TOCOL/WRAP/EXPAND/HSTACK/
+    /// VSTACK/TRANSPOSE/FILTER) giu dung kich thuoc Excel thay vi
+    /// kich thuoc cat 62 hang: ROWS(SORT(A:A)) = 1048576,
+    /// TAKE(A:A,-2) la hai hang cuoi trong, CHOOSEROWS(A:A,6) = 0,
+    /// UNIQUE(A:A) gom o trong phan biet. O ngoai luoi cat doc la
+    /// trong. Hop nhat/3D xep chong giu tung phan de doc dung o
+    /// cua phan sau (CHOOSEROWS hop nhat chi so vao phan hai).
+    private struct LogicalGrid {
+        var parts: [(grid: [[CellValue]], rows: Int, cols: Int)]
+        var rows: Int
+        var cols: Int
+        var cutRowCount: Int { parts.reduce(0) { $0 + $1.grid.count } }
+        var blankRow: [CellValue] { Array(repeating: .empty, count: cols) }
+        /// Cac hang cat cua moi phan, dem cot trong toi `cols`.
+        var cutGrid: [[CellValue]] {
+            var out: [[CellValue]] = []
+            out.reserveCapacity(cutRowCount)
+            for p in parts {
+                for r in p.grid {
+                    out.append(r.count == cols ? r : r + Array(repeating: .empty, count: cols - r.count))
+                }
+            }
+            return out
+        }
+        /// Chi so logic cua hang cat thu t (0-based) trong cutGrid.
+        func logicalRowIndex(ofCutRow t: Int) -> Int {
+            var rest = t, base = 0
+            for p in parts {
+                if rest < p.grid.count { return base + rest }
+                rest -= p.grid.count
+                base += p.rows
+            }
+            return base + rest
+        }
+        func cell(_ i: Int, _ j: Int) -> CellValue {
+            var rest = i
+            for p in parts {
+                if rest < p.rows {
+                    return rest < p.grid.count && j < (p.grid.first?.count ?? 0) ? p.grid[rest][j] : .empty
+                }
+                rest -= p.rows
+            }
+            return .empty
+        }
+        func row(_ i: Int) -> [CellValue] {
+            var rest = i
+            for p in parts {
+                if rest < p.rows {
+                    if rest < p.grid.count {
+                        let r = p.grid[rest]
+                        return r.count == cols ? r : r + Array(repeating: .empty, count: cols - r.count)
+                    }
+                    return blankRow
+                }
+                rest -= p.rows
+            }
+            return blankRow
+        }
+        /// Luoi cat dem hang trong toi kich thuoc logic (hang dem
+        /// dung chung bo nho qua Array(repeating:) — re).
+        func paddedRows() -> [[CellValue]] {
+            var out = cutGrid
+            if out.count < rows { out += Array(repeating: blankRow, count: rows - out.count) }
+            return out
+        }
+    }
+
+    /// Dung LogicalGrid tu mot EvalValue; `expr` (bieu thuc nguon)
+    /// de lay mo ta da vung cho hop nhat/3D xep chong. nil khi luoi
+    /// cat vuot tran 4M o (nhu materialize ep mang).
+    private func logicalGrid(_ v: EvalValue, _ expr: FormulaExpr? = nil) -> LogicalGrid? {
+        switch v {
+        case .scalar(let c):
+            return LogicalGrid(parts: [(grid: [[c]], rows: 1, cols: 1)], rows: 1, cols: 1)
+        case .lambda:
+            return LogicalGrid(parts: [(grid: [[.error(FormulaErrors.value)]], rows: 1, cols: 1)], rows: 1, cols: 1)
+        case .omitted:
+            return LogicalGrid(parts: [(grid: [[.error(FormulaErrors.value)]], rows: 1, cols: 1)], rows: 1, cols: 1)
+        case .array(let rows):
+            guard !rows.isEmpty, let c = rows.first?.count, c > 0 else { return nil }
+            return LogicalGrid(parts: [(grid: rows, rows: rows.count, cols: c)], rows: rows.count, cols: c)
+        case .areas(let rows, _):
+            guard !rows.isEmpty, let c = rows.first?.count, c > 0 else { return nil }
+            if let expr, let d = multiAreaDescriptor(of: expr) {
+                func flatten(_ d: ReferenceDescriptor) -> [(sheet: String, range: CellRange)] {
+                    switch d {
+                    case .single(let s, let rg): return [(s, rg)]
+                    case .multi(let sheets, let rg): return sheets.map { ($0, rg) }
+                    case .union(let parts): return parts.flatMap(flatten)
+                    case .spill3D(let windows): return windows
+                    }
+                }
+                let areas = flatten(d)
+                if areas.count > 1 {
+                    var parts: [(grid: [[CellValue]], rows: Int, cols: Int)] = []
+                    var totalRows = 0, maxCols = c
+                    for a in areas {
+                        guard let part = logicalGrid(.ref(sheet: a.sheet, range: a.range)) else { return nil }
+                        parts.append(contentsOf: part.parts)
+                        totalRows += part.rows
+                        maxCols = max(maxCols, part.cols)
+                    }
+                    return LogicalGrid(parts: parts, rows: max(totalRows, rows.count), cols: maxCols)
+                }
+            }
+            return LogicalGrid(parts: [(grid: rows, rows: rows.count, cols: c)], rows: rows.count, cols: c)
+        case .ref(let sh, let r):
+            let overlay = spillOverlay(sheet: sh, range: r)
+            var endRow = r.end.row, endCol = r.end.column
+            if r.end.row == CellReference.maxRow || r.end.column == CellReference.maxColumn,
+               let ext = context.usedExtent(sheet: sh) {
+                if r.end.row == CellReference.maxRow {
+                    var last = ext.maxRow
+                    for ref in overlay.keys where r.contains(ref) { last = max(last, ref.row) }
+                    endRow = min(endRow, max(last + 1, r.start.row))
+                }
+                if r.end.column == CellReference.maxColumn {
+                    var last = ext.maxColumn
+                    for ref in overlay.keys where r.contains(ref) { last = max(last, ref.column) }
+                    endCol = min(endCol, max(last + 1, r.start.column))
+                }
+            }
+            let nr = endRow - r.start.row + 1, nc = endCol - r.start.column + 1
+            guard nr * nc <= 4_000_000 else { return nil }
+            var grid: [[CellValue]] = []
+            grid.reserveCapacity(nr)
+            for row in r.start.row...endRow {
+                var line: [CellValue] = []
+                line.reserveCapacity(nc)
+                for col in r.start.column...endCol {
+                    let ref = CellReference(column: col, row: row)
+                    line.append(overlay[ref] ?? context.cellValue(sheet: sh, ref: ref))
+                }
+                grid.append(line)
+            }
+            return LogicalGrid(parts: [(grid: grid, rows: r.end.row - r.start.row + 1,
+                                        cols: r.end.column - r.start.column + 1)],
+                               rows: r.end.row - r.start.row + 1,
+                               cols: r.end.column - r.start.column + 1)
+        }
+    }
+
+    /// M7 lat 431: kich thuoc logic suy tu mo ta tham chieu (hop
+    /// nhat/3D xep chong cong hang, cot lay max nhu unionValue).
+    private func descriptorDims(_ d: ReferenceDescriptor) -> (rows: Int, cols: Int) {
+        switch d {
+        case .single(_, let r):
+            return (r.end.row - r.start.row + 1, r.end.column - r.start.column + 1)
+        case .multi(let sheets, let r):
+            return (sheets.count * (r.end.row - r.start.row + 1), r.end.column - r.start.column + 1)
+        case .union(let parts):
+            var rows = 0, cols = 0
+            for p in parts { let dd = descriptorDims(p); rows += dd.rows; cols = max(cols, dd.cols) }
+            return (rows, cols)
+        case .spill3D(let windows):
+            var rows = 0, cols = 0
+            for w in windows {
+                rows += w.range.end.row - w.range.start.row + 1
+                cols = max(cols, w.range.end.column - w.range.start.column + 1)
+            }
+            return (rows, cols)
+        }
+    }
+
+    /// M7 lat 431: kich thuoc logic suy tu CAU TRUC bieu thuc, khong
+    /// can materialize du 1048576 hang — phep so sanh/toan tu tren
+    /// tham chieu cham canh sheet cat luoi theo vung dung khi tinh
+    /// (CSE) nen mang ket qua chi co so hang cat, nhung hinh logic
+    /// cua no van la toan cot (FILTER(A:A,A:A>25) hop le, khong
+    /// #VALUE! lech hang). Mang da tinh that (FILTER/SORT/TAKE...)
+    /// tra nil de lay kich thuoc mang da tinh. INDEX(...,0,cot)/
+    /// INDEX(...,hang,0) lay truc tu kich thuoc logic cua mang nguon.
+    private func structuralDims(of e: FormulaExpr) -> (rows: Int, cols: Int)? {
+        switch e {
+        case .number, .string, .bool, .error, .empty, .emptyValue, .intersect:
+            return (1, 1)
+        case .cell:
+            return (1, 1)
+        case .range(_, let r):
+            return (r.end.row - r.start.row + 1, r.end.column - r.start.column + 1)
+        case .array(let rows):
+            return (rows.count, rows.first?.count ?? 0)
+        case .unary(_, let sub), .percent(let sub):
+            return structuralDims(of: sub)
+        case .binary(_, let l, let r):
+            guard let ld = structuralDims(of: l), let rd = structuralDims(of: r) else { return nil }
+            return (max(ld.rows, rd.rows), max(ld.cols, rd.cols))
+        case .call(let name, let cargs):
+            switch name {
+            case "INDEX":
+                guard cargs.count >= 2, let ad = structuralDims(of: cargs[0]) ?? dimsViaEval(cargs[0]) else { return nil }
+                let rn = intFromScalar(scalar(eval(cargs[1]))) ?? -1
+                if cargs.count >= 3 {
+                    let cn = intFromScalar(scalar(eval(cargs[2]))) ?? -1
+                    return (rn == 0 ? ad.rows : 1, cn == 0 ? ad.cols : 1)
+                }
+                return rn == 0 ? ad : (1, 1)
+            case "TRANSPOSE":
+                guard let ad = cargs.first.flatMap({ structuralDims(of: $0) ?? dimsViaEval($0) }) else { return nil }
+                return (ad.cols, ad.rows)
+            case "ROW":
+                guard let ad = cargs.first.flatMap({ structuralDims(of: $0) ?? dimsViaEval($0) }) else { return nil }
+                return (ad.rows, 1)
+            case "COLUMN":
+                guard let ad = cargs.first.flatMap({ structuralDims(of: $0) ?? dimsViaEval($0) }) else { return nil }
+                return (1, ad.cols)
+            case "OFFSET":
+                guard cargs.count >= 3, let ad = structuralDims(of: cargs[0]) ?? dimsViaEval(cargs[0]) else { return nil }
+                let h = cargs.count >= 4 ? intFromScalar(scalar(eval(cargs[3]))) : nil
+                let w = cargs.count >= 5 ? intFromScalar(scalar(eval(cargs[4]))) : nil
+                return (h ?? ad.rows, w ?? ad.cols)
+            case "IF":
+                if cargs.count >= 2, let d = structuralDims(of: cargs[1]) { return d }
+                if cargs.count >= 3 { return structuralDims(of: cargs[2]) }
+                return nil
+            case "INDIRECT":
+                return dimsViaEval(e)
+            default:
+                return nil
+            }
+        default:
+            if let d = referenceDescriptor(of: e) { return descriptorDims(d) }
+            return nil
+        }
+    }
+
+    /// Kich thuoc logic qua eval (chi dung khi cau truc khong suy
+    /// duoc, vd. INDIRECT chuoi toan cot tra .ref).
+    private func dimsViaEval(_ e: FormulaExpr) -> (rows: Int, cols: Int)? {
+        let v = eval(e)
+        if case .ref = v, let g = logicalGrid(v, e) { return (g.rows, g.cols) }
+        return nil
+    }
+
+    /// Kich thuoc logic cua mot gia tri mang kem bieu thuc nguon:
+    /// mang da tinh lay kich thuoc that, tru khi cau truc bieu thuc
+    /// cho kich thuoc logic lon hon (luoi cat cua phep nang tren
+    /// tham chieu cham canh sheet).
+    private func logicalDims(of e: FormulaExpr, _ v: EvalValue) -> (rows: Int, cols: Int) {
+        switch v {
+        case .scalar, .lambda, .omitted:
+            return (1, 1)
+        case .ref:
+            if let g = logicalGrid(v, e) { return (g.rows, g.cols) }
+            return (1, 1)
+        case .array(let rows), .areas(let rows, _):
+            let base = (rows: rows.count, cols: rows.first?.count ?? 0)
+            if let sd = structuralDims(of: e) {
+                return (max(base.rows, sd.rows), max(base.cols, sd.cols))
+            }
+            return base
         }
     }
 
@@ -3698,14 +4069,22 @@ struct FormulaEvaluator {
             case .number(let d): return .number(d)
             case .string(let s): return .string(s)
             case .bool(let b): return .bool(b)
-            case .empty: return .empty
+            // M7 lat 431: phan tu trong cua luoi nang la gia tri 0
+            // (o trong trong ngu canh so), KHONG phai doi so bo
+            // trong — truoc day .empty lam TAKE(A:A,B:B) o phan tu
+            // trong ra #VALUE! (thieu truc) thay vi #CALC! (so luong
+            // 0) va SEQUENCE(A:A) ra #VALUE! thay vi #CALC!.
+            case .empty: return .number(0)
             case .error(let e): return .error(e)
             }
         }
         // Đánh giá từng đối số số lượng đúng một lần: hằng mảng / vùng
         // nhiều ô → lưới phần tử; mảng/vùng 1 ô → giá trị đơn; đối số bỏ
         // trống (.empty/.omitted) giữ nguyên biểu thức gốc.
-        var grids: [Int: [[CellValue]]] = [:]
+        // M7 lat 431: luoi tham chieu giu kich thuoc LOGIC (toan cot
+        // 1048576 phan tu, phan tu ngoai luoi cat la trong -> 0) de
+        // nang dung nhu Excel ca ngoai ngu canh ep mang.
+        var grids: [Int: LogicalGrid] = [:]
         var scalars: [Int: CellValue] = [:]
         // M7 lát 415: phát sóng (broadcast) như liftValueArgs — mỗi
         // chiều của lưới đối số phải là 1 hoặc bằng chiều lớn nhất;
@@ -3722,25 +4101,12 @@ struct FormulaEvaluator {
                 return nil
             case .omitted:
                 continue
-            case .array(let rows), .areas(let rows, _):
-                guard !rows.isEmpty, !(rows.first?.isEmpty ?? true) else {
+            case .array, .areas, .ref:
+                guard let g = logicalGrid(v, args[k]), g.rows > 0, g.cols > 0 else {
                     return .scalar(.error(FormulaErrors.value))
                 }
-                let r = rows.count, c = rows.first?.count ?? 0
-                if r == 1, c == 1 { scalars[k] = rows[0][0]; continue }
-                if (r != 1 && r != shapeRows && shapeRows != 1)
-                    || (c != 1 && c != shapeCols && shapeCols != 1) {
-                    return .scalar(.error(FormulaErrors.value))
-                }
-                shapeRows = max(shapeRows, r); shapeCols = max(shapeCols, c)
-                grids[k] = rows
-                anyGrid = true
-            case .ref:
-                guard let g = materialize(v) else {
-                    return .scalar(.error(FormulaErrors.value))
-                }
-                let r = g.count, c = g.first?.count ?? 0
-                if r == 1, c == 1 { scalars[k] = g[0][0]; continue }
+                let r = g.rows, c = g.cols
+                if r == 1, c == 1 { scalars[k] = g.cell(0, 0); continue }
                 if (r != 1 && r != shapeRows && shapeRows != 1)
                     || (c != 1 && c != shapeCols && shapeCols != 1) {
                     return .scalar(.error(FormulaErrors.value))
@@ -3761,6 +4127,162 @@ struct FormulaEvaluator {
                 return .scalar(.error(e))
             }
         }
+        // M7 lat 431: quet loi phan tu RE truoc vong chinh — loi cua
+        // mot phan tu (so goi 0 -> #VALUE!, so luong 0 -> #CALC!, o
+        // loi lan nguyen) thang tran tong 4M o nhu Excel: nang toan
+        // cot WRAPROWS(W:W,X:X,0) phai ra #VALUE! o phan tu trong
+        // (so goi 0) chu khong phai #CALC! vi tran, trong khi
+        // SEQUENCE(2,2,W:W,X:X) (4 o x 1048576 phan tu) va
+        // EXPAND(...,W:W dem) (7 o x 1048576) vuot tran 4M -> #CALC!
+        // Quet chi doc o luoi + kiem vo huong guong dung tung ham
+        // (khong dung khoi), thu tu loi: loi nguon hang so truoc
+        // (nhu lan goi phan tu dau), roi loi phan tu theo thu tu
+        // (i,j) va thu tu doi so trong tung ham.
+        var srcDims: (rows: Int, cols: Int)? = nil
+        if name != "SEQUENCE" {
+            let v0 = eval(args[0])
+            if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+            if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
+            if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+            guard let lg0 = logicalGrid(v0, args[0]), lg0.rows > 0, lg0.cols > 0 else {
+                return .scalar(.error(FormulaErrors.value))
+            }
+            if (name == "WRAPROWS" || name == "WRAPCOLS"), lg0.rows > 1, lg0.cols > 1 {
+                return .scalar(.error(FormulaErrors.value))
+            }
+            if (name == "WRAPROWS" || name == "WRAPCOLS"), lg0.rows * lg0.cols > 4_000_000 {
+                return .scalar(.error(FormulaErrors.calc))
+            }
+            srcDims = (lg0.rows, lg0.cols)
+        }
+        var constVals: [Int: CellValue] = [:]
+        for k in countIndices where k < args.count && grids[k] == nil {
+            constVals[k] = scalars[k] ?? scalar(eval(args[k]))
+        }
+        func cv(_ k: Int, _ i: Int, _ j: Int) -> CellValue {
+            if let g = grids[k] {
+                let c = g.cell(g.rows == 1 ? 0 : i, g.cols == 1 ? 0 : j)
+                return c == .empty ? .number(0) : c
+            }
+            if let s = scalars[k] { return s == .empty ? .number(0) : s }
+            return constVals[k] ?? .empty
+        }
+        func elementError(_ i: Int, _ j: Int) -> String? {
+            switch name {
+            case "SEQUENCE":
+                var nums: [Double] = [1, 1, 1, 1]
+                for k in 0..<args.count {
+                    let v = cv(k, i, j)
+                    if case .error(let e) = v { return e }
+                    guard let n = number(v), n.isFinite else { return FormulaErrors.value }
+                    nums[k] = n
+                }
+                let r0 = nums[0].rounded(.towardZero), c0 = nums[1].rounded(.towardZero)
+                if r0 == 0 || c0 == 0 { return FormulaErrors.calc }
+                guard r0 >= 1, c0 >= 1 else { return FormulaErrors.value }
+                guard r0 <= Double(CellReference.maxRow), c0 <= Double(CellReference.maxColumn),
+                      r0 * c0 <= Double(CellReference.maxRow) else { return FormulaErrors.calc }
+                let last = nums[2] + (r0 * c0 - 1) * nums[3]
+                return last.isFinite ? nil : FormulaErrors.calc
+            case "EXPAND":
+                let rv = cv(1, i, j)
+                if case .error(let e) = rv { return e }
+                guard let rows = intFromScalar(rv), rows >= 1 else { return FormulaErrors.value }
+                var cols = srcDims?.cols ?? 1
+                if args.count >= 3, args[2] != .empty {
+                    let c = cv(2, i, j)
+                    if case .error(let e) = c { return e }
+                    guard let cc = intFromScalar(c), cc >= 1 else { return FormulaErrors.value }
+                    cols = cc
+                }
+                if args.count == 4, args[3] != .empty {
+                    let p = cv(3, i, j)
+                    if case .error(let e) = p { return e }
+                }
+                if let sd = srcDims {
+                    guard rows >= sd.rows, cols >= sd.cols else { return FormulaErrors.value }
+                }
+                return Double(rows) * Double(cols) <= 4_000_000 ? nil : FormulaErrors.calc
+            case "TAKE":
+                var r: Int? = nil, c: Int? = nil
+                if args.count >= 2, args[1] != .empty {
+                    let v = cv(1, i, j)
+                    if case .error(let e) = v { return e }
+                    guard let n = intFromScalar(v) else { return FormulaErrors.value }
+                    if n == 0 { return FormulaErrors.calc }
+                    r = n
+                }
+                if args.count == 3, args[2] != .empty {
+                    let v = cv(2, i, j)
+                    if case .error(let e) = v { return e }
+                    guard let n = intFromScalar(v) else { return FormulaErrors.value }
+                    if n == 0 { return FormulaErrors.calc }
+                    c = n
+                }
+                guard r != nil || c != nil else { return FormulaErrors.value }
+                if let sd = srcDims {
+                    let rn = r.map { min(Int(min($0.magnitude, UInt(sd.rows))), sd.rows) } ?? sd.rows
+                    let cn = c.map { min(Int(min($0.magnitude, UInt(sd.cols))), sd.cols) } ?? sd.cols
+                    guard rn * cn <= 4_000_000 else { return FormulaErrors.calc }
+                }
+                return nil
+            case "DROP":
+                var r = 0, c = 0
+                if args.count >= 2, args[1] != .empty {
+                    let v = cv(1, i, j)
+                    if case .error(let e) = v { return e }
+                    guard let n = intFromScalar(v) else { return FormulaErrors.value }
+                    if n == 0 { return FormulaErrors.calc }
+                    if let sd = srcDims, n.magnitude >= UInt(sd.rows) { return FormulaErrors.calc }
+                    r = n
+                }
+                if args.count == 3, args[2] != .empty {
+                    let v = cv(2, i, j)
+                    if case .error(let e) = v { return e }
+                    guard let n = intFromScalar(v) else { return FormulaErrors.value }
+                    if n == 0 { return FormulaErrors.calc }
+                    if let sd = srcDims, n.magnitude >= UInt(sd.cols) { return FormulaErrors.calc }
+                    c = n
+                }
+                if let sd = srcDims, args.count > 1 {
+                    let rc = r >= 0 ? sd.rows - r : sd.rows + r
+                    let cc = c >= 0 ? sd.cols - c : sd.cols + c
+                    guard rc > 0, cc > 0, rc * cc <= 4_000_000 else { return FormulaErrors.calc }
+                }
+                return nil
+            case "CHOOSEROWS", "CHOOSECOLS":
+                let lim = name == "CHOOSEROWS" ? srcDims?.rows : srcDims?.cols
+                for k in 1..<args.count {
+                    let v = cv(k, i, j)
+                    if case .error(let e) = v { return e }
+                    guard let n = intFromScalar(v), n != 0 else { return FormulaErrors.value }
+                    if let lim, n.magnitude > UInt(lim) { return FormulaErrors.value }
+                }
+                if name == "CHOOSECOLS", let sd = srcDims, sd.rows * (args.count - 1) > 4_000_000 {
+                    return FormulaErrors.calc
+                }
+                return nil
+            default: // WRAPROWS / WRAPCOLS
+                let wv = cv(1, i, j)
+                if case .error(let e) = wv { return e }
+                guard let w = intFromScalar(wv), w >= 1 else { return FormulaErrors.value }
+                if args.count == 3, args[2] != .empty {
+                    let p = cv(2, i, j)
+                    if case .error(let e) = p { return e }
+                }
+                if let sd = srcDims {
+                    let n = sd.rows * sd.cols
+                    let groups = (n + w - 1) / w
+                    guard groups * w <= 4_000_000 else { return FormulaErrors.calc }
+                }
+                return nil
+            }
+        }
+        for i in 0..<shape.rows {
+            for j in 0..<shape.cols {
+                if let e = elementError(i, j) { return .scalar(.error(e)) }
+            }
+        }
         var out: [[CellValue]] = []
         var totalCells = 0
         for i in 0..<shape.rows {
@@ -3768,8 +4290,7 @@ struct FormulaEvaluator {
                 var elementArgs = args
                 for k in countIndices where k < args.count {
                     if let g = grids[k] {
-                        let gr = g.count, gc = g.first?.count ?? 0
-                        elementArgs[k] = literal(g[gr == 1 ? 0 : i][gc == 1 ? 0 : j])
+                        elementArgs[k] = literal(g.cell(g.rows == 1 ? 0 : i, g.cols == 1 ? 0 : j))
                     } else if let s = scalars[k] {
                         elementArgs[k] = literal(s)
                     }
@@ -3791,14 +4312,19 @@ struct FormulaEvaluator {
                     // Bốn hàm này không trả vô hướng không lỗi; giữ làm
                     // khối 1×1 phòng thủ thay vì nuốt mất giá trị.
                     totalCells += 1
-                    guard totalCells <= Self.maxElementwiseCells else {
+                    // M7 lat 431: tran tong khoi nang 4M o nhu tran
+                    // luoi grid()/materialize; loi phan tu da quet
+                    // truoc nen tran khong che loi (WRAPROWS toan cot
+                    // ra #VALUE! o phan tu trong, SEQUENCE/EXPAND
+                    // nang toan cot vuot tran ra #CALC!).
+                    guard totalCells <= 4_000_000 else {
                         return .scalar(.error(FormulaErrors.calc))
                     }
                     out.append([c])
                 case .array(let block):
                     guard !block.isEmpty, !(block.first?.isEmpty ?? true) else { continue }
                     totalCells += block.count * (block.first?.count ?? 0)
-                    guard totalCells <= Self.maxElementwiseCells else {
+                    guard totalCells <= 4_000_000 else {
                         return .scalar(.error(FormulaErrors.calc))
                     }
                     out.append(contentsOf: block)
@@ -3808,7 +4334,7 @@ struct FormulaEvaluator {
                         return .scalar(.error(FormulaErrors.value))
                     }
                     totalCells += block.count * (block.first?.count ?? 0)
-                    guard totalCells <= Self.maxElementwiseCells else {
+                    guard totalCells <= 4_000_000 else {
                         return .scalar(.error(FormulaErrors.calc))
                     }
                     out.append(contentsOf: block)
@@ -3921,14 +4447,19 @@ struct FormulaEvaluator {
                     // OFFSET không trả vô hướng không lỗi; giữ làm khối 1×1
                     // phòng thủ thay vì nuốt mất giá trị.
                     totalCells += 1
-                    guard totalCells <= Self.maxElementwiseCells else {
+                    // M7 lat 431: tran tong khoi nang 4M o nhu tran
+                    // luoi grid()/materialize; loi phan tu da quet
+                    // truoc nen tran khong che loi (WRAPROWS toan cot
+                    // ra #VALUE! o phan tu trong, SEQUENCE/EXPAND
+                    // nang toan cot vuot tran ra #CALC!).
+                    guard totalCells <= 8_388_608 else {
                         return .scalar(.error(FormulaErrors.calc))
                     }
                     out.append([c])
                 case .array(let block):
                     guard !block.isEmpty, !(block.first?.isEmpty ?? true) else { continue }
                     totalCells += block.count * (block.first?.count ?? 0)
-                    guard totalCells <= Self.maxElementwiseCells else {
+                    guard totalCells <= 8_388_608 else {
                         return .scalar(.error(FormulaErrors.calc))
                     }
                     out.append(contentsOf: block)
@@ -3938,7 +4469,7 @@ struct FormulaEvaluator {
                         return .scalar(.error(FormulaErrors.value))
                     }
                     totalCells += block.count * (block.first?.count ?? 0)
-                    guard totalCells <= Self.maxElementwiseCells else {
+                    guard totalCells <= 8_388_608 else {
                         return .scalar(.error(FormulaErrors.calc))
                     }
                     out.append(contentsOf: block)
@@ -6210,14 +6741,19 @@ struct FormulaEvaluator {
     /// hoặc vùng vượt giới hạn phần tử → #VALUE!.
     private func transpose(_ args: [FormulaExpr]) -> EvalValue {
         guard args.count == 1 else { return .scalar(.error(FormulaErrors.value)) }
-        guard let grid = materialize(eval(args[0])), let cols = grid.first?.count, cols > 0 else {
+        // M7 lat 431: kich thuoc LOGIC — TRANSPOSE(A:A) la 1x1048576.
+        let v0 = eval(args[0])
+        if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else {
             return .scalar(.error(FormulaErrors.value))
         }
-        var out: [[CellValue]] = Array(repeating: [], count: cols)
-        for j in 0..<cols {
+        guard lg.rows * lg.cols <= 4_000_000 else { return .scalar(.error(FormulaErrors.calc)) }
+        var out: [[CellValue]] = Array(repeating: [], count: lg.cols)
+        for j in 0..<lg.cols {
             var line: [CellValue] = []
-            line.reserveCapacity(grid.count)
-            for i in 0..<grid.count { line.append(grid[i][j]) }
+            line.reserveCapacity(lg.rows)
+            for i in 0..<lg.rows { line.append(lg.cell(i, j)) }
             out[j] = line
         }
         return .array(out)
@@ -6236,6 +6772,11 @@ struct FormulaEvaluator {
             nums[i] = n
         }
         let r0 = nums[0].rounded(.towardZero), c0 = nums[1].rounded(.towardZero)
+        // M7 lat 431: hang/cot = 0 la mang rong -> #CALC! nhu Excel
+        // (cung quy uoc TAKE 0/DROP het/FILTER rong); am -> #VALUE!.
+        // Khoa cu SEQUENCE(0) = #VALUE! (lat 340/407) duoc sua co
+        // chung cu, cau hoi P1 cho Windows xac nhan tren Excel that.
+        if r0 == 0 || c0 == 0 { return .scalar(.error(FormulaErrors.calc)) }
         guard r0 >= 1, c0 >= 1 else { return .scalar(.error(FormulaErrors.value)) }
         // M7 lat 426: SEQUENCE du mot cot (1048576 hang) hop le nhu Excel;
         // tran tong = chieu cao sheet giu khoa cu SEQUENCE(1000000,2)
@@ -6834,12 +7375,17 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let srcCols = grid.first?.count, srcCols > 0,
-              grid.allSatisfy({ $0.count == srcCols }) else {
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: kich thuoc nguon LOGIC — EXPAND(A:A,3) thu hep
+        // so voi 1048576 hang nen #VALUE!.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else {
             return .scalar(.error(FormulaErrors.value))
         }
-        let srcRows = grid.count
+        let srcRows = lg.rows, srcCols = lg.cols
         let rv = scalar(eval(args[1]))
         if case .error(let e) = rv { return .scalar(.error(e)) }
         guard let rows = intFromScalar(rv), rows >= 1 else {
@@ -6863,7 +7409,7 @@ struct FormulaEvaluator {
         guard rows >= srcRows, cols >= srcCols else {
             return .scalar(.error(FormulaErrors.value))
         }
-        guard Double(rows) * Double(cols) <= Double(Self.maxElementwiseCells) else {
+        guard Double(rows) * Double(cols) <= 4_000_000 else {
             return .scalar(.error(FormulaErrors.calc))
         }
         var out: [[CellValue]] = []
@@ -6872,7 +7418,7 @@ struct FormulaEvaluator {
             var line: [CellValue] = []
             line.reserveCapacity(cols)
             for j in 0..<cols {
-                line.append(i < srcRows && j < srcCols ? grid[i][j] : pad)
+                line.append(i < srcRows && j < srcCols ? lg.cell(i, j) : pad)
             }
             out.append(line)
         }
@@ -7765,8 +8311,15 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: kich thuoc logic day du (toan cot 1048576 hang)
+        // — sap luoi cat roi dem hang trong (o trong luon cuoi ca hai
+        // chieu nhu compareSortKey) toi kich thuoc logic.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
         var sortIndex = 1.0, sortOrder = 1.0, byCol = false
         // M7 lát 287: đối số bỏ trống (SORT(mảng,,,TRUE)) lấy mặc định như
         // Excel — trước đây .empty rơi vào number() → #VALUE!.
@@ -7789,17 +8342,42 @@ struct FormulaEvaluator {
         }
         guard sortOrder == 1 || sortOrder == -1 else { return bad }
         guard sortIndex == sortIndex.rounded(.towardZero), sortIndex >= 1 else { return bad }
-        var g = byCol ? Self.transposeGrid(grid) : grid
         let keyIdx = Int(sortIndex) - 1
-        guard keyIdx < (g.first?.count ?? 0) else { return bad }
         let ascending = sortOrder == 1
-        let sorted = g.enumerated().sorted { a, b in
+        if byCol {
+            // Sap theo cot: khoa la hang sortIndex; cot ngoai luoi cat
+            // la cot trong (khoa trong -> cuoi). Tran 4M o nhu cac ham
+            // dinh hinh khac.
+            guard keyIdx < lg.rows else { return bad }
+            guard lg.rows * lg.cols <= 4_000_000 else { return .scalar(.error(FormulaErrors.calc)) }
+            let cut = lg.cutGrid
+            var colsArr: [[CellValue]] = []
+            colsArr.reserveCapacity(lg.cols)
+            for j in 0..<lg.cols {
+                var col: [CellValue] = []
+                col.reserveCapacity(lg.rows)
+                for i in 0..<cut.count { col.append(cut[i][j]) }
+                if col.count < lg.rows { col += Array(repeating: .empty, count: lg.rows - col.count) }
+                colsArr.append(col)
+            }
+            let sortedCols = colsArr.enumerated().sorted { a, b in
+                let c = Self.compareSortKey(a.element[keyIdx], b.element[keyIdx], ascending: ascending)
+                return c != 0 ? c < 0 : a.offset < b.offset
+            }.map { $0.element }
+            var out: [[CellValue]] = []
+            out.reserveCapacity(lg.rows)
+            for i in 0..<lg.rows { out.append(sortedCols.map { $0[i] }) }
+            return .array(out)
+        }
+        guard keyIdx < lg.cols else { return bad }
+        var sorted = lg.cutGrid.enumerated().sorted { a, b in
             let c = Self.compareSortKey(a.element[keyIdx], b.element[keyIdx], ascending: ascending)
             return c != 0 ? c < 0 : a.offset < b.offset
         }.map { $0.element }
-        g = sorted
-        if byCol { g = Self.transposeGrid(g) }
-        return .array(g)
+        if sorted.count < lg.rows {
+            sorted += Array(repeating: lg.blankRow, count: lg.rows - sorted.count)
+        }
+        return .array(sorted)
     }
 
     /// FILTER(mảng, bao_gồm, [nếu_rỗng]): giữ hàng (bao_gồm là cột logic) hoặc giữ
@@ -7814,17 +8392,31 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
-        guard let inc = materialize(eval(args[1])), !inc.isEmpty,
-              let incCols = inc.first?.count, incCols > 0 else { return bad }
-        let rows = grid.count
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: hinh bao_gom doi chieu kich thuoc LOGIC (toan
+        // cot 1048576 hang) — truoc day materialize 4 toan cot
+        // (4194304 o) vuot tran 4M trong ngu canh ep mang nen
+        // SUM(FILTER(DI:DL,...)) ra #VALUE!; hang ngoai luoi cat co
+        // bao_gom trong = FALSE nen chi can quet hang cat.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
+        let incEval = eval(args[1])
+        guard let inc = logicalGrid(incEval, args[1]), inc.rows > 0, inc.cols > 0 else { return bad }
+        // M7 lat 431: doi chieu hinh bao_gom theo kich thuoc LOGIC
+        // suy tu cau truc bieu thuc (A:A>25 la 1048576 hang du luoi
+        // da tinh chi co hang cat); mang da tinh that (FILTER long)
+        // giu kich thuoc that nen lech hang van #VALUE!.
+        let incDims = logicalDims(of: args[1], incEval)
+        let cut = lg.cutGrid
         let byColumn: Bool
         var flags: [Bool] = []
-        if inc.count == rows, incCols == 1 {
+        if incDims.rows == lg.rows, incDims.cols == 1 {
             byColumn = false
-            for i in 0..<rows {
-                switch inc[i][0] {
+            for t in 0..<cut.count {
+                switch inc.cell(lg.logicalRowIndex(ofCutRow: t), 0) {
                 case .empty: flags.append(false)
                 case .bool(let b): flags.append(b)
                 // M7 lat 428: include so khac 0 la TRUE nhu Excel
@@ -7835,10 +8427,10 @@ struct FormulaEvaluator {
                 default: return bad
                 }
             }
-        } else if inc.count == 1, incCols == cols {
+        } else if incDims.rows == 1, incDims.cols == lg.cols {
             byColumn = true
-            for j in 0..<cols {
-                switch inc[0][j] {
+            for j in 0..<lg.cols {
+                switch inc.cell(0, j) {
                 case .empty: flags.append(false)
                 case .bool(let b): flags.append(b)
                 case .number(let d): flags.append(d != 0)
@@ -7849,13 +8441,17 @@ struct FormulaEvaluator {
         } else { return bad }
         var out: [[CellValue]] = []
         if byColumn {
-            let kept = (0..<cols).filter { flags[$0] }
-            for i in 0..<rows {
-                out.append(kept.map { grid[i][$0] })
+            let kept = (0..<lg.cols).filter { flags[$0] }
+            for i in 0..<cut.count {
+                out.append(kept.map { cut[i][$0] })
             }
             if kept.isEmpty { out = [] }
+            else if out.count < lg.rows {
+                out += Array(repeating: Array(repeating: .empty, count: kept.count),
+                             count: lg.rows - out.count)
+            }
         } else {
-            for i in 0..<rows where flags[i] { out.append(grid[i]) }
+            for i in 0..<cut.count where flags[i] { out.append(cut[i]) }
         }
         if out.isEmpty {
             if args.count == 3 {
@@ -7889,8 +8485,15 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: kich thuoc logic — hang/cot trong ngoai luoi
+        // cat la mot hang/cot trong phan biet (UNIQUE(A:A) gom o
+        // trong; chi-mot-lan dem ca hang trong logic).
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
         var byCol = false, exactlyOnce = false
         if args.count >= 2 {
             let bv = boolArg(args[1])
@@ -7902,31 +8505,68 @@ struct FormulaEvaluator {
             guard case .bool(let b) = bv else { return .scalar(bv) }
             exactlyOnce = b
         }
-        var g = byCol ? Self.transposeGrid(grid) : grid
+        let cut = lg.cutGrid
+        if byCol {
+            // Cot phan biet theo khoa cot tren hang cat (cot ngoai
+            // luoi cat la cot trong, da co trong cutGrid dem cot);
+            // ket qua giu du hang logic.
+            var counts: [String: Int] = [:]
+            var keys: [String] = []
+            keys.reserveCapacity(lg.cols)
+            for j in 0..<lg.cols {
+                let k = cut.map { Self.uniqueKey($0[j]) }.joined(separator: "\u{1F}")
+                keys.append(k)
+                counts[k, default: 0] += 1
+            }
+            var keptCols: [Int] = []
+            var seen: Set<String> = []
+            for j in 0..<lg.cols {
+                if exactlyOnce {
+                    if counts[keys[j]] == 1 { keptCols.append(j) }
+                } else if seen.insert(keys[j]).inserted {
+                    keptCols.append(j)
+                }
+            }
+            guard !keptCols.isEmpty else { return .scalar(.error(FormulaErrors.calc)) }
+            var out = cut.map { row in keptCols.map { row[$0] } }
+            if out.count < lg.rows {
+                out += Array(repeating: Array(repeating: .empty, count: keptCols.count),
+                             count: lg.rows - out.count)
+            }
+            return .array(out)
+        }
         var counts: [String: Int] = [:]
         var keys: [String] = []
-        keys.reserveCapacity(g.count)
-        for row in g {
+        keys.reserveCapacity(cut.count)
+        for row in cut {
             let k = row.map { Self.uniqueKey($0) }.joined(separator: "\u{1F}")
             keys.append(k)
             counts[k, default: 0] += 1
         }
+        let blankKey = lg.blankRow.map { Self.uniqueKey($0) }.joined(separator: "\u{1F}")
+        let padRows = lg.rows - cut.count
+        if padRows > 0 { counts[blankKey, default: 0] += padRows }
         var kept: [[CellValue]] = []
         var seen: Set<String> = []
-        for (i, row) in g.enumerated() {
+        for (i, row) in cut.enumerated() {
             if exactlyOnce {
                 if counts[keys[i]] == 1 { kept.append(row) }
             } else if seen.insert(keys[i]).inserted {
                 kept.append(row)
             }
         }
+        if padRows > 0, !seen.contains(blankKey) {
+            if exactlyOnce {
+                if counts[blankKey] == 1 { kept.append(lg.blankRow) }
+            } else {
+                kept.append(lg.blankRow)
+            }
+        }
         // M7 lát 246: không còn hạng nào (vd. chỉ-một-lần mà mọi hạng đều
         // lặp) → #CALC! như FILTER rỗng và như Excel; trước đây trả mảng
         // rỗng rồi bề mặt hóa thành #VALUE! sai.
         guard !kept.isEmpty else { return .scalar(.error(FormulaErrors.calc)) }
-        g = kept
-        if byCol { g = Self.transposeGrid(g) }
-        return .array(g)
+        return .array(kept)
     }
 
     /// SORTBY(mảng, theo_mảng1, [thứ_tự1=1], [theo_mảng2], [thứ_tự2], ...):
@@ -7948,16 +8588,31 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
-        let rows = grid.count
-        var keys: [(col: [CellValue], ascending: Bool)] = []
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: khoa doi chieu so hang LOGIC; sap hang cat theo
+        // khoa tai chi so logic cua hang, dem hang trong (khoa trong
+        // luon cuoi) toi kich thuoc logic.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
+        // M7 lat 431: khoa hang (1 x so cot logic) sap theo COT nhu
+        // Excel (SORTBY toan hang 51:51 theo khoa hang 54:54); khoa
+        // cot sap theo hang nhu cu; khoa 1x1 phat song hang so (khong
+        // doi thu tu); tron khoa hang + khoa cot -> #VALUE!.
+        var rowKeys: [(grid: LogicalGrid, ascending: Bool)] = []
+        var colKeys: [(grid: LogicalGrid, ascending: Bool)] = []
         var i = 1
         while i < args.count {
             let keyEval = eval(args[i])
             if case .scalar(.error(let e)) = keyEval { return .scalar(.error(e)) }
-            guard let keyGrid = materialize(keyEval), keyGrid.count == rows,
-                  let keyCols = keyGrid.first?.count, keyCols == 1 else { return bad }
+            let keyDims = logicalDims(of: args[i], keyEval)
+            guard let keyGrid = logicalGrid(keyEval, args[i]) else { return bad }
+            let isRowKey = keyDims.cols == 1 && keyDims.rows == lg.rows && !(keyDims.rows == 1 && lg.cols > 1)
+            let isColKey = keyDims.rows == 1 && keyDims.cols == lg.cols && keyDims.cols > 1
+            let isConstKey = keyDims.rows == 1 && keyDims.cols == 1
+            guard isRowKey || isColKey || isConstKey else { return bad }
             var ascending = true
             if i + 1 < args.count {
                 let v = scalar(eval(args[i + 1]))
@@ -7965,16 +8620,47 @@ struct FormulaEvaluator {
                 guard let n = number(v), n.isFinite, n == 1 || n == -1 else { return bad }
                 ascending = n == 1
             }
-            keys.append((keyGrid.map { $0[0] }, ascending))
+            if isColKey { colKeys.append((keyGrid, ascending)) }
+            else if isRowKey { rowKeys.append((keyGrid, ascending)) }
             i += 2
         }
-        let sorted = grid.enumerated().sorted { a, b in
-            for (key, ascending) in keys {
-                let c = Self.compareSortKey(key[a.offset], key[b.offset], ascending: ascending)
+        guard rowKeys.isEmpty || colKeys.isEmpty else { return bad }
+        if !colKeys.isEmpty {
+            guard lg.rows * lg.cols <= 4_000_000 else { return .scalar(.error(FormulaErrors.calc)) }
+            let cut = lg.cutGrid
+            var colsArr: [[CellValue]] = []
+            colsArr.reserveCapacity(lg.cols)
+            for j in 0..<lg.cols {
+                var col: [CellValue] = []
+                col.reserveCapacity(lg.rows)
+                for r in 0..<cut.count { col.append(cut[r][j]) }
+                if col.count < lg.rows { col += Array(repeating: .empty, count: lg.rows - col.count) }
+                colsArr.append(col)
+            }
+            let sortedCols = colsArr.enumerated().sorted { a, b in
+                for (key, ascending) in colKeys {
+                    let c = Self.compareSortKey(key.cell(0, a.offset), key.cell(0, b.offset), ascending: ascending)
+                    if c != 0 { return c < 0 }
+                }
+                return a.offset < b.offset
+            }.map { $0.element }
+            var out: [[CellValue]] = []
+            out.reserveCapacity(lg.rows)
+            for r in 0..<lg.rows { out.append(sortedCols.map { $0[r] }) }
+            return .array(out)
+        }
+        let cut = lg.cutGrid
+        var sorted = cut.enumerated().sorted { a, b in
+            let la = lg.logicalRowIndex(ofCutRow: a.offset), lb = lg.logicalRowIndex(ofCutRow: b.offset)
+            for (key, ascending) in rowKeys {
+                let c = Self.compareSortKey(key.cell(la, 0), key.cell(lb, 0), ascending: ascending)
                 if c != 0 { return c < 0 }
             }
             return a.offset < b.offset
         }.map { $0.element }
+        if sorted.count < lg.rows {
+            sorted += Array(repeating: lg.blankRow, count: lg.rows - sorted.count)
+        }
         return .array(sorted)
     }
 
@@ -8003,9 +8689,15 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
-        let rows = grid.count
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: kep chi so theo kich thuoc LOGIC — TAKE(A:A,-2)
+        // la hai hang cuoi trong, TAKE(A:A,6) du 6 hang.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
+        let rows = lg.rows, cols = lg.cols
         var r: Int? = nil, c: Int? = nil
         if args.count >= 2, args[1] != .empty {
             let rv = scalar(eval(args[1]))
@@ -8023,11 +8715,12 @@ struct FormulaEvaluator {
         }
         guard r != nil || c != nil else { return bad }
         let rn = min(abs(r ?? rows), rows), cn = min(abs(c ?? cols), cols)
+        guard rn * cn <= 4_000_000 else { return empty }
         let rowRange: Range<Int> = (r ?? rows) >= 0 ? 0..<rn : (rows - rn)..<rows
         let colRange: Range<Int> = (c ?? cols) >= 0 ? 0..<cn : (cols - cn)..<cols
         var out: [[CellValue]] = []
         out.reserveCapacity(rowRange.count)
-        for i in rowRange { out.append(Array(grid[i][colRange])) }
+        for i in rowRange { out.append(colRange.map { lg.cell(i, $0) }) }
         return .array(out)
     }
 
@@ -8045,9 +8738,15 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
-        let rows = grid.count
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: gioi han bo theo kich thuoc LOGIC — DROP(A:A,5)
+        // con 1048571 hang, DROP(A:A,1048576) moi #CALC!.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
+        let rows = lg.rows, cols = lg.cols
         var r = 0, c = 0
         if args.count >= 2, args[1] != .empty {
             let v = scalar(eval(args[1]))
@@ -8063,13 +8762,14 @@ struct FormulaEvaluator {
             if n == 0 || abs(n) >= cols { return empty }
             c = n
         }
-        if args.count == 1 { return .array(grid) }
+        if args.count == 1 { return .array(lg.paddedRows()) }
         let rowRange: Range<Int> = r >= 0 ? r..<rows : 0..<(rows + r)
         let colRange: Range<Int> = c >= 0 ? c..<cols : 0..<(cols + c)
         guard !rowRange.isEmpty, !colRange.isEmpty else { return empty }
+        guard rowRange.count * colRange.count <= 4_000_000 else { return empty }
         var out: [[CellValue]] = []
         out.reserveCapacity(rowRange.count)
-        for i in rowRange { out.append(Array(grid[i][colRange])) }
+        for i in rowRange { out.append(colRange.map { lg.cell(i, $0) }) }
         return .array(out)
     }
 
@@ -8084,16 +8784,22 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
-        let rows = grid.count
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: chi so theo so hang LOGIC — hang 6 cua toan cot
+        // la hang trong (0), hang 1048577 moi #VALUE!.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
+        let rows = lg.rows
         var out: [[CellValue]] = []
         out.reserveCapacity(args.count - 1)
         for k in 1..<args.count {
             let v = scalar(eval(args[k]))
             if case .error(let e) = v { return .scalar(.error(e)) }
             guard let n = intFromScalar(v), n != 0, abs(n) <= rows else { return bad }
-            out.append(grid[n > 0 ? n - 1 : rows + n])
+            out.append(lg.row(n > 0 ? n - 1 : rows + n))
         }
         return .array(out)
     }
@@ -8107,9 +8813,14 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
-        let rows = grid.count
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: chi so theo so cot LOGIC, ket qua du hang logic.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
+        let rows = lg.rows, cols = lg.cols
         var picked: [Int] = []
         picked.reserveCapacity(args.count - 1)
         for k in 1..<args.count {
@@ -8118,9 +8829,15 @@ struct FormulaEvaluator {
             guard let n = intFromScalar(v), n != 0, abs(n) <= cols else { return bad }
             picked.append(n > 0 ? n - 1 : cols + n)
         }
+        guard rows * picked.count <= 4_000_000 else { return .scalar(.error(FormulaErrors.calc)) }
+        let cut = lg.cutGrid
         var out: [[CellValue]] = []
         out.reserveCapacity(rows)
-        for i in 0..<rows { out.append(picked.map { grid[i][$0] }) }
+        for i in 0..<cut.count { out.append(picked.map { cut[i][$0] }) }
+        if out.count < rows {
+            out += Array(repeating: Array(repeating: .empty, count: picked.count),
+                         count: rows - out.count)
+        }
         return .array(out)
     }
 
@@ -8140,8 +8857,16 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: quet du o LOGIC (toan cot 1048576 o, toan hang
+        // 16384 o) — o trong ngoai luoi cat chi bi bo khi bo_qua yeu
+        // cau; tran 4M o logic nhu cac ham dinh hinh khac.
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
+        guard lg.rows * lg.cols <= 4_000_000 else { return .scalar(.error(FormulaErrors.calc)) }
         var ignore = 0
         if args.count >= 2, args[1] != .empty {
             let v = scalar(eval(args[1]))
@@ -8158,19 +8883,19 @@ struct FormulaEvaluator {
         }
         let dropBlank = (ignore & 1) == 1, dropError = (ignore & 2) == 2
         var flat: [CellValue] = []
-        flat.reserveCapacity(grid.count * cols)
+        flat.reserveCapacity(min(lg.rows * lg.cols, 1_000_000))
         func keep(_ c: CellValue) -> Bool {
             if dropBlank, case .empty = c { return false }
             if dropError, case .error = c { return false }
             return true
         }
         if byCol {
-            for j in 0..<cols {
-                for i in 0..<grid.count where keep(grid[i][j]) { flat.append(grid[i][j]) }
+            for j in 0..<lg.cols {
+                for i in 0..<lg.rows where keep(lg.cell(i, j)) { flat.append(lg.cell(i, j)) }
             }
         } else {
-            for i in 0..<grid.count {
-                for j in 0..<cols where keep(grid[i][j]) { flat.append(grid[i][j]) }
+            for i in 0..<lg.rows {
+                for j in 0..<lg.cols where keep(lg.cell(i, j)) { flat.append(lg.cell(i, j)) }
             }
         }
         guard !flat.isEmpty else { return .scalar(.error(FormulaErrors.calc)) }
@@ -8184,19 +8909,27 @@ struct FormulaEvaluator {
     private func stackArrays(_ args: [FormulaExpr], horizontal: Bool) -> EvalValue {
         let bad = EvalValue.scalar(.error(FormulaErrors.value))
         guard !args.isEmpty else { return bad }
-        var grids: [[[CellValue]]] = []
+        // M7 lat 431: kich thuoc LOGIC cua tung mang (HSTACK hai toan
+        // cot du 1048576 hang; VSTACK cong don hang logic); tran tong
+        // 4M o nhu tran luoi ep mang lat 429.
+        var grids: [LogicalGrid] = []
         grids.reserveCapacity(args.count)
         for a in args {
             let v = evalWholeArray(a)
             if case .scalar(let c) = v, case .error(let e) = c { return .scalar(.error(e)) }
-            guard let g = materialize(v), !g.isEmpty, (g.first?.count ?? 0) > 0 else { return bad }
+            if let uerr = dynamicUnionPartError(a) { return .scalar(.error(uerr)) }
+            guard let g = logicalGrid(v, a), g.rows > 0, g.cols > 0 else { return bad }
             grids.append(g)
         }
         let na = CellValue.error(FormulaErrors.na)
         if horizontal {
-            let rows = grids.map { $0.count }.max() ?? 0
-            let totalCols = grids.reduce(0) { $0 + ($1.first?.count ?? 0) }
-            guard rows * totalCols <= Self.maxElementwiseCells else {
+            let rows = grids.map { $0.rows }.max() ?? 0
+            let totalCols = grids.reduce(0) { $0 + $1.cols }
+            // M7 lat 431: tran 8.388.608 o — hai toan cot xep chong
+            // 2097152 hang x 2 cot = 4194304 o hop le nhu Excel
+            // (hang dem dung chung bo nho); tran 4M cu tra #CALC!
+            // thay vi dem #N/A lan.
+            guard rows * totalCols <= 8_388_608 else {
                 return .scalar(.error(FormulaErrors.calc))
             }
             var out: [[CellValue]] = []
@@ -8205,25 +8938,29 @@ struct FormulaEvaluator {
                 var line: [CellValue] = []
                 line.reserveCapacity(totalCols)
                 for g in grids {
-                    let cols = g.first?.count ?? 0
-                    if i < g.count { line.append(contentsOf: g[i]) }
-                    else { line.append(contentsOf: [CellValue](repeating: na, count: cols)) }
+                    if i < g.rows { line.append(contentsOf: g.row(i)) }
+                    else { line.append(contentsOf: [CellValue](repeating: na, count: g.cols)) }
                 }
                 out.append(line)
             }
             return .array(out)
         }
-        let cols = grids.map { $0.first?.count ?? 0 }.max() ?? 0
-        let totalRows = grids.reduce(0) { $0 + $1.count }
-        guard totalRows * cols <= Self.maxElementwiseCells else {
+        let cols = grids.map { $0.cols }.max() ?? 0
+        let totalRows = grids.reduce(0) { $0 + $1.rows }
+        guard totalRows * cols <= 8_388_608 else {
             return .scalar(.error(FormulaErrors.calc))
         }
         var out: [[CellValue]] = []
         out.reserveCapacity(totalRows)
         for g in grids {
-            let w = g.first?.count ?? 0
-            for line in g {
-                out.append(w == cols ? line : line + [CellValue](repeating: na, count: cols - w))
+            let cut = g.cutGrid
+            for line in cut {
+                out.append(g.cols == cols ? line : line + [CellValue](repeating: na, count: cols - g.cols))
+            }
+            if cut.count < g.rows {
+                let padRow = Array(repeating: .empty, count: g.cols)
+                    + [CellValue](repeating: na, count: cols - g.cols)
+                out += Array(repeating: padRow, count: g.rows - cut.count)
             }
         }
         return .array(out)
@@ -8308,11 +9045,20 @@ struct FormulaEvaluator {
         if case .scalar(let c) = v0, case .error(let e) = c { return .scalar(.error(e)) }
         // M7 lat 419: mang rong tu tham chieu cau truc 0 hang -> #CALC! nhu Excel.
         if isEmptyStructuredArrayInput(v0, args[0]) { return .scalar(.error(FormulaErrors.calc)) }
-        guard let grid = materialize(v0), !grid.isEmpty,
-              let cols = grid.first?.count, cols > 0 else { return bad }
-        let rows = grid.count
-        guard rows == 1 || cols == 1 else { return bad }
-        let flat = grid.flatMap { $0 }
+        // M7 lat 431: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!, cot/bang la #REF!) lan ca lan goi nhu Excel —
+        // hop nhat chua giao rong khong phai mang co o loi de sap
+        // xep/loc (tien le lat 418/430 + guong lat 422 tran).
+        if let uerr = dynamicUnionPartError(args[0]) { return .scalar(.error(uerr)) }
+        // M7 lat 431: vecto theo kich thuoc LOGIC (toan cot la vecto
+        // 1048576 o; o trong ngoai luoi cat di qua nhu o trong thuong,
+        // dem chi ap cho nhom cuoi thieu o logic).
+        guard let lg = logicalGrid(v0, args[0]), lg.rows > 0, lg.cols > 0 else { return bad }
+        guard lg.rows == 1 || lg.cols == 1 else { return bad }
+        guard lg.rows * lg.cols <= 4_000_000 else { return .scalar(.error(FormulaErrors.calc)) }
+        let flat: [CellValue] = lg.cols == 1
+            ? (0..<lg.rows).map { lg.cell($0, 0) }
+            : (0..<lg.cols).map { lg.cell(0, $0) }
         let wv = scalar(eval(args[1]))
         if case .error(let e) = wv { return .scalar(.error(e)) }
         guard let w = intFromScalar(wv), w >= 1 else { return bad }
@@ -8324,7 +9070,7 @@ struct FormulaEvaluator {
         }
         let n = flat.count
         let groups = (n + w - 1) / w
-        guard groups * w <= Self.maxElementwiseCells else {
+        guard groups * w <= 4_000_000 else {
             return .scalar(.error(FormulaErrors.calc))
         }
         if byRow {
@@ -8448,6 +9194,79 @@ struct FormulaEvaluator {
         let bad = EvalValue.scalar(.error(FormulaErrors.value))
         guard (2...6).contains(args.count) else { return bad }
         let rawText = eval(args[0])
+        // M7 lat 431: van ban la mang nhieu o (tran .array) hoac
+        // tham chieu toan cot/toan hang (DV:DV) o o thuong nang
+        // theo tung phan tu nhu Excel 365 — khoi tach cua tung o
+        // xep chong doc, khoi hep hon dem pad; truoc day scalar()
+        // tren .ref toan cot tra #VALUE! ca lan goi. Hop nhat/giao
+        // nhieu vung (.areas, va .ref giao co gioi han
+        // T5[Ma] Data!W2:W3) giu #VALUE! o o thuong nhu khoa lat
+        // 407/415 (scalar() tu choi .areas/.ref nhieu o); vung
+        // thuong co gioi han (Tbl[Ten] khoa lat 397) cung #VALUE!.
+        // Trong CSE giu duong scalar anh xa theo o nhu cu.
+        if arrayOrigin == nil {
+            let liftGrid: [[CellValue]]?
+            switch rawText {
+            case .array(let r):
+                liftGrid = r.count * (r.first?.count ?? 0) > 1 ? r : nil
+            case .ref(_, let range):
+                let spansSheet = (range.start.row == 1 && range.end.row == CellReference.maxRow)
+                    || (range.start.column == 1 && range.end.column == CellReference.maxColumn)
+                if spansSheet, let g = materialize(rawText), g.count * (g.first?.count ?? 0) > 1 {
+                    liftGrid = g
+                } else {
+                    liftGrid = nil
+                }
+            default:
+                liftGrid = nil
+            }
+            if let grid = liftGrid {
+                func literal(_ v: CellValue) -> FormulaExpr {
+                    switch v {
+                    case .number(let d): return .number(d)
+                    case .string(let s): return .string(s)
+                    case .bool(let b): return .bool(b)
+                    case .empty: return .emptyValue
+                    case .error(let e): return .error(e)
+                    }
+                }
+                var padCell: CellValue = .error(FormulaErrors.na)
+                if args.count == 6, args[5] != .empty {
+                    let pv = scalar(eval(args[5]))
+                    if case .error(let e) = pv { return .scalar(.error(e)) }
+                    padCell = pv
+                }
+                var blocks: [[[CellValue]]] = []
+                var totalCells = 0
+                for line in grid {
+                    for elem in line {
+                        var elementArgs = args
+                        elementArgs[0] = literal(elem)
+                        let block: [[CellValue]]
+                        switch textSplit(elementArgs) {
+                        case .array(let rows): block = rows
+                        case .scalar(let c): block = [[c]]
+                        default: block = [[.error(FormulaErrors.value)]]
+                        }
+                        totalCells += block.count * (block.first?.count ?? 0)
+                        guard totalCells <= 8_388_608 else {
+                            return .scalar(.error(FormulaErrors.calc))
+                        }
+                        blocks.append(block)
+                    }
+                }
+                let width = blocks.map { $0.first?.count ?? 0 }.max() ?? 0
+                guard width > 0 else { return bad }
+                var out: [[CellValue]] = []
+                for block in blocks {
+                    for row in block {
+                        out.append(row.count == width ? row
+                            : row + [CellValue](repeating: padCell, count: width - row.count))
+                    }
+                }
+                return .array(out)
+            }
+        }
         var tv = scalar(rawText)
         // M7 lat 413: van ban la luoi xep chong/mang nhieu o o o
         // thuong — scalar() che loi that o o dau luoi thanh #VALUE!
@@ -9345,15 +10164,34 @@ struct FormulaEvaluator {
         let (lam, lamErr) = lambdaFromArg(args[args.count - 1])
         if let e = lamErr { return .scalar(e) }
         guard let lam, lam.params.count == args.count - 1 else { return bad }
-        var grids: [[[CellValue]]] = []
+        // M7 lat 431: luoi LOGIC (toan cot 1048576 hang) thay
+        // materialize ep du — materialize trong ngu canh ep mang
+        // dung du 1048576 hang roi tran maxElementwiseCells 1M
+        // tra #CALC! cho MAP(A:A,...) hop le nhu Excel; tran
+        // 8.388.608 o nhu cac ham dinh hinh lat 431.
+        var grids: [LogicalGrid] = []
         grids.reserveCapacity(args.count - 1)
         for a in args.dropLast() {
             let v = eval(a)
             // M7 lat 384: mang la 3D thuong -> #VALUE! (cong plain3D).
             if isPlain3DBlocked(v, a) { return bad }
-            guard let g = materialize(v) else { return bad }
+            guard let g = logicalGrid(v, a) else {
+                // M7 lat 431: logicalGrid tra nil cho mang/hop nhat 0
+                // hang (hop nhat toan phan rong, vd. (T3[Gia],T3[Ten]))
+                // — mang rong -> #CALC! nhu Excel (khoa lat 395/418;
+                // materialize cu tra luoi [] roi guard duoi cho CALC).
+                // Nil vi luoi cat vuot tran 4M giu #VALUE! nhu cu.
+                switch v {
+                case .array(let rows), .areas(let rows, _):
+                    if rows.isEmpty || (rows.first?.count ?? 0) == 0 {
+                        return .scalar(.error(FormulaErrors.calc))
+                    }
+                default: break
+                }
+                return bad
+            }
             // M7 lát 395: mảng rỗng (0 hàng/0 cột) -> #CALC! như Excel.
-            guard !g.isEmpty, (g.first?.count ?? 0) > 0 else {
+            guard g.rows > 0, g.cols > 0 else {
                 return .scalar(.error(FormulaErrors.calc))
             }
             grids.append(g)
@@ -9363,11 +10201,30 @@ struct FormulaEvaluator {
         // trước đây trả #VALUE! toàn bộ. Hình kết quả là max theo
         // từng chiều; ô thiếu phần tử nhận #N/A làm giá trị vào
         // lambda như đệm mảng động.
-        let rows = grids.map { $0.count }.max() ?? 0
-        let cols = grids.map { $0.first?.count ?? 0 }.max() ?? 0
-        guard rows * cols <= Self.maxElementwiseCells else {
+        let rows = grids.map { $0.rows }.max() ?? 0
+        let cols = grids.map { $0.cols }.max() ?? 0
+        guard rows * cols <= 8_388_608 else {
             return .scalar(.error(FormulaErrors.calc))
         }
+        // M7 lat 431: hang duoi vung dung cua moi luoi deu trong —
+        // lambda thuan (than khong chua loi goi nao) cho cung mot
+        // ket qua tren bo gia tri toan trong, nho lai de MAP toan
+        // cot khong goi lambda 1048576 lan.
+        func bodyHasCall(_ e: FormulaExpr) -> Bool {
+            switch e {
+            case .call, .apply: return true
+            case .binary(_, let a, let b), .rangeOp(let a, let b), .spaceIntersect(let a, let b):
+                return bodyHasCall(a) || bodyHasCall(b)
+            case .unary(_, let a), .percent(let a), .intersect(let a), .spill(let a):
+                return bodyHasCall(a)
+            case .union(let parts):
+                return parts.contains(where: bodyHasCall)
+            default:
+                return false
+            }
+        }
+        let memoBlank = !bodyHasCall(lam.body)
+        var blankResult: CellValue? = nil
         var out: [[CellValue]] = []
         out.reserveCapacity(rows)
         for i in 0..<rows {
@@ -9375,14 +10232,23 @@ struct FormulaEvaluator {
             line.reserveCapacity(cols)
             for j in 0..<cols {
                 let vals = grids.map { g -> EvalValue in
-                    if i < g.count, j < (g.first?.count ?? 0) { return .scalar(g[i][j]) }
+                    if i < g.rows, j < g.cols { return .scalar(g.cell(i, j)) }
                     return .scalar(.error(FormulaErrors.na))
+                }
+                let allBlank = vals.allSatisfy { v in
+                    if case .scalar(.empty) = v { return true }
+                    return false
+                }
+                if allBlank, memoBlank, let c = blankResult {
+                    line.append(c)
+                    continue
                 }
                 // M7 lat 384: phan tu loi duoc dua vao lambda nhu gia tri
                 // (Excel: x*2 -> loi dung o do, IFERROR(x*2,0) -> 0);
                 // truoc day MAP tra loi ca lan goi khi gap phan tu loi.
                 let r = applyLambdaValues(params: lam.params, body: lam.body, captured: lam.captured, values: vals)
                 guard let c = singleCellValue(r) else { return .scalar(lambdaStructureError(r)) }
+                if allBlank, memoBlank { blankResult = c }
                 line.append(c)
             }
             out.append(line)

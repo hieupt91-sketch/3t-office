@@ -594,7 +594,19 @@ extension FormulaEvaluator {
         // M7 lat 427: grid() la ngu canh ep mang (SUMPRODUCT va ho
         // tong hop doc luoi) — ham vo huong trong bieu thuc nang
         // tren vung thuong nhu Excel.
-        let forcedValue = evalForced(e)
+        // M7 lat 431: nhanh IF/IFS/SWITCH/CHOOSE duoc chon la tham
+        // chieu mot vung (vd. database toan cot CW:DA qua IF) doc
+        // thang qua mo ta tham chieu nhu .ref — eval qua ifArray
+        // materialize du 1048576 hang x 5 cot vuot tran 4M thanh
+        // #VALUE! trong khi tham chieu truc tiep cat theo vung dung.
+        let forcedValue: EvalValue
+        if case .call(let fname, _) = e,
+           ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()),
+           let d = multiAreaDescriptor(of: e), case .single(let sh, let rg) = d {
+            forcedValue = .ref(sheet: sh, range: rg)
+        } else {
+            forcedValue = evalForced(e)
+        }
         switch forcedValue {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
