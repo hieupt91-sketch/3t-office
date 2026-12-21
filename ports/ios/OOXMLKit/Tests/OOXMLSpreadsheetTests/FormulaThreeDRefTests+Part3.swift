@@ -735,23 +735,23 @@ extension FormulaThreeDRefTests {
                   .number(0.8427007929497149), .error("#DIV/0!"), .number(0.8427007929497149), .number(0.9999999845827421)],
                  "CSE ERF luoi giao hop nhat U5 e 8x2 (lat 359)")
         XCTAssertEqual(cse(e, "=IMREAL(\(u5))", "G1:H8"),
-                       [.number(1), .error("#NUM!"), .error("#NUM!"), .error("#NUM!"),
-                        .number(10), .error("#NUM!"), .error("#N/A"), .error("#NUM!"),
+                       [.number(1), .number(0), .error("#NUM!"), .number(0),
+                        .number(10), .number(0), .error("#N/A"), .number(0),
                         .number(1), .error("#DIV/0!"), .number(1), .number(4),
                         .number(1), .error("#DIV/0!"), .number(1), .number(4)],
-                       "PROBE CSE IMREAL luoi giao hop nhat U5 e 8x2 (lat 359)")
+                       "PROBE CSE IMREAL luoi giao hop nhat U5 e 8x2 (lat 430 sua khoa lat 359: o trong ep so phuc 0 nhu Excel, chu t van #NUM!)")
         XCTAssertEqual(cse(e, "=IMSUB(\(u5),\"1\")", "G1:H8"),
-                       [.string("0"), .error("#NUM!"), .error("#NUM!"), .error("#NUM!"),
-                        .string("9"), .error("#NUM!"), .error("#N/A"), .error("#NUM!"),
+                       [.string("0"), .string("-1"), .error("#NUM!"), .string("-1"),
+                        .string("9"), .string("-1"), .error("#N/A"), .string("-1"),
                         .string("0"), .error("#DIV/0!"), .string("0"), .string("3"),
                         .string("0"), .error("#DIV/0!"), .string("0"), .string("3")],
-                       "PROBE CSE IMSUB luoi giao hop nhat U5 e 8x2 - '1' (lat 359)")
+                       "PROBE CSE IMSUB luoi giao hop nhat U5 e 8x2 - '1' (lat 430 sua khoa lat 359)")
         XCTAssertEqual(cse(e, "=IMDIV(\(u5),2)", "G1:H8"),
-                       [.string("0.5"), .error("#NUM!"), .error("#NUM!"), .error("#NUM!"),
-                        .string("5"), .error("#NUM!"), .error("#N/A"), .error("#NUM!"),
+                       [.string("0.5"), .string("0"), .error("#NUM!"), .string("0"),
+                        .string("5"), .string("0"), .error("#N/A"), .string("0"),
                         .string("0.5"), .error("#DIV/0!"), .string("0.5"), .string("2"),
                         .string("0.5"), .error("#DIV/0!"), .string("0.5"), .string("2")],
-                       "PROBE CSE IMDIV luoi giao hop nhat U5 e 8x2 / 2 (lat 359)")
+                       "PROBE CSE IMDIV luoi giao hop nhat U5 e 8x2 / 2 (lat 430 sua khoa lat 359)")
         XCTAssertEqual(cse(e, "=IMSUM(\(u5))", "G1:H2"),
                        [.error("#NUM!"), .error("#NUM!"), .error("#NUM!"), .error("#NUM!")],
                        "PROBE CSE IMSUM giao hop nhat U5 e = [#NUM! x4] ('t' trong luoi, lat 359)")
@@ -10432,8 +10432,8 @@ extension FormulaThreeDRefTests {
         nearGridRel(b, "=IMABS(\(cz))", "G1:H14", [.number(1.4142135623730951), .number(0.0), .number(2.8284271247461903), .number(0.0), .number(4.242640687119286), .number(0.0), .number(14.142135623730951), .number(0.0), .number(28.284271247461902), .number(0.0), .number(1.4142135623730951), .number(0.0), .number(2.8284271247461903), .number(0.0), .number(141.4213562373095), .number(0.0), .number(155.56349186104046), .number(0.0), .number(169.7056274847714), .number(0.0), .number(282.842712474619), .number(0.0), .number(296.98484809834997), .number(0.0), .number(424.26406871192853), .number(438.4062043356595), .number(452.54833995939043), .number(466.6904755831214)], "CSE IMABS CZ")
         nearGridRel(b, "=IMARGUMENT(\(cz))", "G1:H14", [.number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .error("#DIV/0!"), .number(0.7853981633974483), .number(0.7853981633974483), .number(0.7853981633974483), .number(0.7853981633974483)], "CSE IMARGUMENT CZ")
         XCTAssertEqual(cse(b, "=IMCONJUGATE(\(cz))", "G1:H14"), [.string("1-i"), .string("0"), .string("2-2i"), .string("0"), .string("3-3i"), .string("0"), .string("10-10i"), .string("0"), .string("20-20i"), .string("0"), .string("1-i"), .string("0"), .string("2-2i"), .string("0"), .string("100-100i"), .string("0"), .string("110-110i"), .string("0"), .string("120-120i"), .string("0"), .string("200-200i"), .string("0"), .string("210-210i"), .string("0"), .string("300-300i"), .string("310-310i"), .string("320-320i"), .string("330-330i")], "PROBE CSE IMCONJUGATE CZ (lat 378)")
-        XCTAssertEqual(cse(b, "=IMREAL(\(p1))", "G1:H14"), [.number(1.0), .error("#NUM!"), .number(2.0), .error("#NUM!"), .number(3.0), .error("#NUM!"), .number(10.0), .error("#NUM!"), .number(20.0), .error("#NUM!"), .number(1.0), .error("#NUM!"), .number(2.0), .error("#NUM!"), .number(100.0), .error("#NUM!"), .number(110.0), .error("#NUM!"), .number(120.0), .error("#NUM!"), .number(200.0), .error("#NUM!"), .number(210.0), .error("#NUM!"), .number(300.0), .number(310.0), .number(320.0), .number(330.0)], "PROBE CSE IMREAL P1 dem #NUM! (lat 378)")
-        XCTAssertEqual(cse(b, "=IMABS(\(p1))", "G1:H14"), [.number(1.0), .error("#NUM!"), .number(2.0), .error("#NUM!"), .number(3.0), .error("#NUM!"), .number(10.0), .error("#NUM!"), .number(20.0), .error("#NUM!"), .number(1.0), .error("#NUM!"), .number(2.0), .error("#NUM!"), .number(100.0), .error("#NUM!"), .number(110.0), .error("#NUM!"), .number(120.0), .error("#NUM!"), .number(200.0), .error("#NUM!"), .number(210.0), .error("#NUM!"), .number(300.0), .number(310.0), .number(320.0), .number(330.0)], "PROBE CSE IMABS P1 dem #NUM! (lat 378)")
+        XCTAssertEqual(cse(b, "=IMREAL(\(p1))", "G1:H14"), [.number(1.0), .number(0.0), .number(2.0), .number(0.0), .number(3.0), .number(0.0), .number(10.0), .number(0.0), .number(20.0), .number(0.0), .number(1.0), .number(0.0), .number(2.0), .number(0.0), .number(100.0), .number(0.0), .number(110.0), .number(0.0), .number(120.0), .number(0.0), .number(200.0), .number(0.0), .number(210.0), .number(0.0), .number(300.0), .number(310.0), .number(320.0), .number(330.0)], "PROBE CSE IMREAL P1 dem ep 0 (lat 430 sua khoa lat 378: o trong ep so phuc 0 nhu Excel)")
+        XCTAssertEqual(cse(b, "=IMABS(\(p1))", "G1:H14"), [.number(1.0), .number(0.0), .number(2.0), .number(0.0), .number(3.0), .number(0.0), .number(10.0), .number(0.0), .number(20.0), .number(0.0), .number(1.0), .number(0.0), .number(2.0), .number(0.0), .number(100.0), .number(0.0), .number(110.0), .number(0.0), .number(120.0), .number(0.0), .number(200.0), .number(0.0), .number(210.0), .number(0.0), .number(300.0), .number(310.0), .number(320.0), .number(330.0)], "PROBE CSE IMABS P1 dem ep 0 (lat 430 sua khoa lat 378: o trong ep so phuc 0 nhu Excel)")
         XCTAssertEqual(calc(b, "=IMABS(\(p1))"), .number(1), "PROBE IMABS P1 o thuong (lat 378)")
         XCTAssertEqual(calc(b, "=IMREAL(\(cz))"), .number(1), "PROBE IMREAL CZ o thuong (lat 378)")
         XCTAssertEqual(calc(b, "=IMREAL(S1:S3!A1)"), .error("#VALUE!"), "PROBE IMREAL 3D thuong #VALUE! (lat 378)")
@@ -10444,11 +10444,11 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(e, "=INDEX(IMREAL(\(p1e)),5,1)"), .error("#N/A"), "PROBE IMREAL P1e #N/A (lat 378)")
         XCTAssertEqual(calc(e, "=INDEX(IMREAL(\(p1e)),6,2)"), .error("#DIV/0!"), "PROBE IMREAL P1e #DIV/0! (lat 378)")
         XCTAssertEqual(calc(e, "=INDEX(IMREAL(\(p1e)),7,1)"), .number(1), "PROBE IMREAL P1e TRUE ep 1 (lat 378)")
-        XCTAssertEqual(calc(e, "=INDEX(IMREAL(\(p1e)),1,2)"), .error("#NUM!"), "PROBE IMREAL P1e dem #NUM! (lat 378)")
+        XCTAssertEqual(calc(e, "=INDEX(IMREAL(\(p1e)),1,2)"), .number(0), "PROBE IMREAL P1e dem ep 0 (lat 430 sua khoa lat 378)")
         XCTAssertEqual(calc(e, "=INDEX(IMABS(\(p1e)),7,1)"), .number(1), "PROBE IMABS P1e TRUE (lat 378)")
         XCTAssertEqual(calc(b, "=SUM(IMREAL(\(cz)))"), .number(2039), "PROBE SUM IMREAL CZ (lat 378)")
         XCTAssertEqual(calc(b, "=SUM(IMAGINARY(\(cz)))"), .number(2039), "PROBE SUM IMAGINARY CZ (lat 378)")
-        XCTAssertEqual(calc(b, "=COUNT(IMREAL(\(p1)))"), .number(16), "PROBE COUNT IMREAL P1 bo o loi (lat 378)")
+        XCTAssertEqual(calc(b, "=COUNT(IMREAL(\(p1)))"), .number(28), "PROBE COUNT IMREAL P1 dem ep 0 (lat 430 sua khoa lat 378)")
         XCTAssertEqual(calc(b, "=SUM(IFERROR(IMREAL(\(p1)),0))"), .number(2039), "PROBE SUM IFERROR IMREAL P1 (lat 378)")
         XCTAssertEqual(calc(b, "=INDEX(IMREAL(\(cz)),13,2)"), .number(310), "PROBE INDEX IMREAL CZ 13,2 (lat 378)")
         // (c) Ham IM sieu viet tren CZ (trich IMREAL/IMAGINARY, ky vong cmath).
@@ -10575,7 +10575,7 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(b, "=INDEX(IMDIV(\(cz),\(cz)),1,2)"), .error("#NUM!"), "PROBE IMDIV 0/0 #NUM! (lat 378)")
         XCTAssertEqual(calc(b, "=INDEX(IMSUB(\(cz),\(cz)),3,1)"), .string("0"), "PROBE IMSUB CZ CZ (lat 378)")
         XCTAssertEqual(calc(b, "=INDEX(IMSUB(\(cz),\(cz)),1,2)"), .string("0"), "PROBE IMSUB 0-0 (lat 378)")
-        XCTAssertEqual(cse(b, "=IMSUB(\(p1),\(p1))", "G1:H14"), [.string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!"), .string("0"), .string("0"), .string("0"), .string("0")], "PROBE CSE IMSUB P1 P1 dem #NUM! (lat 378)")
+        XCTAssertEqual(cse(b, "=IMSUB(\(p1),\(p1))", "G1:H14"), [.string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0"), .string("0")], "PROBE CSE IMSUB P1 P1 dem 0-0 (lat 430 sua khoa lat 378: o trong ep so phuc 0)")
         XCTAssertEqual(calc(b, "=INDEX(IMDIV(\(p1),0),1,1)"), .error("#NUM!"), "PROBE IMDIV chia 0 #NUM! (lat 378)")
         XCTAssertEqual(calc(b, "=IMSUB(\(p1),\(p3))"), .error("#VALUE!"), "PROBE IMSUB lech hinh #VALUE! (lat 378)")
         XCTAssertEqual(calc(b, "=IMDIV(\(cz),\(p3))"), .error("#VALUE!"), "PROBE IMDIV lech hinh #VALUE! (lat 378)")
@@ -15651,7 +15651,10 @@ extension FormulaThreeDRefTests {
         //   đường vô hướng ánh xạ theo ô — cùng lưới, ô CSE thừa
         //   ngoài lưới → #N/A. Ô đệm là `.emptyValue` (lát 380):
         //   COMPLEX qua `nm()` → 0 ("0"/"i"/"1"), họ IM qua `cx()`
-        //   → `parseComplex("")` nil → #NUM! tại phần tử đó; lỗi
+        //   → ô trống ép số phức 0 (lát 430 sửa: trước đây
+        //   `parseComplex("")` nil → #NUM!; Excel ép ô trống thành
+        //   0 nên IMREAL(ô trống) = 0, IMARGUMENT(ô trống) =
+        //   #DIV/0! — chờ Windows đo Excel thật qua phiếu P1); lỗi
         //   giữ nguyên; chữ không phải số phức → #NUM! (cx), riêng
         //   COMPLEX chữ → #VALUE! qua nm; TRUE → 1 cả hai đường.
         //   Tham chiếu 3D thường không nâng (cổng plain3D lát 377)
@@ -15858,12 +15861,12 @@ extension FormulaThreeDRefTests {
                  "CSE IMARGUMENT CZ2 dem 0 #DIV/0!")
         XCTAssertEqual(cse(e, "=IMREAL(\(u2))", "G1:H5"),
                        [.number(1), .number(10), .number(2), .number(20), .number(3),
-                        .number(30), .number(5), .error("#NUM!"), .number(6), .error("#NUM!")],
-                       "PROBE CSE IMREAL U2 dem #NUM! (lat 390)")
+                        .number(30), .number(5), .number(0), .number(6), .number(0)],
+                       "PROBE CSE IMREAL U2 dem ep 0 (lat 430 sua khoa lat 390: o trong ep so phuc 0 nhu Excel)")
         XCTAssertEqual(cse(e, "=IMABS(\(u2))", "G1:H5"),
                        [.number(1), .number(10), .number(2), .number(20), .number(3),
-                        .number(30), .number(5), .error("#NUM!"), .number(6), .error("#NUM!")],
-                       "PROBE CSE IMABS U2 dem #NUM! (lat 390)")
+                        .number(30), .number(5), .number(0), .number(6), .number(0)],
+                       "PROBE CSE IMABS U2 dem ep 0 (lat 430 sua khoa lat 390)")
         XCTAssertEqual(cse(e, "=IMREAL(\(cg))", "G1:G6"),
                        [.number(3), .number(-1), .number(5), .number(0), .number(2), .number(0)],
                        "PROBE CSE IMREAL CG (lat 390)")
@@ -15887,8 +15890,8 @@ extension FormulaThreeDRefTests {
                         .error("#DIV/0!"), .number(3)],
                        "PROBE CSE IMREAL U6 chu TRUE loi (lat 390)")
         XCTAssertEqual(cse(e, "=IMREAL(\(u7))", "G1:G4"),
-                       [.error("#NUM!"), .error("#NUM!"), .error("#NUM!"), .error("#NUM!")],
-                       "PROBE CSE IMREAL U7 rong #NUM! (lat 390)")
+                       [.number(0), .number(0), .number(0), .number(0)],
+                       "PROBE CSE IMREAL U7 rong ep 0 (lat 430 sua khoa lat 390)")
         XCTAssertEqual(calc(e, "=IMABS(\(u1))"), .number(1), "PROBE IMABS U1 o thuong (lat 390)")
         XCTAssertEqual(calc(e, "=IMREAL(\(cz1))"), .number(1), "PROBE IMREAL CZ1 o thuong (lat 390)")
         XCTAssertEqual(calc(e, "=IMREAL(S1:S3!A1)"), .error("#VALUE!"), "PROBE IMREAL 3D thuong #VALUE! (lat 390)")
@@ -15903,11 +15906,11 @@ extension FormulaThreeDRefTests {
                        "PROBE CSE IMREAL CZ1 thua o #N/A (lat 390)")
         XCTAssertEqual(calc(e, "=SUM(IMREAL(\(cz1)))"), .number(28), "PROBE SUM IMREAL CZ1 (lat 390)")
         XCTAssertEqual(calc(e, "=SUM(IMAGINARY(\(cz1)))"), .number(28), "PROBE SUM IMAGINARY CZ1 (lat 390)")
-        XCTAssertEqual(calc(e, "=SUM(IMREAL(\(u2)))"), .error("#NUM!"), "PROBE SUM IMREAL U2 dem #NUM! (lat 390)")
-        XCTAssertEqual(calc(e, "=COUNT(IMREAL(\(u2)))"), .number(8), "PROBE COUNT IMREAL U2 bo o loi (lat 390)")
+        XCTAssertEqual(calc(e, "=SUM(IMREAL(\(u2)))"), .number(77), "PROBE SUM IMREAL U2 dem ep 0 (lat 430 sua khoa lat 390)")
+        XCTAssertEqual(calc(e, "=COUNT(IMREAL(\(u2)))"), .number(10), "PROBE COUNT IMREAL U2 dem ep 0 (lat 430 sua khoa lat 390)")
         XCTAssertEqual(calc(e, "=SUM(IFERROR(IMREAL(\(u2)),0))"), .number(77), "PROBE SUM IFERROR IMREAL U2 (lat 390)")
         XCTAssertEqual(calc(e, "=INDEX(IMREAL(\(cz2)),4,2)"), .number(0), "PROBE INDEX IMREAL CZ2 4,2 chu 0 (lat 390)")
-        XCTAssertEqual(calc(e, "=INDEX(IMREAL(\(u2)),4,2)"), .error("#NUM!"), "PROBE INDEX IMREAL U2 4,2 dem #NUM! (lat 390)")
+        XCTAssertEqual(calc(e, "=INDEX(IMREAL(\(u2)),4,2)"), .number(0), "PROBE INDEX IMREAL U2 4,2 dem ep 0 (lat 430 sua khoa lat 390)")
         nearRel("=SUM(IMABS(\(cz1)))", 39.59797974644666, "SUM IMABS CZ1")
         nearRel("=SUM(IMABS(\(cz2)))", 108.89444430272832, "SUM IMABS CZ2")
         XCTAssertEqual(calc(e, "=IMARGUMENT(0)"), .error("#DIV/0!"), "PROBE IMARGUMENT 0 #DIV/0! (lat 390)")
@@ -16122,11 +16125,11 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(e, "=INDEX(IMSUB(\(cz2),\(cz2)),4,2)"), .string("0"), "PROBE IMSUB 0-0 (lat 390)")
         XCTAssertEqual(cse(e, "=IMSUB(\(u2),\(u2))", "G1:H5"),
                        [.string("0"), .string("0"), .string("0"), .string("0"), .string("0"),
-                        .string("0"), .string("0"), .error("#NUM!"), .string("0"), .error("#NUM!")],
-                       "PROBE CSE IMSUB U2 U2 dem #NUM! (lat 390)")
+                        .string("0"), .string("0"), .string("0"), .string("0"), .string("0")],
+                       "PROBE CSE IMSUB U2 U2 dem 0-0 (lat 430 sua khoa lat 390)")
         XCTAssertEqual(cse(e, "=IMSUB(\(u7),\(u7))", "G1:G4"),
-                       [.error("#NUM!"), .error("#NUM!"), .error("#NUM!"), .error("#NUM!")],
-                       "PROBE CSE IMSUB U7 U7 rong #NUM! (lat 390)")
+                       [.string("0"), .string("0"), .string("0"), .string("0")],
+                       "PROBE CSE IMSUB U7 U7 rong 0-0 (lat 430 sua khoa lat 390)")
         XCTAssertEqual(calc(e, "=INDEX(IMDIV(\(u1),0),1,1)"), .error("#NUM!"), "PROBE IMDIV chia 0 #NUM! (lat 390)")
         XCTAssertEqual(calc(e, "=IMSUB(\(u1),\(u2))"), .error("#VALUE!"), "PROBE IMSUB lech hinh #VALUE! (lat 390)")
         XCTAssertEqual(calc(e, "=IMDIV(\(cz1),\(u2))"), .error("#VALUE!"), "PROBE IMDIV lech hinh #VALUE! (lat 390)")
