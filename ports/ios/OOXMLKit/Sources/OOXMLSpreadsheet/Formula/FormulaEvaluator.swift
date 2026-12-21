@@ -1943,6 +1943,32 @@ struct FormulaEvaluator {
         return .areas(out, plain3D: plain3D)
     }
 
+    /// M7 lat 430: loi THAM CHIEU cua mot phan hop nhat (giao rong
+    /// #NULL!, cot/bang la #REF!...) — cung dieu kien dong gop o loi
+    /// cua unionValue lat 413 (phan tham chieu tra loi vo huong,
+    /// khong phai tran/3D, vi phan tran/3D da lan loi vo huong o
+    /// unionValue). pairedNumbers dung de lan loi nay truoc kiem
+    /// lech kich thuoc #N/A (tien le MDETERM lat 418).
+    func unionPartReferenceError(_ e: FormulaExpr) -> String? {
+        switch e {
+        case .union(let parts):
+            for p in parts {
+                if let err = unionPartReferenceError(p) { return err }
+                let v = eval(p)
+                if case .scalar(let c) = v, p.isReference, case .error(let code) = c,
+                   code != FormulaErrors.spill, !unionPartIsSpillOr3D(p) {
+                    return code
+                }
+            }
+            return nil
+        case .name(let n):
+            if let expr = context.definedNameExpr(n) { return unionPartReferenceError(expr) }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     /// Phần hợp nhất có phải tham chiếu tràn hay 3D thường không (M7
     /// lat 413): mô tả chứa `.spill3D` hay `.multi` nhiều sheet (kể
     /// cả qua tên/LET/nhánh IF-CHOOSE mà `referenceDescriptor` theo
@@ -4398,7 +4424,12 @@ struct FormulaEvaluator {
             }
         }
         guard anyGrid else { return nil }
-        guard rows * cols <= Self.maxElementwiseCells else {
+        // M7 lat 430: trong ngu canh ep mang ngoai CSE tran nang la
+        // 4M nhu materialize/unionValue (lat 428/429) — luoi toan cot
+        // 1048576 o qua liftValueArgs (IMDIV(COMPLEX(A:A,A:A),0) trong
+        // INDEX) truoc day vut tran 1M thanh #VALUE! thay #NUM!.
+        let liftCap = (arrayForcedDepth > 0 && position == nil) ? 4_000_000 : Self.maxElementwiseCells
+        guard rows * cols <= liftCap else {
             return .scalar(.error(FormulaErrors.value))
         }
         var out: [[CellValue]] = []

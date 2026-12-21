@@ -594,7 +594,8 @@ extension FormulaEvaluator {
         // M7 lat 427: grid() la ngu canh ep mang (SUMPRODUCT va ho
         // tong hop doc luoi) — ham vo huong trong bieu thuc nang
         // tren vung thuong nhu Excel.
-        switch evalForced(e) {
+        let forcedValue = evalForced(e)
+        switch forcedValue {
         case .scalar(let v):
             if case .error = v { throw Abort(value: v) }
             return Grid(sheet: nil, origin: nil, rows: [[v]])
@@ -615,6 +616,30 @@ extension FormulaEvaluator {
                 else if case .spaceIntersect = e { isWindow = multiAreaDescriptor(of: e) != nil }
                 else { isWindow = spillWindow(of: e) != nil || threeDSpillWindows(of: e) != nil }
                 guard isWindow else { throw fail(FormulaErrors.value) }
+            }
+            // M7 lat 430: luoi xep chong (.areas tu 3D/hop nhat toan
+            // cot) tren 1M o cat hang trong o duoi nhu duong .ref
+            // lat 427 cat theo vung dung + 1 — o trong sau du lieu
+            // cuoi khong doi ket qua doc luoi, nhung giu nguyen thi
+            // SERIESSUM 3D toan cot day luy thua 2^i toi tran
+            // (#NUM!) trong khi toan cot don le (duong .ref da cat)
+            // cho 1290. Chi cat hang duoi (duoi phang theo thu tu
+            // doc): vi tri he so/o trong vung du lieu giu nguyen
+            // (Data2 co du lieu o hang 3 van o chi so 1048578 nhu
+            // Excel xep chong day du); khong cat cot (o trong giua
+            // cac hang dau van la vi tri he so). Mang thuong (.array,
+            // vd. nhanh IF toan cot) khong cat — ghep cap lat 429
+            // dem o trong cho phia .ref bi cat. logicalCount giu so
+            // o truoc cat cho ghep cap.
+            if case .areas = forcedValue {
+                let cellCount = rows.reduce(0) { $0 + $1.count }
+                if cellCount > 1_000_000 {
+                    var trimmed = rows
+                    while trimmed.count > 1, let last = trimmed.last, last.allSatisfy({ $0 == .empty }) {
+                        trimmed.removeLast()
+                    }
+                    return Grid(sheet: nil, origin: nil, rows: trimmed, logicalCount: cellCount)
+                }
             }
             return Grid(sheet: nil, origin: nil, rows: rows)
         case .ref(let sh, let r):
@@ -8804,6 +8829,10 @@ extension FormulaEvaluator {
     private func cx(_ e: FormulaExpr) throws -> Complex {
         let v = try sc(e)
         if case .bool(let b) = v { return (b ? 1 : 0, 0) }
+        // M7 lat 430: o trong ep so phuc 0 nhu moi ham so hoc Excel
+        // (IMREAL(o trong) = 0, IMARGUMENT(o trong) = #DIV/0!); truoc
+        // day text(.empty) = "" khong parse duoc nen ra #NUM!.
+        if case .empty = v { return (0, 0) }
         guard let z = parseComplex(FormulaEvaluator.text(v)) else { throw fail(FormulaErrors.num) }
         return z
     }
@@ -9403,8 +9432,22 @@ extension FormulaEvaluator {
     private func sumX2(_ a: [FormulaExpr], _ kind: SumX2Kind) throws -> CellValue {
         try need(a, 2...2)
         let xg = try grid(a[0]), yg = try grid(a[1])
-        let xv = xg.flat, yv = yg.flat
-        guard xv.count == yv.count else { throw fail(FormulaErrors.na) }
+        var xv = xg.flat, yv = yg.flat
+        // M7 lat 430: cung quy uoc pairedNumbers — loi tham chieu cua
+        // phan hop nhat (giao rong #NULL!) lan truoc kiem lech kich
+        // thuoc, va hai phia cung so o logic thi dem o trong cho
+        // phia bi cat (cat canh sheet lat 427/429, cat hang trong
+        // duoi cua luoi xep chong lat 430); khac so o logic van
+        // #N/A. Truoc day dem so o phang nen SUMXMY2 tren hop nhat
+        // toan cot chua giao rong ra #N/A thay #NULL! (khoa lat 429).
+        if let e = unionPartReferenceError(a[0]) ?? unionPartReferenceError(a[1]) {
+            throw fail(e)
+        }
+        if xv.count != yv.count {
+            guard xg.logicalFlatCount == yg.logicalFlatCount else { throw fail(FormulaErrors.na) }
+            if xv.count < yv.count { xv += [CellValue](repeating: .empty, count: yv.count - xv.count) }
+            else { yv += [CellValue](repeating: .empty, count: xv.count - yv.count) }
+        }
         func isNum(_ v: CellValue) -> Bool { if case .number = v { return true }; return false }
         // M7 lát 238: cửa sổ qua tên LAMBDA cũng là tham chiếu vùng — cặp
         // có ô chữ/rỗng bị bỏ như vùng thường (như pairedNumbers); trước
@@ -11160,17 +11203,26 @@ extension FormulaEvaluator {
     private func pairedNumbers(_ yExpr: FormulaExpr, _ xExpr: FormulaExpr) throws -> ([Double], [Double]) {
         let yg = try grid(yExpr), xg = try grid(xExpr)
         var yv = yg.flat, xv = xg.flat
+        // M7 lat 430: loi tham chieu cua phan hop nhat (giao rong
+        // #NULL!) lan truoc kiem lech kich thuoc — COVARIANCE tren
+        // hop nhat chua giao rong tra #NULL! nhu Excel thay #N/A
+        // (tien le MDETERM lat 418); loi du lieu giu thu tu cu.
+        if let e = unionPartReferenceError(yExpr) ?? unionPartReferenceError(xExpr) {
+            throw fail(e)
+        }
         // M7 lat 429: hai phia cung so o logic (vd. toan cot cat theo
         // vung dung 43 o va mang nang toan cot 1048576 o) thi dem o
         // trong cho phia ngan nhu Excel thay ca cot; khac so o logic
         // van #N/A (PROB toan cot voi {0.5,0.5}, SLOPE toan cot voi
         // SEQUENCE(10)).
         if yv.count != xv.count {
-            // Chi dem khi mot phia bi cat canh sheet (logic > luoi)
-            // va phia kia du logic; hai phia cung cat/khong cat ma
-            // lech nhau van #N/A nhu cu (khoa T.TEST lat 389).
-            let yClipped = yg.logicalFlatCount > yv.count, xClipped = xg.logicalFlatCount > xv.count
-            guard yg.logicalFlatCount == xg.logicalFlatCount, yClipped != xClipped else { throw fail(FormulaErrors.na) }
+            // Dem o trong khi hai phia cung so o logic: phia ngan
+            // hon chac chan bi cat (cat canh sheet lat 427/429
+            // hoac cat hang trong duoi cua luoi xep chong lat 430)
+            // va phan bi cat toan o trong nen dem duoi la dung vi
+            // tri; khac so o logic van #N/A (khoa T.TEST lat 389:
+            // hop nhat ghep SEQUENCE(5) khac so o logic).
+            guard yg.logicalFlatCount == xg.logicalFlatCount else { throw fail(FormulaErrors.na) }
             if yv.count < xv.count { yv += [CellValue](repeating: .empty, count: xv.count - yv.count) }
             else { xv += [CellValue](repeating: .empty, count: yv.count - xv.count) }
         }
