@@ -88,10 +88,17 @@ final class FormulaScalarMultiRefTests: XCTestCase {
 
     func testIndirectThreeDScalar() {
         let e = engine()
-        XCTAssertEqual(calc(e, "=INDIRECT(\"S1:S3!A1\")"), .error("#VALUE!"))
-        XCTAssertEqual(calc(e, "=INDIRECT(\"S1:S3!A1\")+1"), .error("#VALUE!"))
-        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"S1:S3!A1\"))"), .number(111))
-        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"S1:S3!A1:A2\"))"), .number(333))
+        // M7 lat 432 doi hanh vi: INDIRECT khong nhan chuoi 3D
+        // nhieu sheet nhu Excel -> #REF! (truoc day eval 3D truc
+        // tiep lat 106: o thuong #VALUE!, SUM tinh duoc). Khoa cu
+        // lat 106 sua theo chung cu Excel; cho Windows xac nhan
+        // tren Excel that (P1 cau 93). 3D mot sheet qua INDIRECT
+        // van la tham chieu thuong (khoa o FormulaThreeDRefTests
+        // lat 432).
+        XCTAssertEqual(calc(e, "=INDIRECT(\"S1:S3!A1\")"), .error("#REF!"))
+        XCTAssertEqual(calc(e, "=INDIRECT(\"S1:S3!A1\")+1"), .error("#REF!"))
+        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"S1:S3!A1\"))"), .error("#REF!"))
+        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"S1:S3!A1:A2\"))"), .error("#REF!"))
     }
 
     func testR1C1Locks() {

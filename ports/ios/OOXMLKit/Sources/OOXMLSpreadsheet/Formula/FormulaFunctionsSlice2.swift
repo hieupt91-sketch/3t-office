@@ -6973,8 +6973,16 @@ extension FormulaEvaluator {
                 guard let s = context.resolveSheet(sh) else { throw fail(FormulaErrors.ref) }
                 return .ref(sheet: s, range: r)
             case .range3D(let first, let last, let r):
-                // M7 lát 106: INDIRECT("S1:S3!A1") — dùng chung đường đánh giá
-                // của tham chiếu 3D trực tiếp; khoảng không hợp lệ → #REF!.
+                // M7 lat 432: INDIRECT khong nhan tham chieu 3D nhieu
+                // sheet nhu Excel -> #REF! (truoc day eval 3D truc
+                // tiep lat 106 nen o thuong ra #VALUE!, SUM qua
+                // INDIRECT 3D tinh duoc). 3D mot sheet (S1:S1!) la
+                // tham chieu thuong, giu duong eval cu; khoang
+                // khong hop le -> #REF! nhu cu.
+                guard let sheets = threeDSheets(first: first, last: last) else {
+                    throw fail(FormulaErrors.ref)
+                }
+                guard sheets.count == 1 else { throw fail(FormulaErrors.ref) }
                 return eval(.range3D(firstSheet: first, lastSheet: last, range: r))
             case .name(let n):
                 if let (sh, r) = context.definedNameTarget(n) {
@@ -7004,6 +7012,22 @@ extension FormulaEvaluator {
                 guard parts.allSatisfy({ Self.isIndirectUnionPart($0) }) else {
                     throw fail(FormulaErrors.ref)
                 }
+                // M7 lat 432: phan 3D thuong nhieu sheet trong chuoi
+                // hop nhat cung -> #REF! nhu chuoi 3D don (INDIRECT
+                // khong nhan 3D); tran 3D (S1:S3!A1#) giu nguyen.
+                func hasPlain3DPart(_ e: FormulaExpr) -> Bool {
+                    switch e {
+                    case .range3D(let f, let l, _):
+                        return (threeDSheets(first: f, last: l)?.count ?? 0) > 1
+                    case .union(let ps):
+                        return ps.contains(where: hasPlain3DPart)
+                    case .spaceIntersect(let x, let y):
+                        return hasPlain3DPart(x) || hasPlain3DPart(y)
+                    default:
+                        return false
+                    }
+                }
+                guard !hasPlain3DPart(expr) else { throw fail(FormulaErrors.ref) }
                 return eval(expr)
             case .spaceIntersect:
                 // M7 lát 404: INDIRECT("Tbl[Gia] Data!B3:B4") — giao

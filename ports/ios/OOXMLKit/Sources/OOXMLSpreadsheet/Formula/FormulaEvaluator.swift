@@ -1681,7 +1681,13 @@ struct FormulaEvaluator {
                 if a1Flag == .bool(false) || a1Flag == .number(0) { return nil }
             }
             guard let parsed = try? FormulaParser.parse(text) else { return nil }
-            return referenceDescriptor(of: parsed, seenNames: seenNames)
+            // M7 lat 432: chuoi 3D thuong qua INDIRECT -> #REF! o
+            // duong eval (INDIRECT khong nhan 3D nhu Excel) nen mo
+            // ta cung nil de duong mo ta khong tinh truoc (ROWS/
+            // SUM qua INDIRECT 3D phai ra #REF!).
+            guard let d = referenceDescriptor(of: parsed, seenNames: seenNames),
+                  !descriptorHasPlain3D(d) else { return nil }
+            return d
         case .call(let fname, _):
             // M7 lát 349: lời gọi LAMBDA qua tên giữ lambda (`LamGiao(...)`
             // → `.call`) — chuẩn hoá về `.apply` để case `.apply` ở trên
@@ -3791,15 +3797,35 @@ struct FormulaEvaluator {
         }
     }
 
-    private func isSpillIntersectDerived(_ e: FormulaExpr) -> Bool {
+    private func isSpillIntersectDerived(_ e: FormulaExpr, seen: Set<String> = []) -> Bool {
         switch e {
         case .spaceIntersect(let x, let y):
             return descriptorHasSpill3D(x) || descriptorHasSpill3D(y)
-                || isSpillIntersectDerived(x) || isSpillIntersectDerived(y)
+                || isSpillIntersectDerived(x, seen: seen) || isSpillIntersectDerived(y, seen: seen)
         case .call(let fname, _)
             where ["IF", "IFS", "SWITCH", "CHOOSE"].contains(fname.uppercased()):
             guard let b = selectedBranch(of: e) else { return false }
-            return isSpillIntersectDerived(b)
+            return isSpillIntersectDerived(b, seen: seen)
+        case .name(let n):
+            // M7 lat 432: ten dinh nghia chua giao co nguon tran 3D
+            // (GiaoVE lat 349) — nhin xuyen ten nhu mo ta tham chieu;
+            // truoc day cong plain3D lat 432 chan nham XMATCH/
+            // XLOOKUP tren ten giao tran 3D.
+            let key = n.uppercased()
+            guard !seen.contains(key), let ex = context.definedNameExpr(n) else { return false }
+            return isSpillIntersectDerived(ex, seen: seen.union([key]))
+        case .call(let fname, let fargs) where fname.uppercased() == "LET":
+            // M7 lat 432: LET(x, <giao tran 3D>, x) — than la bien
+            // thi theo bieu thuc rang buoc cua bien do.
+            guard fargs.count >= 3, case .name(let v) = fargs[fargs.count - 1] else { return false }
+            var i = 0
+            while i + 1 < fargs.count - 1 {
+                if case .name(let bn) = fargs[i], bn.uppercased() == v.uppercased() {
+                    return isSpillIntersectDerived(fargs[i + 1], seen: seen)
+                }
+                i += 2
+            }
+            return false
         default:
             return false
         }
@@ -10616,6 +10642,20 @@ struct FormulaEvaluator {
 
     // MARK: Hàm
 
+    /// M7 lat 432: ham Excel khong nhan tham chieu 3D thuong
+    /// (nhom tong hop ngoai danh sach 3D cua Microsoft + tra cuu
+    /// cua lat 426) — doi so 3D thuong -> #VALUE!.
+    private static let plain3DRejectFunctions: Set<String> = [
+        "COUNTBLANK", "SUMPRODUCT", "SUMSQ", "SUMXMY2", "SUMX2MY2",
+        "SUMX2PY2", "MEDIAN", "MODE", "MODE.SNGL", "MODE.MULT",
+        "LARGE", "SMALL", "PERCENTILE", "PERCENTILE.INC",
+        "PERCENTILE.EXC", "QUARTILE", "QUARTILE.INC", "QUARTILE.EXC",
+        "PERCENTRANK", "PERCENTRANK.INC", "PERCENTRANK.EXC", "RANK",
+        "RANK.EQ", "RANK.AVG", "GEOMEAN", "HARMEAN", "TRIMMEAN",
+        "DEVSQ", "AVEDEV", "KURT", "SKEW", "SKEW.P", "MATCH",
+        "XMATCH", "VLOOKUP", "HLOOKUP", "LOOKUP", "XLOOKUP",
+    ]
+
     func call(_ name: String, _ args: [FormulaExpr]) -> EvalValue {
         // M7 lát 28: biến LET chứa lambda thì gọi nó (biến che cả tên hàm trùng tên,
         // như Excel); biến không phải hàm mà bị gọi → #VALUE!.
@@ -10636,6 +10676,22 @@ struct FormulaEvaluator {
         if name == "CHOOSE", let v = chooseArray(args) { return v }
         if name == "IFERROR", let v = ifErrorArray(onlyNA: false, args) { return v }
         if name == "IFNA", let v = ifErrorArray(onlyNA: true, args) { return v }
+        // M7 lat 432: Excel chi nhan tham chieu 3D thuong o ho tong
+        // hop liet ke (SUM/AVERAGE/COUNT/COUNTA/MAX/MIN/PRODUCT/
+        // STDEV/VAR + ho A, SUBTOTAL) — nhom tong hop con lai cua
+        // lat 426 (COUNTBLANK, SUMPRODUCT/SUMSQ/SUMX*, trung tam/
+        // phan tan/thu tu) va tra cuu (MATCH/XMATCH/VLOOKUP/
+        // HLOOKUP/LOOKUP/XLOOKUP) tren 3D thuong -> #VALUE! nhu
+        // Excel, ke ca 3D qua ten/hop nhat chua phan 3D (cong
+        // isPlain3DBlocked lat 374/395). Truoc day cac ham nay tinh
+        // tren luoi xep chong. Tran 3D (S1:S3!A1#) khong bi chan.
+        if Self.plain3DRejectFunctions.contains(name.uppercased()) {
+            for a in args {
+                if isPlain3DBlocked(eval(a), a) {
+                    return .scalar(.error(FormulaErrors.value))
+                }
+            }
+        }
         if let v = liftShapingCount(name, args) { return v }
         if name == "OFFSET", let v = liftOffsetSize(args) { return v }
         if let v = callArray(name, args) { return v }
