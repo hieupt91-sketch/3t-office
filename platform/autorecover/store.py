@@ -20,6 +20,8 @@ MAX_INTERVAL_MINUTES = 60
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 MAX_SNAPSHOT_COUNT = 20
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
+# Giữ bản khôi phục trong khoảng thời gian hợp lý rồi tự bỏ, giống Office (không giữ mãi mãi).
+MAX_SNAPSHOT_AGE_SECONDS = 14 * 24 * 3600
 FORMATS = {"writer": "html", "sheet": "fods", "slides": "fodp"}
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
 
@@ -190,7 +192,43 @@ class AutoRecoverStore:
                             path.unlink(missing_ok=True)
                 except OSError:
                     continue
+            self._expire_aged_snapshots()
             self._enforce_limits()
+            self._remove_empty_session_dirs()
+
+    def _expire_aged_snapshots(self) -> None:
+        """Bỏ các bản khôi phục cũ hơn hạn giữ (Office chỉ giữ autosave vài ngày, không giữ vô hạn)."""
+        cutoff = time.time() - MAX_SNAPSHOT_AGE_SECONDS
+        for manifest_path in self.root.glob("*/*.json"):
+            snapshot_path = manifest_path.with_suffix("")
+            if snapshot_path.suffix.lower().lstrip(".") not in FORMATS.values():
+                continue
+            try:
+                if snapshot_path.is_file() and snapshot_path.stat().st_mtime >= cutoff:
+                    continue
+                snapshot_path.unlink(missing_ok=True)
+                manifest_path.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+    def _remove_empty_session_dirs(self) -> None:
+        """Xóa các folder phiên rỗng còn sót (crash/kill để lại) để danh sách khôi phục không tích rác."""
+        try:
+            children = list(self.root.iterdir())
+        except OSError:
+            return
+        for child in children:
+            if not child.is_dir() or not _canonical_uuid(child.name) or child.name == self.session_id:
+                continue
+            try:
+                next(child.iterdir())
+            except StopIteration:
+                try:
+                    child.rmdir()
+                except OSError:
+                    continue
+            except OSError:
+                continue
 
     @staticmethod
     def _manifest(doc_id: str, app: str, original_path: object, title: object, extension: str, *, saved_at: str | None = None) -> dict[str, object]:

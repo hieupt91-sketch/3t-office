@@ -204,6 +204,39 @@ time.sleep(45)
         self.assertEqual(self.store.read_snapshot(result["snapshot_id"])["content"], "private recovery data")
         reporter.stop()
 
+    def _make_leftover(self, *, aged_seconds=0.0):
+        import os
+        import time
+        session_dir = self.store.root / str(uuid.uuid4())
+        session_dir.mkdir(parents=True)
+        doc_id = str(uuid.uuid4())
+        snapshot = session_dir / f"{doc_id}.html"
+        manifest = session_dir / f"{doc_id}.html.json"
+        snapshot.write_text("leftover draft", encoding="utf-8")
+        manifest.write_text(json.dumps({"app_kind": "writer", "format": "html"}), encoding="utf-8")
+        if aged_seconds:
+            stamp = time.time() - aged_seconds
+            os.utime(snapshot, (stamp, stamp))
+            os.utime(manifest, (stamp, stamp))
+        return session_dir, snapshot
+
+    def test_startup_removes_empty_leftover_session_dirs(self):
+        stale = self.store.root / str(uuid.uuid4())
+        stale.mkdir(parents=True)
+        AutoRecoverStore(self.data_dir)  # new process session triggers startup cleanup
+        self.assertFalse(stale.exists())
+
+    def test_startup_expires_aged_snapshots_but_keeps_recent(self):
+        old_dir, old_snapshot = self._make_leftover(
+            aged_seconds=STORE_MODULE.MAX_SNAPSHOT_AGE_SECONDS + 3600
+        )
+        recent_dir, recent_snapshot = self._make_leftover()
+        AutoRecoverStore(self.data_dir)  # new process session triggers startup cleanup
+        self.assertFalse(old_snapshot.exists())
+        self.assertFalse(old_dir.exists())  # expired snapshot's empty folder is swept too
+        self.assertTrue(recent_snapshot.exists())
+        self.assertTrue(recent_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

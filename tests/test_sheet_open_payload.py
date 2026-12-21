@@ -143,6 +143,44 @@ class SheetOpenPayloadTests(unittest.TestCase):
 
 
 class SheetOpenPayloadChartTests(unittest.TestCase):
+    def test_embedded_table_is_opaque_to_grid_and_worker_chunks(self):
+        xlsx = (SAMPLES / "sample-sheet-charts.xlsx").read_bytes()
+        patcher = main._ooxml_zip_patch()
+        # A cell-anchored chart, a sibling cell after the anchor, and real rows
+        # after the cache. Force XF hits on both sides of the nested close tags.
+        frame = (
+            '<draw:frame><draw:object><chart:chart><table:table table:name="local-table">'
+            '<table:table-row><table:table-cell><text:p>cached</text:p></table:table-cell>'
+            '</table:table-row></table:table></chart:chart></draw:object></draw:frame>'
+        )
+        rows = [
+            f'<table:table-row><table:table-cell>{frame if row == 2 else ""}</table:table-cell>'
+            f'<table:table-cell office:value="{row}"/></table:table-row>'
+            for row in range(1, 6)
+        ]
+        fods = '<table:table table:name="DuLieu">' + "".join(rows) + '</table:table>'
+
+        def records(payload):
+            stream = zlib.decompress(base64.b64decode(payload["rowsDeflateBase64"]))
+            return [json.loads(line) for line in stream.splitlines()]
+
+        with patch.object(patcher, "_xlsx_cells_with_xf_indices_p1",
+                          return_value={"DuLieu": {(2, 2): 7, (5, 2): 9}}):
+            control, expected = build_sheet_open_payload(xlsx, fods.replace(frame, ""), patcher)
+            for parallel in (False, True):
+                with self.subTest(parallel=parallel), patch.object(
+                    sheet_open_payload, "_P1B_LARGE_FODS_CHARS", 1 if parallel else len(fods) + 1
+                ), patch.object(sheet_open_payload, "_P1B_TABLE_MIN_CHARS", 1), patch.object(
+                    sheet_open_payload, "_P1B_MAX_WORKERS", 2
+                ), patch.object(patcher, "_p1_process_pool", wraps=patcher._p1_process_pool) as pool:
+                    final, payload = build_sheet_open_payload(xlsx, fods, patcher)
+                    self.assertEqual(pool.called, parallel)
+                    self.assertEqual((payload["sheets"], payload["rows"]), (1, 5))
+                    self.assertEqual(records(payload), records(expected))
+                    self.assertEqual(final.count(frame), 1)
+                    self.assertEqual(final.replace(frame, ""), control)
+                    self.assertEqual(payload["supportXml"].count(frame), 1)
+
     def test_chart_frame_survives_in_support_xml(self):
         fods = (SAMPLES / "src" / "sample-sheet-charts.fods").read_text(encoding="utf-8")
         xlsx = (SAMPLES / "sample-sheet-charts.xlsx").read_bytes()

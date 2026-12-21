@@ -4333,6 +4333,7 @@ export class WriterAdapter {
     // 1 đoạn Body Text 14pt). Bỏ thẻ <p> bọc và </p> thừa sau bảng.
     html = html.replace(/<p\b[^>]*>\s*(?=(?:<center>\s*)?<table\b)/gi, "").replace(/(<\/table>\s*(?:<\/center>\s*)?)<\/p>/gi, "$1");
     if (ooxmlDocumentXml) {
+      html = this._preserveImportedParagraphSpaces(html, ooxmlDocumentXml);
       html = this._applyOoxmlTrackChangesToHtml(html, ooxmlDocumentXml);
       html = this._applyOoxmlTableParagraphSpacing(html, ooxmlDocumentXml, ooxmlStylesXml);
       html = this._applyOoxmlContextualSpacing(html, ooxmlDocumentXml, ooxmlStylesXml);
@@ -4902,6 +4903,9 @@ export class WriterAdapter {
       if (/<img\b/i.test(rest)) return match;
       const plain = rest.replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").replace(/\u00a0/g, " ");
       if (plain.trim() !== "" || !/<br\b/i.test(rest)) return match;
+      if (/white-space:\s*pre-wrap/i.test(attrs) && / /.test(plain)) {
+        return `<p${attrs}>${inner.replace(/<br\s*\/?>/gi, "")}</p>`;
+      }
       return `<p${attrs}><br></p>`;
     });
   }
@@ -8989,6 +8993,24 @@ export class WriterAdapter {
     return String(html || "")
       .replace(/<ins\b([^>]*)>/gi, (full, attrs) => upgrade(full, attrs, "insert"))
       .replace(/<del\b([^>]*)>/gi, (full, attrs) => upgrade(full, attrs, "delete"));
+  }
+
+  _preserveImportedParagraphSpaces(html, documentXml) {
+    // StarWriter wraps its HTML source across lines. Only preserve spaces
+    // when the resulting inline text agrees with an actual DOCX paragraph.
+    const spaced = new Set();
+    for (const [paragraph] of documentXml.matchAll(/<w:p\b(?:(?!<w:p\b)[\s\S])*?<\/w:p>/g)) {
+      const text = this._ooxmlPlainText(paragraph);
+      if (/^ | $| {2}/.test(text)) spaced.add(text);
+    }
+    if (!spaced.size) return html;
+    return html.replace(/<(p|h[1-6])\b([^>]*)>((?:(?!<(?:p|h[1-6])\b)[\s\S])*?)<\/\1>/gi, (all, tag, attrs, inner) => {
+      const cleaned = inner.replace(/^\r?\n\t*|\r?\n\t*$/g, "")
+        .replace(/>(?:\r?\n\t*)</g, "><").replace(/\r?\n\t*/g, " ");
+      const text = this._decodeXmlEntities(cleaned.replace(/<[^>]*>/g, ""));
+      if (!spaced.has(text)) return all;
+      return this._addCssDeclsToParagraph(all, attrs, cleaned, ["white-space: pre-wrap"], tag);
+    });
   }
 
   _ooxmlPlainText(xml) {
@@ -18720,6 +18742,7 @@ export class WriterAdapter {
     return String(html || "").replace(
       /<(p|h[1-6])\b([^>]*\bfont-size:\s*([\d.]+)pt[^>]*)>([\s\S]*?)<\/\1>/gi,
       (match, tag, attrs, pt, inner) => {
+        if (/white-space:\s*pre-wrap/i.test(attrs)) return match;
         const stripped = inner.replace(/<\/?(?:span|font|br)\b[^>]*>/gi, "").replace(/&nbsp;|\s+/g, "");
         if (stripped.length > 0 || /<(?:img|iframe|object|svg|canvas|div)\b|data-vno|vno-/i.test(inner)) {
           return match;
