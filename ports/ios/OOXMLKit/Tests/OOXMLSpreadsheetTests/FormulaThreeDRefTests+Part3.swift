@@ -16216,13 +16216,16 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(cse(e, "=IMREAL(S1!A1:A4)", "G1:G4"),
                        [.number(1), .number(2), .number(3), .number(4)],
                        "PROBE CSE IMREAL vung thuong (lat 390)")
-        // Vùng thường nhiều ô KHÔNG nâng trong hàm vô hướng — giữ giao
-        // nhau ngầm như khóa lát 93 (SUM(ABS(A1:A2)) = #VALUE!); chỉ
-        // hằng mảng/hợp nhất/tràn mới nâng, vùng thường chỉ ánh xạ
-        // theo ô trong CSE (lưới G1:G4 ở trên). Excel 365 nâng cả
-        // vùng thường — chênh lệch đã biết, hỏi Windows qua #11.
+        // Vùng thường nhiều ô KHÔNG nâng trong hàm vô hướng ở ô
+        // thường — giữ giao nhau ngầm như khóa lát 93; chỉ hằng
+        // mảng/hợp nhất/tràn mới nâng, vùng thường chỉ ánh xạ theo
+        // ô trong CSE (lưới G1:G4 ở trên). M7 lát 428: SUM (qua
+        // flatten ep mang) nang vung thuong theo tung o nhu Excel
+        // 365 — khoa SUM IMREAL duoi day sua tu #VALUE! sang 10,
+        // chenh lech da biet cua lat 390 khép; con can Windows xac
+        // nhan Excel that qua phieu P1 (#11).
         XCTAssertEqual(calc(e, "=IMREAL(S1!A1:A4)"), .error("#VALUE!"), "PROBE IMREAL vung thuong khong nang #VALUE! (lat 390)")
-        XCTAssertEqual(calc(e, "=SUM(IMREAL(S1!A1:A4))"), .error("#VALUE!"), "PROBE SUM IMREAL vung thuong #VALUE! lat93 (lat 390)")
+        XCTAssertEqual(calc(e, "=SUM(IMREAL(S1!A1:A4))"), .number(10), "PROBE SUM IMREAL vung thuong nang tung o = 10 (lat 428 sua khoa lat93: SUM ep mang nhu Excel 365)")
         XCTAssertEqual(calc(e, "=IMSUM(S1!H1:H4)"), .string("7+7i"), "PROBE IMSUM vung chu so phuc (lat 390)")
         XCTAssertEqual(calc(e, "=ROWS(IMREAL(\(cg)))"), .number(6), "PROBE ROWS IMREAL CG (lat 390)")
     }
@@ -16419,7 +16422,7 @@ extension FormulaThreeDRefTests {
         nearRel("=BESSELJ(\(u1)*2,0)", 0.22389077914123562, "BESSELJ U1*2 o dau luoi (lat 413)")
         XCTAssertEqual(calc(e, "=SUM(\(u1)*2)"), .number(56), "PROBE SUM U1*2 nang tung o (lat 413)")
         XCTAssertEqual(calc(e, "=SUM(INDEX(\(u2),0,1))"), .number(17), "PROBE SUM INDEX U2 cot 1 (lat 391)")
-        XCTAssertEqual(calc(e, "=SUM(BESSELJ(S1!A1:A4,0))"), .error("#VALUE!"), "PROBE SUM BESSELJ vung thuong khong nang #VALUE! lat93 (lat 391)")
+        nearRel("=SUM(BESSELJ(S1!A1:A4,0))", 0.3318867009334212, "SUM BESSELJ vung thuong nang tung o (lat 428 sua khoa lat93)")
         // (b) ERF.PRECISE/ERFC/ERFC.PRECISE + ERF hai doi so.
         nearGrid("=ERF.PRECISE(\(u1))", "G1:G7", [.number(0.8427007929497149), .number(0.9953222650189527), .number(0.9999779095030014), .number(0.9999999845827421), .number(0.9999999999984626), .number(1.0), .number(1.0)], "CSE ERF.PRECISE U1")
         nearGrid("=ERFC(\(u1))", "G1:G7", [.number(0.15729920705028513), .number(0.004677734981047266), .number(2.209049699858544e-05), .number(1.541725790028002e-08), .number(1.537459794428035e-12), .number(2.1519736712498913e-17), .number(4.183825607779414e-23)], "CSE ERFC U1")
@@ -16449,7 +16452,7 @@ extension FormulaThreeDRefTests {
         nearRel("=SUM(ERF(\(u1),1))", -0.9390954014048694, "SUM ERF U1 1")
         nearRel("=ERF.PRECISE(\(u1))", 0.8427007929497149, "ERF.PRECISE U1 o thuong")
         XCTAssertEqual(calc(e, "=SUM(ERFC(\(u7)))"), .number(4), "PROBE SUM ERFC U7 rong (lat 391)")
-        XCTAssertEqual(calc(e, "=SUM(ERF(S1!A1:A4))"), .error("#VALUE!"), "PROBE SUM ERF vung thuong khong nang #VALUE! lat93 (lat 391)")
+        nearRel("=SUM(ERF(S1!A1:A4))", 3.838000952054411, "SUM ERF vung thuong nang tung o (lat 428 sua khoa lat93)")
         // (c) CONVERT tren hop nhat thuong.
         nearGrid("=CONVERT(\(u1),\"m\",\"ft\")", "G1:G7", [.number(3.280839895013123), .number(6.561679790026246), .number(9.84251968503937), .number(13.123359580052492), .number(16.404199475065617), .number(19.68503937007874), .number(22.96587926509186)], "CSE CONVERT U1 m ft")
         nearGrid("=CONVERT(\(u2),\"C\",\"F\")", "G1:H5", [.number(33.8), .number(50.0), .number(35.6), .number(68.0), .number(37.4), .number(86.0), .number(41.0), .number(32.0), .number(42.8), .number(32.0)], "CSE CONVERT U2 C F dem 32")
@@ -16495,7 +16498,7 @@ extension FormulaThreeDRefTests {
         nearRel("=CONVERT(\(u1),\"m\",\"ft\")", 3.280839895013123, "CONVERT U1 o thuong")
         XCTAssertEqual(calc(e, "=CONVERT(\"2.5\",\"m\",\"cm\")"), .number(250), "PROBE CONVERT chuoi so (lat 391)")
         XCTAssertEqual(calc(e, "=INDEX(CONVERT(\(u7),\"C\",\"F\"),1,1)"), .number(32), "PROBE CONVERT U7 rong 0C = 32F (lat 391)")
-        XCTAssertEqual(calc(e, "=SUM(CONVERT(S1!A1:A4,\"m\",\"cm\"))"), .error("#VALUE!"), "PROBE SUM CONVERT vung thuong khong nang #VALUE! lat93 (lat 391)")
+        XCTAssertEqual(calc(e, "=SUM(CONVERT(S1!A1:A4,\"m\",\"cm\"))"), .number(1000), "PROBE SUM CONVERT vung thuong nang tung o = 1000 (lat 428 sua khoa lat93)")
         // (d) Chuyen co so + DECIMAL tren hop nhat thuong.
         nearGrid("=DEC2BIN(\(u1))", "G1:G7", [.string("1"), .string("10"), .string("11"), .string("100"), .string("101"), .string("110"), .string("111")], "CSE DEC2BIN U1")
         nearGrid("=DEC2HEX(\(u1))", "G1:G7", [.string("1"), .string("2"), .string("3"), .string("4"), .string("5"), .string("6"), .string("7")], "CSE DEC2HEX U1")
@@ -16583,7 +16586,7 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(e, "=INDEX(DECIMAL(\(sg),\(u1)),1,1)"), .error("#VALUE!"), "PROBE DECIMAL radix lech hinh #VALUE! (lat 391)")
         XCTAssertEqual(calc(e, "=DECIMAL(S1:S3!A1,2)"), .error("#VALUE!"), "PROBE DECIMAL 3D thuong #VALUE! (lat 391)")
         XCTAssertEqual(cse(e, "=DECIMAL(S1:S3!A1,10)", "G1:G3"), [.number(1), .number(5), .number(8)], "PROBE CSE DECIMAL 3D thuong anh xa theo o (lat 391)")
-        XCTAssertEqual(calc(e, "=SUM(DEC2BIN(S1!A1:A4))"), .error("#VALUE!"), "PROBE SUM DEC2BIN vung thuong khong nang #VALUE! lat93 (lat 391)")
+        XCTAssertEqual(calc(e, "=SUM(DEC2BIN(S1!A1:A4))"), .number(0), "PROBE SUM DEC2BIN vung thuong nang tung o, SUM bo qua chu trong mang = 0 (lat 428 sua khoa lat93)")
         // (e) BIT* + DELTA/GESTEP tren hop nhat thuong.
         nearGrid("=BITXOR(\(u1),255)", "G1:G7", [.number(254), .number(253), .number(252), .number(251), .number(250), .number(249), .number(248)], "CSE BITXOR U1 255")
         nearGrid("=BITLSHIFT(\(u1),1)", "G1:G7", [.number(2), .number(4), .number(6), .number(8), .number(10), .number(12), .number(14)], "CSE BITLSHIFT U1 1")
@@ -16637,7 +16640,7 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(e, "=INDEX(GESTEP(\(u6),1),2,1)"), .number(1), "PROBE GESTEP U6 TRUE (lat 391)")
         XCTAssertEqual(calc(e, "=SUM(DELTA(\(u1),4))"), .number(1), "PROBE SUM DELTA U1 4 (lat 391)")
         XCTAssertEqual(calc(e, "=SUM(GESTEP(\(u2),10))"), .number(3), "PROBE SUM GESTEP U2 10 (lat 391)")
-        XCTAssertEqual(calc(e, "=SUM(BITXOR(S1!A1:A4,1))"), .error("#VALUE!"), "PROBE SUM BITXOR vung thuong khong nang #VALUE! lat93 (lat 391)")
+        XCTAssertEqual(calc(e, "=SUM(BITXOR(S1!A1:A4,1))"), .number(10), "PROBE SUM BITXOR vung thuong nang tung o = 10 (lat 428 sua khoa lat93)")
         // (f) INDIRECT + CSE vung thuong anh xa theo o.
         nearRel("=SUM(BESSELJ(INDIRECT(\"(S1!A1:A4,S2!A1:A3)\"),0))", 0.6050144573896357, "SUM BESSELJ INDIRECT hop nhat")
         XCTAssertEqual(calc(e, "=DEC2BIN(INDIRECT(\"(S1!A1:A4,S2!A1:A3)\"))"), .string("1"), "PROBE DEC2BIN INDIRECT hop nhat o thuong (lat 391)")
@@ -16917,7 +16920,7 @@ extension FormulaThreeDRefTests {
         nearRel("=LAMBDA(v,SUM(SECH(v)))(\(u1))", 1.0700599419205479, "LAMBDA SUM SECH")
         // M7 lat 413: U1*2 o dau 2 -> ACOSH(2).
         nearRel("=ACOSH(\(u1)*2)", 1.3169578969248166, "ACOSH U1*2 o dau luoi (lat 413)")
-        XCTAssertEqual(calc(e, "=SUM(ACOSH(S1!A1:A4))"), .error("#VALUE!"), "PROBE SUM ACOSH vung thuong khong nang #VALUE! lat93 (lat 392)")
+        nearRel("=SUM(ACOSH(S1!A1:A4))", 5.143142139859464, "SUM ACOSH vung thuong nang tung o (lat 428 sua khoa lat93)")
         // (b) CEILING.MATH/CEILING.PRECISE/ISO.CEILING/FLOOR.PRECISE.
         nearGrid("=CEILING.MATH(\(uc))", "G1:G6", [.number(2.0), .number(-2.0), .number(5.0), .number(-4.0), .number(1.0), .number(0.0)], "CSE CEILING.MATH UC")
         nearGrid("=CEILING.MATH(\(uc),0.5)", "G1:G6", [.number(1.5), .number(-2.5), .number(4.5), .number(-4.0), .number(0.5), .number(-0.5)], "CSE CEILING.MATH UC sig 0.5")
@@ -16990,7 +16993,7 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(e, "=SUM(FLOOR.PRECISE(\(u1),3))"), .number(21.0), "PROBE SUM FLOOR.PRECISE U1 sig 3 (lat 392)")
         XCTAssertEqual(calc(e, "=SUM(CEILING.PRECISE(\(uc),3))"), .number(9.0), "PROBE SUM CEILING.PRECISE UC sig 3 (lat 392)")
         XCTAssertEqual(calc(e, "=SUM(CEILING.MATH(\(u3)))"), .number(79), "PROBE SUM CEILING.MATH U3 (lat 392)")
-        XCTAssertEqual(calc(e, "=SUM(CEILING.MATH(S1!A1:A4))"), .error("#VALUE!"), "PROBE SUM CEILING.MATH vung thuong khong nang #VALUE! lat93 (lat 392)")
+        XCTAssertEqual(calc(e, "=SUM(CEILING.MATH(S1!A1:A4))"), .number(10), "PROBE SUM CEILING.MATH vung thuong nang tung o = 10 (lat 428 sua khoa lat93)")
         // (c) COMBINA/PERMUTATIONA tren hop nhat thuong.
         nearGrid("=COMBINA(\(u1),2)", "G1:G7", [.number(1.0), .number(3.0), .number(6.0), .number(10.0), .number(15.0), .number(21.0), .number(28.0)], "CSE COMBINA U1 2")
         nearGrid("=COMBINA(2,\(u1))", "G1:G7", [.number(2.0), .number(3.0), .number(4.0), .number(5.0), .number(6.0), .number(7.0), .number(8.0)], "CSE COMBINA 2 U1 m mang")
@@ -17044,7 +17047,7 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(e, "=SUM(PERMUTATIONA(\(u1),2))"), .number(140.0), "PROBE SUM PERMUTATIONA U1 2 (lat 392)")
         XCTAssertEqual(calc(e, "=SUM(COMBINA(HopU,2))"), .number(84), "PROBE SUM COMBINA HopU 2 (lat 392)")
         XCTAssertEqual(calc(e, "=COMBINA(\(u1),2)"), .number(1), "PROBE COMBINA U1 o thuong (lat 392)")
-        XCTAssertEqual(calc(e, "=SUM(COMBINA(S1!A1:A4,2))"), .error("#VALUE!"), "PROBE SUM COMBINA vung thuong khong nang #VALUE! lat93 (lat 392)")
+        XCTAssertEqual(calc(e, "=SUM(COMBINA(S1!A1:A4,2))"), .number(20), "PROBE SUM COMBINA vung thuong nang tung o = 20 (lat 428 sua khoa lat93)")
         // (d) MULTINOMIAL gop tren khoi xep chong.
         XCTAssertEqual(calc(e, "=MULTINOMIAL(2,3,4)"), .number(1260), "PROBE MULTINOMIAL 2 3 4 (lat 392)")
         XCTAssertEqual(calc(e, "=MULTINOMIAL(0,0)"), .number(1), "PROBE MULTINOMIAL 0 0 (lat 392)")
