@@ -1806,8 +1806,11 @@ extension FormulaThreeDRefTests {
         // dưới đây đã tính như giao trực tiếp = 205.)
         XCTAssertEqual(calc(e, "=SUM(OFFSET(S1:S2!A1,0,0,2,2) S1:S2!B2:C3)"), .error("#VALUE!"),
                        "PROBE SUM(OFFSET 3D giao) -> #VALUE! (gioi han lat 313)")
-        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"S1:S2!A1:B2\") S1:S2!B2:C3)"), .number(205),
-                       "PROBE SUM(INDIRECT 3D giao) = 205 nhu giao truc tiep (lat 385 sua khoa cu lat 313: mo ta theo duoc INDIRECT)")
+        // M7 lat 432: INDIRECT chuoi 3D -> #REF! nhu Excel nen giao
+        // qua INDIRECT 3D cung #REF! (sua khoa lat 385 = 205; can
+        // Windows xac nhan qua P1 cau 93).
+        XCTAssertEqual(calc(e, "=SUM(INDIRECT(\"S1:S2!A1:B2\") S1:S2!B2:C3)"), .error("#REF!"),
+                       "PROBE SUM(INDIRECT 3D giao) = #REF! (lat 432 sua khoa lat 385)")
     }
 
     func testProbeLat320CSEOffsetRef() throws {
