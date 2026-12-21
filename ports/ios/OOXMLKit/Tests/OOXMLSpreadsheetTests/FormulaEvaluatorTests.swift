@@ -422,7 +422,7 @@ final class FormulaEvaluatorTests: XCTestCase {
         XCTAssertEqual(calc("INDEX(LEFT({\"abc\",\"def\"},{\"x\"}),1)"), err("#VALUE!"), "đối số số không phải số → #VALUE! từng phần tử")
         // Vùng tham chiếu KHÔNG nâng — giữ giao nhau ngầm như cũ.
         XCTAssertEqual(calc("UPPER(A1:A2)", ["A1": .string("a"), "A2": .string("b")]), err("#VALUE!"), "vùng nhiều ô vẫn #VALUE!")
-        XCTAssertEqual(calc("SUM(LEN(A1:A2))", ["A1": .string("ab"), "A2": .string("cde")]), err("#VALUE!"), "LEN trên vùng nhiều ô vẫn #VALUE! như cũ (không nâng vùng)")
+        XCTAssertEqual(calc("SUM(LEN(A1:A2))", ["A1": .string("ab"), "A2": .string("cde")]), .number(5), "lat 428 sua khoa cu: SUM ep mang nhu Excel — LEN nang theo o trong SUM (2+3)")
         // Vô hướng giữ nguyên hành vi cũ.
         XCTAssertEqual(calc("UPPER(\"a\")"), .string("A"))
         XCTAssertEqual(calc("LEN(\"abc\")"), .number(3))
@@ -496,7 +496,7 @@ final class FormulaEvaluatorTests: XCTestCase {
         XCTAssertEqual(calc("INDEX(POWER({2,3},{2}),2)"), .number(9), "đối số 1×1 phát theo")
         // Vùng tham chiếu KHÔNG nâng — giữ giao nhau ngầm như cũ.
         XCTAssertEqual(calc("SQRT(A1:A2)", ["A1": .number(4), "A2": .number(9)]), err("#VALUE!"), "vùng nhiều ô vẫn #VALUE!")
-        XCTAssertEqual(calc("SUM(ABS(A1:A2))", ["A1": .number(-1), "A2": .number(2)]), err("#VALUE!"), "ABS trên vùng nhiều ô vẫn #VALUE! như cũ (không nâng vùng)")
+        XCTAssertEqual(calc("SUM(ABS(A1:A2))", ["A1": .number(-1), "A2": .number(2)]), .number(3), "lat 428 sua khoa cu: SUM ep mang nhu Excel — ABS nang theo o trong SUM (1+2); o thuong SQRT(A1:A2) o tren van #VALUE!")
         // Vô hướng giữ nguyên hành vi cũ.
         XCTAssertEqual(calc("ABS(-3)"), .number(3))
         XCTAssertEqual(calc("ROUND(1.234,2)"), .number(1.23))

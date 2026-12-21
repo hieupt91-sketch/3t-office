@@ -2071,7 +2071,17 @@ struct FormulaEvaluator {
             let overlay = spillOverlay(sheet: sh, range: r)
             var eff = r
             var nr = eff.end.row - eff.start.row + 1, nc = eff.end.column - eff.start.column + 1
-            if nr * nc > Self.maxElementwiseCells, let ext = context.usedExtent(sheet: sh) {
+            // M7 lat 428: trong ngu canh ep mang ngoai CSE (SUM/
+            // SUMPRODUCT qua flatten/grid), nang vo huong tren tham
+            // chieu cham canh sheet phai thay du 1048576 o nhu Excel
+            // — o trong sau vung dung van dong gop qua ham nang
+            // (YEAR(o trong)=1899, SUMPRODUCT(--(YEAR(AA:AA)=1899))
+            // dem du 1048571), cat theo vung dung lam sai tong/dem.
+            // CSE giu cat + cua so lat 427 (chi doc toi o CSE dang
+            // tinh); tran nang len 4M nhu tran luoi grid().
+            let forcedFull = arrayForcedDepth > 0 && position == nil
+            let cap = forcedFull ? 4_000_000 : Self.maxElementwiseCells
+            if !forcedFull, nr * nc > Self.maxElementwiseCells, let ext = context.usedExtent(sheet: sh) {
                 // M7 lat 426: tham chieu cham canh sheet (toan cot B:B,
                 // toan hang 12:12, vung mo B2:B1048576) vuot gioi han
                 // luoi thi cat theo vung dung + 1 o trong guard (giu ca
@@ -2095,7 +2105,7 @@ struct FormulaEvaluator {
                 nr = eff.end.row - eff.start.row + 1
                 nc = eff.end.column - eff.start.column + 1
             }
-            guard nr * nc <= Self.maxElementwiseCells else { return nil }
+            guard nr * nc <= cap else { return nil }
             var rows: [[CellValue]] = []
             rows.reserveCapacity(nr)
             for row in eff.start.row...eff.end.row {
@@ -7778,6 +7788,10 @@ struct FormulaEvaluator {
                 switch inc[i][0] {
                 case .empty: flags.append(false)
                 case .bool(let b): flags.append(b)
+                // M7 lat 428: include so khac 0 la TRUE nhu Excel
+                // (dieu kien tich hai so sanh (a<>x)*(a<>"") ra so
+                // 0/1) — truoc day #VALUE!.
+                case .number(let d): flags.append(d != 0)
                 case .error(let e): return .scalar(.error(e))
                 default: return bad
                 }
@@ -7788,6 +7802,7 @@ struct FormulaEvaluator {
                 switch inc[0][j] {
                 case .empty: flags.append(false)
                 case .bool(let b): flags.append(b)
+                case .number(let d): flags.append(d != 0)
                 case .error(let e): return .scalar(.error(e))
                 default: return bad
                 }
@@ -10337,7 +10352,13 @@ struct FormulaEvaluator {
                 for expr in hit.rangeExprs() { out += flatten([expr]) }
                 continue
             }
-            switch eval(a) {
+            // M7 lat 428: flatten la ngu canh ep mang nhu grid() (lat
+            // 427) — ham tong hop SUM/COUNT/AVERAGE ep nang vo huong
+            // tren vung thuong nhu Excel (SUM(YEAR(AA:AA)) nang tung
+            // o cot, o trong = 1899); truoc day eval thuong giao ngam
+            // thanh #VALUE!. Tham chieu tran tra .ref nhu cu nen
+            // duong thưa nonEmptyCells khong doi.
+            switch evalForced(a) {
             case .scalar(let v): out.append((v, true))
             case .lambda: out.append((.error(FormulaErrors.value), true))
             case .omitted: out.append((.error(FormulaErrors.value), true))

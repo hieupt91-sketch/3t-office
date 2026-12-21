@@ -339,10 +339,17 @@ final class FormulaDynamicArrayTests: XCTestCase {
                        "bao_gồm là hàng logic → giữ cột A (10, 20)")
     }
 
-    func testFilterNonBooleanIncludeIsValueError() {
+    func testFilterNumericIncludeCoercesTextIsValueError() {
+        // M7 lat 428 sua khoa cu: Excel nhan include so (tich hai so
+        // sanh (a<>x)*(a<>"") ra 0/1 la mau dung pho bien): khac 0
+        // = TRUE, 0/trong = FALSE; chu trong include moi #VALUE!.
         let e = filterEngine()
         e.setValue(.number(1), sheet: "Data", at: "D1")
-        XCTAssertEqual(calc(e, "=FILTER(A1:B4,D1:D4)"), .error("#VALUE!"))
+        XCTAssertEqual(calc(e, "=FILTER(A1:B4,D1:D4)"), .number(10),
+                       "include so 1 giu hang 1, trong bo hang con lai")
+        e.setValue(.string("x"), sheet: "Data", at: "D2")
+        XCTAssertEqual(calc(e, "=FILTER(A1:B4,D1:D4)"), .error("#VALUE!"),
+                       "chu trong include -> #VALUE!")
     }
 
     func testFilterWrongShapeIncludeIsValueError() {

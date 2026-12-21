@@ -13082,7 +13082,11 @@ extension FormulaEvaluator {
             case .string:
                 guard let d = number(v) else { throw fail(FormulaErrors.value) }
                 result *= 1 + d
-            case .bool: throw fail(FormulaErrors.value)
+            // M7 lat 428: logic trong schedule (vung) bi bo qua nhu
+            // ho NPV doc vung (Excel bo qua chu/logic/o trong trong
+            // vung; loi van lan) — truoc day #VALUE! chan ca loi
+            // that dung sau logic trong cung schedule.
+            case .bool: continue
             }
             guard result.isFinite else { throw fail(FormulaErrors.num) }
         }
