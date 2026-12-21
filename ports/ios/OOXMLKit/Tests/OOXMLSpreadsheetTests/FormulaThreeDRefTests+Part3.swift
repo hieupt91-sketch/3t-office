@@ -1815,10 +1815,10 @@ extension FormulaThreeDRefTests {
                        "PROBE SEQUENCE giao lan kieu U1,1 = #VALUE! ('t' trong doi so nang, lat 361)")
         XCTAssertEqual(calc(e, "=SEQUENCE(\(u4),1)"), .error("#VALUE!"),
                        "PROBE SEQUENCE giao lan kieu U4,1 = #VALUE! ('t' trong doi so nang, lat 361)")
-        XCTAssertEqual(calc(s, "=SEQUENCE(\(u5),1)"), .error("#VALUE!"),
-                       "PROBE SEQUENCE giao U5,1 = #VALUE! (o rong -> 0 hang, lat 361)")
-        XCTAssertEqual(calc(e, "=SEQUENCE(\(u5),1)"), .error("#VALUE!"),
-                       "PROBE SEQUENCE giao lan kieu U5,1 = #VALUE! (o rong -> 0 hang, lat 361)")
+        XCTAssertEqual(calc(s, "=SEQUENCE(\(u5),1)"), .error("#CALC!"),
+                       "PROBE SEQUENCE giao U5,1 = #CALC! (o rong -> 0 hang, lat 361; sua lat 431: 0 hang la mang rong -> CALC nhu Excel, P1 cau 88)")
+        XCTAssertEqual(calc(e, "=SEQUENCE(\(u5),1)"), .error("#CALC!"),
+                       "PROBE SEQUENCE giao lan kieu U5,1 = #CALC! (o rong -> 0 hang, lat 361; sua lat 431)")
         XCTAssertEqual(calc(s, "=SUM(RANDARRAY(COUNT(\(u1)),1,7,7,TRUE))"), .number(35),
                        "PROBE SUM(RANDARRAY(COUNT giao U1,1,7,7,TRUE)) = 35 (lat 361)")
         // (f2) SEQUENCE — CSE: phân phối lưới + nâng theo từng ô.
@@ -1884,8 +1884,8 @@ extension FormulaThreeDRefTests {
                        "PROBE COUNT giao U1 tran bi chan = 0 (COUNT bo qua loi, ca giao la vo huong #SPILL!, lat 361)")
         XCTAssertEqual(calc(e3, "=COUNTA(\(u1))"), .number(1),
                        "PROBE COUNTA giao U1 tran bi chan = 1 (vo huong #SPILL! dem 1 o khong trong, lat 361)")
-        XCTAssertEqual(calc(e3, "=SUM(SEQUENCE(COUNT(\(u1)),1))"), .error("#VALUE!"),
-                       "PROBE neo bi chan qua SEQUENCE(COUNT giao U1) = #VALUE! (COUNT=0 -> SEQUENCE(0,1), lat 361)")
+        XCTAssertEqual(calc(e3, "=SUM(SEQUENCE(COUNT(\(u1)),1))"), .error("#CALC!"),
+                       "PROBE neo bi chan qua SEQUENCE(COUNT giao U1) = #CALC! (COUNT=0 -> SEQUENCE(0,1), lat 361, sua lat 431)")
         // (j) Đối chứng: tràn 3D trần + giao suy 1 sheet.
         XCTAssertEqual(calc(s, "=SUM(TRANSPOSE(S1:S3!A1#))"), .number(46),
                        "CTRL SUM(TRANSPOSE tran 3D tran) = 46 (lat 361)")
@@ -9349,22 +9349,22 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(b, "=SUM(SEQUENCE(INDEX(\(p1),8,1)))"), .number(5050), "PROBE SUM SEQUENCE INDEX P1 8,1 (lat 375)")
         XCTAssertEqual(calc(s, "=SEQUENCE(\(p2))"), .number(1), "PROBE SEQUENCE P2 neo tran goc tren-trai (lat 375)")
         XCTAssertEqual(calc(s, "=SUM(SEQUENCE(\(p2)))"), .number(275), "PROBE SUM SEQUENCE P2 gop khoi 1+3+6+55+210 (lat 375)")
-        XCTAssertEqual(calc(b, "=SEQUENCE(\(p1))"), .error("#VALUE!"),
-                       "PROBE SEQUENCE P1 o dem rong thanh 0 ca lan goi #VALUE! (lat 375)")
-        XCTAssertEqual(calc(s, "=SEQUENCE(\(p3))"), .error("#VALUE!"),
-                       "PROBE SEQUENCE P3 o dem rong ca lan goi #VALUE! (lat 375)")
-        XCTAssertEqual(calc(b, "=SEQUENCE(HopS)"), .error("#VALUE!"),
-                       "PROBE SEQUENCE HopS o dem rong ca lan goi #VALUE! (lat 375)")
-        XCTAssertEqual(calc(s, "=SEQUENCE(\(p5))"), .error("#VALUE!"), "PROBE SEQUENCE P5 rong thanh 0 #VALUE! (lat 375)")
+        XCTAssertEqual(calc(b, "=SEQUENCE(\(p1))"), .error("#CALC!"),
+                       "PROBE SEQUENCE P1 o dem rong thanh 0 ca lan goi #CALC! (lat 375; sua lat 431: 0 hang -> CALC, P1 cau 88)")
+        XCTAssertEqual(calc(s, "=SEQUENCE(\(p3))"), .error("#CALC!"),
+                       "PROBE SEQUENCE P3 o dem rong ca lan goi #CALC! (lat 375; sua lat 431)")
+        XCTAssertEqual(calc(b, "=SEQUENCE(HopS)"), .error("#CALC!"),
+                       "PROBE SEQUENCE HopS o dem rong ca lan goi #CALC! (lat 375; sua lat 431)")
+        XCTAssertEqual(calc(s, "=SEQUENCE(\(p5))"), .error("#CALC!"), "PROBE SEQUENCE P5 rong thanh 0 #CALC! (lat 375; sua lat 431)")
         XCTAssertEqual(cse(b, "=SEQUENCE(\(p1))", "G1:H14"),
-                       [.number(1), .error("#VALUE!"), .number(2), .error("#VALUE!"),
-                        .number(3), .error("#VALUE!"), .number(4), .error("#VALUE!"),
-                        .number(5), .error("#VALUE!"), .number(1), .error("#VALUE!"),
-                        .error("#N/A"), .error("#VALUE!"), .number(8), .error("#VALUE!"),
-                        .number(9), .error("#VALUE!"), .number(10), .error("#VALUE!"),
-                        .number(11), .error("#VALUE!"), .number(12), .error("#VALUE!"),
+                       [.number(1), .error("#CALC!"), .number(2), .error("#CALC!"),
+                        .number(3), .error("#CALC!"), .number(4), .error("#CALC!"),
+                        .number(5), .error("#CALC!"), .number(1), .error("#CALC!"),
+                        .error("#N/A"), .error("#CALC!"), .number(8), .error("#CALC!"),
+                        .number(9), .error("#CALC!"), .number(10), .error("#CALC!"),
+                        .number(11), .error("#CALC!"), .number(12), .error("#CALC!"),
                         .number(13), .number(13), .number(14), .number(14)],
-                       "PROBE CSE SEQUENCE P1 theo o rong #VALUE! vuot khoi #N/A (lat 375)")
+                       "PROBE CSE SEQUENCE P1 theo o rong #CALC! vuot khoi #N/A (lat 375; sua lat 431)")
         XCTAssertEqual(cse(s, "=SEQUENCE(\(p2))", "G1:G5"),
                        [.number(1), .number(2), .number(3), .number(4), .number(5)],
                        "PROBE CSE SEQUENCE P2 anh xa theo o (lat 375)")
@@ -14490,10 +14490,10 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(e, "=SUM(SEQUENCE(INDEX(\(u1),7,1)))"), .number(28.0), "PROBE SUM SEQUENCE INDEX U1 7,1 (lat 387)")
         XCTAssertEqual(calc(e, "=SEQUENCE(\(u1))"), .number(1.0), "PROBE SEQUENCE U1 neo tran goc tren-trai (lat 387)")
         XCTAssertEqual(calc(e, "=SUM(SEQUENCE(\(u1)))"), .number(84.0), "PROBE SUM SEQUENCE U1 gop khoi (lat 387)")
-        XCTAssertEqual(calc(e, "=SEQUENCE(\(u2))"), .error("#VALUE!"), "PROBE SEQUENCE U2 o dem rong ca lan goi #VALUE! (lat 387)")
+        XCTAssertEqual(calc(e, "=SEQUENCE(\(u2))"), .error("#CALC!"), "PROBE SEQUENCE U2 o dem rong ca lan goi #CALC! (lat 387; sua lat 431: 0 hang -> CALC, P1 cau 88)")
         XCTAssertEqual(calc(e, "=SEQUENCE(HopU)"), .number(1.0), "PROBE SEQUENCE HopU neo tran (lat 387)")
         XCTAssertEqual(calc(e, "=SUM(SEQUENCE(HopU))"), .number(84.0), "PROBE SUM SEQUENCE HopU (lat 387)")
-        XCTAssertEqual(calc(e, "=SEQUENCE(\(u7))"), .error("#VALUE!"), "PROBE SEQUENCE U7 rong thanh 0 #VALUE! (lat 387)")
+        XCTAssertEqual(calc(e, "=SEQUENCE(\(u7))"), .error("#CALC!"), "PROBE SEQUENCE U7 rong thanh 0 #CALC! (lat 387; sua lat 431)")
         XCTAssertEqual(calc(e, "=SEQUENCE(\(u6))"), .error("#VALUE!"), "PROBE SEQUENCE U6 chu ca lan goi #VALUE! (lat 387)")
         XCTAssertEqual(cse(e, "=SEQUENCE(\(u1))", "G1:G7"), [.number(1.0), .number(2.0), .number(3.0), .number(4.0), .number(5.0), .number(6.0), .number(7.0)], "PROBE CSE SEQUENCE U1 anh xa theo o (lat 387)")
         XCTAssertEqual(cse(e, "=SEQUENCE(\(u6))", "G1:G6"), [.error("#VALUE!"), .number(1.0), .error("#N/A"), .number(4.0), .error("#DIV/0!"), .error("#N/A")], "PROBE CSE SEQUENCE U6 theo o (lat 387)")
