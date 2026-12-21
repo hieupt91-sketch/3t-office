@@ -4955,7 +4955,8 @@ def _cell_attrs_r_s_t(raw: str) -> tuple[str | None, str, str]:
 
 
 def _restore_formula_results_and_missing_errors_step(
-    xlsx_bytes: bytes, source_xlsx_bytes: bytes, replacements: dict[str, str], copier: "_SourceXfCopier | None"
+    xlsx_bytes: bytes, source_xlsx_bytes: bytes, replacements: dict[str, str], copier: "_SourceXfCopier | None",
+    *, restore_source_results: bool = True,
 ) -> None:
     """Preserve cached formula results and formula-error cells that LibreOffice drops."""
     out_entries = _resolve_xlsx_sheet_entries(xlsx_bytes); src_entries = _resolve_xlsx_sheet_entries(source_xlsx_bytes)
@@ -4999,7 +5000,7 @@ def _restore_formula_results_and_missing_errors_step(
             formula = _CELL_F_BODY_RE.search(body)
             formula_attrs = _CELL_F_ATTRS_RE.search(body)
             value = _CELL_V_ANY_TEXT_RE.search(body)
-            if coord and formula and value:
+            if coord and formula and value and (restore_source_results or t_val.lower() == "e"):
                 attrs: dict[str, str] = {}
                 if r_val is not None:
                     attrs["r"] = r_val
@@ -5060,6 +5061,8 @@ def _restore_formula_results_and_missing_errors_step(
 
             None = không phải sửa. Dùng CHUNG cho cả đường sửa đích danh và đường quét
             từng ô, nên hai đường không thể lệch nhau về điều kiện sửa."""
+            if not restore_source_results:
+                return None
             formula = _CELL_F_BODY_RE.search(body)
             if not formula or _WS_RUN_RE.sub("", _unescape_xml(formula.group(1))).upper() != _WS_RUN_RE.sub("", _unescape_xml(item[1])).upper():
                 return None
@@ -9701,7 +9704,12 @@ def postprocess_sheet_xlsx(
         # these compact, deterministic repairs first also keeps automation from
         # observing the transient LibreOffice-only file.
         early_copier = _SourceXfCopier(xlsx_bytes, source_xlsx_bytes)
-        _restore_formula_results_and_missing_errors_step(xlsx_bytes, source_xlsx_bytes, replacements, early_copier if early_copier.available else None)
+        # Calc has evaluated the supplied FODS. Even an unchanged formula can have
+        # edited precedents; its cache in the original XLSX can be stale or empty.
+        _restore_formula_results_and_missing_errors_step(
+            xlsx_bytes, source_xlsx_bytes, replacements, early_copier if early_copier.available else None,
+            restore_source_results=source_fods is None,
+        )
         _remove_spurious_center_continuous_merges_step(xlsx_bytes, source_xlsx_bytes, replacements)
         _restore_sheet_zoom_step(xlsx_bytes, source_xlsx_bytes, replacements)
         _restore_view_attributes_from_source_step(xlsx_bytes, source_xlsx_bytes, replacements)
