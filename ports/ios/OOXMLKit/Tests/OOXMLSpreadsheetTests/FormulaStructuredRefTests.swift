@@ -1262,7 +1262,7 @@ final class FormulaStructuredRefTests: XCTestCase {
         XCTAssertEqual(calc(e, "=LEN(Tbl[Ten])", sheet: "Data", at: "F4"), .error("#VALUE!"), "PROBE LEN cot cung hang o thuong VALUE (lat 397)")
         XCTAssertEqual(calc(e, "=SUM(LEN(Tbl[Ten]))"), .error("#VALUE!"), "PROBE SUM LEN cot VALUE (lat 397)")
         XCTAssertEqual(calc(e, "=UPPER(Tbl[Ten])"), .error("#VALUE!"), "PROBE UPPER cot o thuong VALUE (lat 397)")
-        XCTAssertEqual(calc(e, "=INDEX(UPPER(Tbl[Ten]),2)"), .error("#VALUE!"), "PROBE INDEX UPPER cot VALUE (lat 397)")
+        XCTAssertEqual(calc(e, "=INDEX(UPPER(Tbl[Ten]),2)"), .string("B"), "PROBE INDEX UPPER cot ep mang B (lat 427 sua lat 397: INDEX ep mang nhu cua so tran; SUM/ o thuong van VALUE)")
         XCTAssertEqual(cse(e, "=LEN(Tbl[Ten])", "G1:G5"), [.number(1), .number(1), .number(1), .number(1), .number(1)], "PROBE CSE LEN Ten (lat 397)")
         XCTAssertEqual(cse(e, "=LEN(Tbl[Ten])", "G1:G7"), [.number(1), .number(1), .number(1), .number(1), .number(1), .error("#N/A"), .error("#N/A")], "PROBE CSE LEN Ten vuot NA (lat 397)")
         XCTAssertEqual(cse(e, "=LEN(Tbl[Ten])", "G1:H5"), [.number(1), .number(1), .number(1), .number(1), .number(1), .number(1), .number(1), .number(1), .number(1), .number(1)], "PROBE CSE LEN Ten phat song cot (lat 397)")
@@ -2067,7 +2067,11 @@ final class FormulaStructuredRefTests: XCTestCase {
         XCTAssertEqual(cse(e, "=DATE(2024,T6[Thang],15)", "G1:G5"), [.number(45306), .number(45337), .number(45366), .number(45397), .number(45427)], "PROBE CSE DATE Thang 15 (lat 398)")
         XCTAssertEqual(calc(e, "=SUM(DATE(2024,T6[Thang],15))"), .error("#VALUE!"), "PROBE SUM DATE Thang 15 VALUE (lat 398)")
         XCTAssertEqual(calc(e, "=SUM(DATE(2024,T6[Thang]+0,15))"), .number(226833), "PROBE SUM DATE Thang+0 15 (lat 398)")
-        XCTAssertEqual(calc(e, "=INDEX(DATE(2024,T6[Thang],15),3)"), .error("#VALUE!"), "PROBE INDEX DATE Thang 15 VALUE (lat 398)")
+        // M7 lat 427 sua khoa lat 398 co chung cu: INDEX ep mang doi so
+        // mang cua no nhu SUMPRODUCT (cung ly do sua khoa lat 321) nen
+        // DATE nang tren cot Thang nhu ban +0; SUM khong ep mang van
+        // #VALUE! nhu khoa cu o tren.
+        XCTAssertEqual(calc(e, "=INDEX(DATE(2024,T6[Thang],15),3)"), .number(45366), "PROBE INDEX DATE Thang 15 ep mang (lat 427 sua lat 398)")
         XCTAssertEqual(calc(e, "=INDEX(DATE(2024,T6[Thang]+0,15),3)"), .number(45366), "PROBE INDEX DATE Thang+0 15 (lat 398)")
         XCTAssertEqual(cse(e, "=DATE(2024,T7[Ky],T7[Ky])", "G1:G5"), [.number(45292), .number(45324), .number(45354), .number(45386), .number(45417)], "PROBE CSE DATE Ky Ky (lat 398)")
         XCTAssertEqual(cse(e, "=DATE(T7[Ky],1,1)", "G1:G5"), [.number(367), .number(732), .number(1097), .number(1462), .number(1828)], "PROBE CSE DATE Ky 1 1 (lat 398)")
@@ -5956,7 +5960,9 @@ final class FormulaStructuredRefTests: XCTestCase {
         XCTAssertEqual(cse(e, "=DATE(2024,T6[Thang] Data!V3:V5,15)", "G1:G3"), [.number(45337), .number(45366), .number(45397)], "PROBE CSE DATE Thang giao 15 (lat 406)")
         XCTAssertEqual(calc(e, "=SUM(DATE(2024,T6[Thang] Data!V3:V5,15))"), .error("#VALUE!"), "PROBE SUM DATE Thang giao VALUE (lat 406)")
         XCTAssertEqual(calc(e, "=SUM(DATE(2024,T6[Thang] Data!V3:V5+0,15))"), .number(136100), "PROBE SUM DATE Thang giao +0 (lat 406)")
-        XCTAssertEqual(calc(e, "=INDEX(DATE(2024,T6[Thang] Data!V3:V5,15),2)"), .error("#VALUE!"), "PROBE INDEX DATE Thang giao VALUE (lat 406)")
+        // M7 lat 427 sua khoa lat 406 co chung cu nhu lat 398: INDEX ep
+        // mang nen DATE nang tren giao Thang nhu ban +0; SUM giu #VALUE!.
+        XCTAssertEqual(calc(e, "=INDEX(DATE(2024,T6[Thang] Data!V3:V5,15),2)"), .number(45366), "PROBE INDEX DATE Thang giao ep mang (lat 427 sua lat 406)")
         XCTAssertEqual(calc(e, "=INDEX(DATE(2024,T6[Thang] Data!V3:V5+0,15),2)"), .number(45366), "PROBE INDEX DATE Thang giao +0 (lat 406)")
         XCTAssertEqual(cse(e, "=DATE(2024,T7[Ky] Data!AC3:AC5,T7[Ky] Data!AC3:AC5)", "G1:G3"), [.number(45324), .number(45354), .number(45386)], "PROBE CSE DATE Ky Ky giao (lat 406)")
         XCTAssertEqual(cse(e, "=DATE(T7[Ky] Data!AC3:AC5,1,1)", "G1:G3"), [.number(732), .number(1097), .number(1462)], "PROBE CSE DATE Ky giao 1 1 (lat 406)")
