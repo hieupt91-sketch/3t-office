@@ -101,6 +101,20 @@
 .vno-license-btn.is-primary { background: #f26b21; border-color: #f26b21; color: #ffffff; }
 .vno-license-btn.is-danger { color: #a52a1c; border-color: #d9a39b; }
 
+.vno-license-welcome-sub { margin: 8px 0 0; font-size: 13px; color: var(--vno-text-muted, #5a6275); }
+
+.vno-license-free {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 4px;
+  background: var(--vno-bg-subtle, #eef0f5);
+  border: 1px solid var(--vno-border-default, rgba(0, 0, 0, 0.12));
+  border-radius: 10px;
+}
+.vno-license-free[hidden] { display: none; }
+
 .vno-license-offline { border: 1px solid var(--vno-border-default, rgba(0, 0, 0, 0.15)); border-radius: 8px; padding: 8px 12px; }
 .vno-license-offline summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .vno-license-offline[open] { display: flex; flex-direction: column; gap: 8px; }

@@ -45,6 +45,10 @@ def verify_token(token: object, public_keys_b64: Iterable[str] = PUBLIC_KEYS_B64
                 return None
             if not isinstance(claims, dict) or claims.get("v") != 1 or not claims.get("lid") or not claims.get("fp"):
                 return None
+            # Chỉ chấp nhận token bản quyền sử dụng. Token thiếu "typ" (bản cũ) coi là "lic" để tương thích
+            # ngược; token loại khác (ví dụ "cert" của Phase 2, ký bằng cặp khóa riêng) bị từ chối ở đây.
+            if claims.get("typ", "lic") != "lic":
+                return None
             return claims
     return None
 

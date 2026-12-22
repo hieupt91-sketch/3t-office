@@ -36,10 +36,24 @@ Hỗ trợ: {SUPPORT_EMAIL}
         order_code = data.get("order_code", "")
         amount_vnd = f"{data.get('amount_vnd', 0):,}".replace(",", ".")
         transfer_content = data.get("transfer_content", order_code)
-        bank_name = data.get("bank_name", "MB (Ngân hàng Quân đội)")
-        bank_account = data.get("bank_account", "3101126773")
-        account_holder = data.get("account_holder", "CONG TY TNHH DT CN VA XL 3T")
+        # Thong tin ngan hang nhan tien CHI do chu so huu cau hinh (qua payment adapter); khong bao gio dung so/ten cung.
+        bank_name = str(data.get("bank_name", "")).strip()
+        bank_account = str(data.get("bank_account", "")).strip()
+        account_holder = str(data.get("account_holder", "")).strip()
         expires_at = data.get("expires_at", "24 giờ")
+
+        if bank_account and bank_name and account_holder:
+            payment_block = f"""HƯỚNG DẪN THANH TOÁN CHUYỂN KHOẢN:
+- Ngân hàng: {bank_name}
+- Số tài khoản: {bank_account}
+- Chủ tài khoản: {account_holder}
+- Số tiền: {amount_vnd} VND
+- Nội dung chuyển khoản: {transfer_content} (Bắt buộc ghi chính xác mã đơn hàng)
+
+Thời hạn thanh toán: {expires_at}. Sau khi hệ thống nhận được chuyển khoản, mã bản quyền sẽ được tự động kích hoạt và gửi tới email của Quý khách ngay lập tức."""
+        else:
+            payment_block = f"""Thông tin thanh toán sẽ được 3T Office gửi tới Quý khách khi mở bán trực tuyến.
+Vui lòng liên hệ {SUPPORT_EMAIL} để được hướng dẫn hoàn tất đơn hàng #{order_code}."""
 
         subject = f"Xác nhận đơn hàng #{order_code} — 3T Office"
         body = f"""Kính gửi Quý khách,
@@ -50,17 +64,36 @@ Thông tin đơn hàng #{order_code}:
 - Số lượng key: {data.get('quantity', 1)}
 - Tổng thanh toán: {amount_vnd} VND
 
-HƯỚNG DẪN THANH TOÁN CHUYỂN KHOẢN:
-- Ngân hàng: {bank_name}
-- Số tài khoản: {bank_account}
-- Chủ tài khoản: {account_holder}
-- Số tiền: {amount_vnd} VND
-- Nội dung chuyển khoản: {transfer_content} (Bắt buộc ghi chính xác mã đơn hàng)
-
-Thời hạn thanh toán: {expires_at}. Sau khi hệ thống nhận được chuyển khoản, mã bản quyền sẽ được tự động kích hoạt và gửi tới email của Quý khách ngay lập tức.
+{payment_block}
 
 Trân trọng,
 {COMPANY_NAME}
+"""
+        return subject, body
+
+    elif template_name == "free_key_issued":
+        # Phase 1: cap key mien phi qua dang ky email. Gui THANG key (khong OTP), moi key gan 1 may.
+        key_str = raw_keys[0] if raw_keys else f"…{data.get('key_hint', '')}"
+        subject = "Mã kích hoạt 3T Office miễn phí của Quý khách"
+        body = f"""Kính gửi Quý khách,
+
+3T Office MIỄN PHÍ đầy đủ mọi tính năng (Doc, Sheet, Slide) — mở, chỉnh sửa, lưu, in và xuất tệp không giới hạn, chạy ngoại tuyến hoàn toàn trên máy của Quý khách.
+
+Mã kích hoạt miễn phí cho máy này của Quý khách là:
+
+    {key_str}
+
+HƯỚNG DẪN KÍCH HOẠT 3 BƯỚC:
+1. Mở ứng dụng 3T Office (Doc, Sheet hoặc Slide) trên máy tính.
+2. Ở màn hình chào, hoặc vào trình đơn: Tệp ▸ Tài khoản và bản quyền.
+3. Dán mã ở trên vào ô kích hoạt rồi bấm 'Kích hoạt máy này'.
+
+Lưu ý: mỗi mã miễn phí gắn với 1 máy tính. Nếu cần dùng trên nhiều máy, Quý khách có thể đăng ký nhận thêm mã miễn phí cho từng máy.
+Sau khi kích hoạt, Quý khách dùng được bình thường kể cả khi không có mạng Internet.
+
+Trân trọng,
+{COMPANY_NAME}
+Hỗ trợ kỹ thuật: {SUPPORT_EMAIL}
 """
         return subject, body
 

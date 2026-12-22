@@ -184,18 +184,27 @@ def issue_license_token(
     check_days: int = 30,
     updates_until: str | None = None,
     platform: str = "windows",
+    typ: str = "lic",
+    mode: str = "offline_perpetual",
 ) -> tuple[str, str]:
     """Tạo token bản quyền ký bằng Ed25519.
-    
-    Trả về tuple (token_string, next_check_iso).
+
+    - typ: loại token ("lic" cho bản quyền sử dụng; Phase 2 sẽ dùng "cert" với cặp khóa riêng).
+    - mode: "offline_perpetual" (không bắt buộc kiểm tra lại định kỳ) khi check_days<=0.
+    Trả về tuple (token_string, next_check_iso). next_check_iso = "" nếu không yêu cầu kiểm tra lại.
     """
     now_ts = int(time.time())
-    check_by_ts = now_ts + check_days * 86400
-    next_check_dt = datetime.fromtimestamp(check_by_ts, tz=timezone.utc)
-    next_check_iso = next_check_dt.isoformat(timespec="seconds")
+    if check_days and check_days > 0:
+        check_by_ts: int | None = now_ts + check_days * 86400
+        next_check_iso = datetime.fromtimestamp(check_by_ts, tz=timezone.utc).isoformat(timespec="seconds")
+    else:
+        check_by_ts = None
+        next_check_iso = ""
 
     payload = {
         "v": 1,
+        "typ": typ,
+        "mode": mode,
         "lid": license_id,
         "edition": edition,
         "fp": device_fingerprint,
@@ -234,6 +243,10 @@ def verify_license_token(
         if not isinstance(payload, dict):
             return None
         if payload.get("v") != 1:
+            return None
+        # Chi chap nhan token ban quyen su dung. Token thieu "typ" (cu) duoc coi la "lic" de tuong thich nguoc;
+        # moi token loai khac (vi du "cert" cua Phase 2, ky bang cap khoa rieng) bi tu choi o day.
+        if payload.get("typ", "lic") != "lic":
             return None
         if not payload.get("lid") or not payload.get("fp"):
             return None

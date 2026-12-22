@@ -55,10 +55,18 @@ async function runApp([app, label]) {
     record(label, "Hộp bản quyền mở được", !!opened);
     const status = await until(cdp, `document.querySelector('#vno-license-status .vno-license-badge')?.textContent ?? ''`);
     const statusText = await cdp.evaluate(`document.querySelector('#vno-license-status')?.innerText ?? ''`);
-    record(label, "Trạng thái dùng thử 30 ngày", status === "Dùng thử" && /30 ngày/.test(statusText), statusText.replace(/\s+/g, " ").slice(0, 80));
+    record(label, "Trạng thái Chưa đăng ký, dùng đầy đủ miễn phí", status === "Chưa đăng ký" && /đầy đủ/.test(statusText), statusText.replace(/\s+/g, " ").slice(0, 80));
 
-    const focusOnInput = await cdp.evaluate(`document.activeElement?.id === 'vno-license-key'`);
-    record(label, "Ô mã kích hoạt được focus sẵn", focusOnInput === true);
+    // Luồng key miễn phí qua email: email sai bị chặn ngay trên máy (không gọi mạng tới cổng đóng).
+    const hasEmail = await cdp.evaluate(`!!document.querySelector('#vno-license-email') && !!document.querySelector('#vno-license-free-request')`);
+    record(label, "Có ô email và nút Nhận key miễn phí", hasEmail === true);
+    await cdp.evaluate(`(() => { const e = document.querySelector('#vno-license-email'); e.value='khong-hop-le'; e.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#vno-license-free-request').click(); return 1; })()`);
+    const badEmailMsg = await until(cdp, `/[Ee]mail chưa hợp lệ/.test(document.querySelector('#vno-license-message:not([hidden])')?.textContent ?? '') ? document.querySelector('#vno-license-message').textContent : ''`);
+    record(label, "Email sai bị báo lỗi ngay trên máy", !!badEmailMsg, badEmailMsg || "");
+    await cdp.evaluate(`document.querySelector('#vno-license-message')?.setAttribute('hidden',''); 1`);
+
+    const focusOnInput = await cdp.evaluate(`document.activeElement?.id === 'vno-license-email' || document.activeElement?.id === 'vno-license-key'`);
+    record(label, "Ô nhập được focus sẵn", focusOnInput === true);
 
     await typeText(cdp, "3to abcde-fghjk mnpqr stvwz");
     const typed = await cdp.evaluate(`document.querySelector('#vno-license-key').value`);
@@ -77,7 +85,7 @@ async function runApp([app, label]) {
     await cdp.evaluate(`document.querySelector('#vno-license-activate').click(); 1`);
     const netMessage = await until(cdp, `document.querySelector('#vno-license-message:not([hidden])')?.textContent ?? ''`, 20000);
     record(label, "Mất mạng: thông báo tiếng Việt rõ ràng, trạng thái giữ nguyên", /Không kết nối được máy chủ bản quyền/.test(netMessage || "")
-      && /Dùng thử/.test(await cdp.evaluate(`document.querySelector('#vno-license-status')?.innerText ?? ''`)), netMessage || "");
+      && /Chưa đăng ký/.test(await cdp.evaluate(`document.querySelector('#vno-license-status')?.innerText ?? ''`)), netMessage || "");
 
     await cdp.evaluate(`document.querySelector('#vno-license-offline').open = true; 1`);
     const deviceCode = await cdp.evaluate(`document.querySelector('#vno-license-device-code')?.textContent ?? ''`);

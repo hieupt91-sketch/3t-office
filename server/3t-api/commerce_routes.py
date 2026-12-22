@@ -16,6 +16,7 @@ import hmac
 import io
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -83,6 +84,22 @@ class ShopOrderCreateRequest(BaseModel):
     customer: CustomerInput
     want_invoice: bool = Field(default=False)
     source: str = Field(default="web", pattern=r"^(web|admin|apple_iap|google_play)$")
+
+
+class FreeKeyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    email: str = Field(min_length=5, max_length=255)
+    full_name: str = Field(default="", max_length=128)
+    locale: str = Field(default="vi", max_length=8)
+    website: str = Field(default="", max_length=255)  # honeypot: khách thật luôn để rỗng
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not _EMAIL_RE.fullmatch(cleaned):
+            raise ValueError("Email không đúng định dạng")
+        return cleaned
 
 
 class PortalLoginRequest(BaseModel):
@@ -266,6 +283,15 @@ def register_commerce_routes(
                     "message": "Chưa mở bán trực tuyến. Vui lòng liên hệ 3T để mua bản quyền.",
                 })
 
+            # Key MIỄN PHÍ chỉ cấp qua luồng đăng ký email POST /api/v1/license/free/request (có honeypot,
+            # rate-limit, fail-closed và KHÔNG trả key thô trong HTTP). Shop công khai KHÔNG tự cấp key cho
+            # đơn 0đ nữa — chặn vector lạm dụng tạo đơn 0đ để lấy key vô hạn. Admin cấp key qua trang quản trị.
+            if plan["price_vnd"] * payload.quantity <= 0:
+                return JSONResponse(status_code=400, content={
+                    "error": "free_not_via_shop",
+                    "message": "Bản quyền miễn phí được cấp qua đăng ký email ngay trong ứng dụng (mục Tài khoản và bản quyền), không qua đơn hàng.",
+                })
+
             # 2. Xu ly khach hang (Customer)
             cust_row = conn.execute(
                 "SELECT id FROM customers WHERE email = ?", (payload.customer.email,)
@@ -301,7 +327,7 @@ def register_commerce_routes(
                 order_code = f"3T-{date_prefix}-{str(uuid.uuid4())[:4].upper()}"
 
             expires_at = datetime.fromtimestamp(time.time() + 86400, tz=timezone.utc).isoformat(timespec="seconds")
-            initial_status = "paid" if amount_vnd == 0 else "pending_payment"
+            initial_status = "pending_payment"  # đơn 0đ đã bị chặn ở trên; tới đây luôn là đơn có tiền
 
             conn.execute(
                 """INSERT INTO orders (id, code, customer_id, plan_id, quantity, seats_per_key, amount_vnd, discount_vnd,
@@ -319,41 +345,7 @@ def register_commerce_routes(
                     (str(uuid.uuid4()), order_id, payload.customer.name, payload.customer.tax_code, payload.customer.address, now_iso, now_iso),
                 )
 
-            # 4. Neu gia = 0: Tu dong hoan tat, ghi nhan payment free va cap key
-            if amount_vnd == 0:
-                payment_id = str(uuid.uuid4())
-                conn.execute(
-                    """INSERT INTO payments (id, order_id, provider, provider_ref, amount_vnd, currency, status, paid_at, created_at, updated_at)
-                       VALUES (?, ?, 'free', ?, 0, 'VND', 'succeeded', ?, ?, ?)""",
-                    (payment_id, order_id, f"free_{order_code}", now_iso, now_iso, now_iso),
-                )
-
-                ok, keys, msg = fulfill_order_idempotent(
-                    conn=conn,
-                    order_id=order_id,
-                    secret_for_email_enc=cfg.install_token_secret,
-                    email_service=email_service,
-                )
-
-                conn.commit()
-
-                return JSONResponse(
-                    status_code=200,
-                    content={
-                        "order_code": order_code,
-                        "amount_vnd": 0,
-                        "status": "fulfilled",
-                        "message": "Đơn hàng miễn phí đã được hoàn tất và cấp mã bản quyền",
-                        "keys": keys,
-                        "payment": {
-                            "method": "free",
-                            "status": "succeeded",
-                            "amount_vnd": 0,
-                        },
-                    },
-                )
-
-            # 5. Neu gia > 0: Sinh thong tin chuyen khoan VietQR
+            # 4. Sinh thong tin chuyen khoan VietQR (don 0d da bi chan o tren)
             order_dict = {
                 "id": order_id,
                 "code": order_code,
@@ -408,6 +400,100 @@ def register_commerce_routes(
                     },
                 },
             )
+
+    @router.post("/api/v1/license/free/request")
+    async def request_free_key(request: Request, payload: FreeKeyRequest) -> Response:
+        """Phase 1: cấp mã bản quyền MIỄN PHÍ qua đăng ký email.
+
+        - Gửi THẲNG key qua email (không OTP). Mỗi mã gắn 1 máy (seats_max=1).
+        - KHÔNG trả key thô trong HTTP response (chống thu hoạch key).
+        - Fail-closed: chưa cấu hình SMTP thì không sinh key mồ côi.
+        """
+        neutral_ok = {
+            "ok": True,
+            "status": "queued",
+            "message": "Nếu email hợp lệ, mã kích hoạt miễn phí sẽ được gửi tới hộp thư của Quý khách (kiểm tra cả mục Spam).",
+        }
+
+        # Honeypot: bot điền trường ẩn -> phản hồi trung tính, không tạo key/không gửi mail.
+        if payload.website.strip():
+            return JSONResponse(status_code=200, content=neutral_ok)
+
+        # Công tắc tắt nhanh phía máy chủ.
+        if os.environ.get("FREE_EMAIL_FLOW_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
+            return JSONResponse(status_code=503, content={
+                "error": "free_flow_disabled",
+                "message": "Tính năng cấp mã miễn phí tạm thời chưa mở. Vui lòng thử lại sau.",
+            })
+
+        # Fail-closed: chưa cấu hình SMTP -> KHÔNG sinh key mồ côi.
+        if not email_service.is_configured:
+            return JSONResponse(status_code=503, content={
+                "error": "email_service_unavailable",
+                "message": "Dịch vụ email chưa sẵn sàng. Vui lòng thử lại sau hoặc liên hệ hỗ trợ.",
+            })
+
+        peer = get_real_client_ip(request)
+        email = payload.email  # đã chuẩn hóa chữ thường bởi validator
+        email_bucket = hashlib.sha256(email.encode("utf-8")).hexdigest()[:16]
+        if not limiter.allow(f"free_ip:{peer}", 5, cfg.rate_window_seconds):
+            return JSONResponse(status_code=429, content={
+                "error": "rate_limited",
+                "message": "Quá nhiều yêu cầu từ địa chỉ này. Vui lòng thử lại sau ít phút.",
+            })
+        if not limiter.allow(f"free_email:{email_bucket}", 3, cfg.rate_window_seconds):
+            return JSONResponse(status_code=429, content={
+                "error": "rate_limited",
+                "message": "Email này vừa yêu cầu mã. Vui lòng kiểm tra hộp thư hoặc thử lại sau ít phút.",
+            })
+
+        raw_key = lic_mod.generate_license_key()
+        canonical = lic_mod.normalize_and_validate_key(raw_key)
+        if not canonical:
+            return JSONResponse(status_code=500, content={
+                "error": "generation_failed",
+                "message": "Lỗi sinh mã bản quyền. Vui lòng thử lại.",
+            })
+        khash = lic_mod.hash_key(canonical)
+        khint = lic_mod.extract_hint(canonical)
+        key_id = str(uuid.uuid4())
+        now_iso = now_utc_iso()
+
+        with get_db() as conn:
+            cust = conn.execute("SELECT id FROM customers WHERE email = ?", (email,)).fetchone()
+            if cust:
+                customer_id = cust["id"]
+            else:
+                customer_id = str(uuid.uuid4())
+                conn.execute(
+                    "INSERT INTO customers (id, email, full_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (customer_id, email, payload.full_name or email.split("@")[0], now_iso, now_iso),
+                )
+
+            conn.execute(
+                """INSERT INTO license_keys (id, key_hash, key_hint, note, email, seats_max, status, created_at,
+                                             order_id, customer_id, source, plan_id, platforms)
+                   VALUES (?, ?, ?, ?, ?, 1, 'active', ?, NULL, ?, 'email_free', NULL, 'windows')""",
+                (key_id, khash, khint, "Mã miễn phí đăng ký qua email", email, now_iso, customer_id),
+            )
+
+            # Gửi THẲNG key qua email (mã hóa trong outbox); KHÔNG trả raw key trong response.
+            email_service.queue_email(
+                conn=conn,
+                to_email=email,
+                template="free_key_issued",
+                data={"key_hint": khint},
+                raw_keys=[canonical],
+                encryption_secret=cfg.install_token_secret,
+            )
+            conn.commit()
+
+        return JSONResponse(status_code=200, content={
+            "ok": True,
+            "status": "queued",
+            "key_hint": f"…{khint}",
+            "message": "Mã kích hoạt miễn phí đã được gửi tới email của Quý khách. Vui lòng kiểm tra hộp thư (kể cả mục Spam).",
+        })
 
     @router.get("/api/v1/shop/orders/{code}")
     async def get_shop_order_status(code: str) -> dict[str, Any]:
