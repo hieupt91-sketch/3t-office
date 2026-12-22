@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -208,6 +210,7 @@ class PrintPipeline:
         convert_notes_pdf: Callable[[str, str, str, str], str] | None = None,
         inspect_pdf: Callable[[str, str], int],
         render_page: Callable[[str, str, int, str], None],
+        render_pages: Callable[[str, str, list[int], str], None] | None = None,
         print_pdf: Callable[[str, str, str, int, str, str | None], dict],
     ):
         self._write_source = write_source
@@ -217,9 +220,154 @@ class PrintPipeline:
         self._convert_notes_pdf = convert_notes_pdf
         self._inspect_pdf = inspect_pdf
         self._render_page = render_page
+        self._render_pages = render_pages
         self._print_pdf = print_pdf
         self._sessions: dict[str, dict] = {}
+        self._jobs: dict[str, dict] = {}
+        self._page_cache: dict[tuple[str, int], bytes] = {}
+        self._page_cache_bytes = 0
+        self._cache_enabled = os.environ.get("VNO_PRINT_PAGE_CACHE", "1").strip().lower() not in {"0", "false", "off", "no"}
+        self._batch_enabled = os.environ.get("VNO_PRINT_BATCH_RENDER", "1").strip().lower() not in {"0", "false", "off", "no"}
+        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="VNO print")
         self._lock = threading.RLock()
+
+    @staticmethod
+    def _cache_key(content: str, app_kind: str, print_options: dict, engine: str) -> str:
+        payload = json.dumps(
+            {
+                "content": content,
+                "app": app_kind,
+                "options": print_options,
+                "engine": engine,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    def _cache_page_locked(self, key: tuple[str, int], data: bytes) -> None:
+        previous = self._page_cache.pop(key, None)
+        if previous is not None:
+            self._page_cache_bytes -= len(previous)
+        self._page_cache[key] = data
+        self._page_cache_bytes += len(data)
+        # Keep the cache useful on long-running desktop sessions without allowing
+        # a large document to retain every rendered page forever.
+        max_bytes = int(os.environ.get("VNO_PRINT_CACHE_BYTES", str(128 * 1024 * 1024)))
+        while self._page_cache and self._page_cache_bytes > max_bytes:
+            _, evicted = self._page_cache.popitem()
+            self._page_cache_bytes -= len(evicted)
+
+    def _job_response_locked(self, job_id: str) -> dict:
+        job = self._jobs.get(job_id)
+        if not job:
+            return {"status": "error", "message": "Tác vụ in đã hết hạn hoặc không tồn tại."}
+        response = dict(job["response"])
+        response["jobId"] = job_id
+        response["progress"] = int(job.get("progress", response.get("progress", 0)))
+        return response
+
+    def _set_job(self, job_id: str, *, status: str, progress: int, response: dict | None = None) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            if job.get("status") == "cancelled" and status != "cancelled":
+                return
+            job["status"] = status
+            job["progress"] = max(0, min(100, int(progress)))
+            if response is not None:
+                job["response"] = response
+
+    def _submit(self, fn: Callable, *args) -> dict:
+        job_id = uuid.uuid4().hex
+        with self._lock:
+            self._jobs[job_id] = {
+                "status": "pending",
+                "progress": 0,
+                "response": {"status": "pending", "message": "Đang dựng bản xem trước…"},
+                "session_id": args[0] if args and isinstance(args[0], str) else None,
+                "future": None,
+            }
+        future = self._executor.submit(fn, job_id, *args)
+        with self._lock:
+            if job_id in self._jobs:
+                self._jobs[job_id]["future"] = future
+        with self._lock:
+            return self._job_response_locked(job_id)
+
+    def _run_prepare_job(self, job_id: str, *args) -> None:
+        self._set_job(job_id, status="running", progress=1, response={"status": "running", "message": "Đang chuẩn bị bản in…"})
+        try:
+            result = self.prepare(*args, progress=lambda value, message: self._set_job(
+                job_id, status="running", progress=value,
+                response={"status": "running", "message": message},
+            ))
+            with self._lock:
+                cancelled = self._jobs.get(job_id, {}).get("status") == "cancelled"
+            if cancelled:
+                if result.get("sessionId"):
+                    self.cancel(result["sessionId"])
+                return
+            self._set_job(job_id, status="ok" if result.get("status") == "ok" else "error", progress=100, response=result)
+        except Exception as exc:
+            self._set_job(job_id, status="error", progress=100, response={"status": "error", "message": f"Không tạo được bản xem trước để in: {exc}"})
+
+    def submit_prepare(self, *args) -> dict:
+        return self._submit(self._run_prepare_job, *args)
+
+    def _run_preview_job(self, job_id: str, session_id: str, page_number: int) -> None:
+        self._set_job(job_id, status="running", progress=5, response={"status": "running", "message": f"Đang dựng trang {page_number}…"})
+        try:
+            result = self.preview_page(session_id, page_number)
+            status = "ok" if result.get("status") == "ok" else "error"
+            self._set_job(job_id, status=status, progress=100, response=result)
+        except Exception as exc:
+            self._set_job(job_id, status="error", progress=100, response={"status": "error", "message": f"Không dựng được ảnh trang {page_number}: {exc}"})
+        finally:
+            with self._lock:
+                session = self._sessions.get(session_id)
+                if session:
+                    session["active_jobs"].discard(job_id)
+                    if session.get("cancelled") and not session["active_jobs"]:
+                        self._sessions.pop(session_id, None)
+                        session["temp_dir"].cleanup()
+
+    def submit_preview(self, session_id: str, page_number: int) -> dict:
+        session_id = str(session_id or "")
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if not session:
+                return {"status": "error", "message": "Phiên xem trước đã hết hạn. Hãy mở lại hộp thoại in."}
+            if type(page_number) is not int or not 1 <= page_number <= session["page_count"]:
+                return {"status": "error", "message": "Số trang xem trước nằm ngoài tài liệu."}
+            cache_key = (session["render_cache_key"], page_number - 1)
+            if self._cache_enabled and cache_key in self._page_cache:
+                data = self._page_cache.pop(cache_key)
+                self._page_cache[cache_key] = data
+                return {"status": "ok", "dataUrl": f"data:image/png;base64,{base64.b64encode(data).decode('ascii')}"}
+            existing = session["preview_jobs"].get(page_number)
+            if existing:
+                return self._job_response_locked(existing)
+            job_id = uuid.uuid4().hex
+            self._jobs[job_id] = {
+                "status": "pending", "progress": 0,
+                "response": {"status": "pending", "message": f"Đang dựng trang {page_number}…"},
+                "session_id": session_id, "future": None,
+            }
+            session["preview_jobs"][page_number] = job_id
+            session["active_jobs"].add(job_id)
+        future = self._executor.submit(self._run_preview_job, job_id, session_id, page_number)
+        with self._lock:
+            if job_id in self._jobs:
+                self._jobs[job_id]["future"] = future
+            return self._job_response_locked(job_id)
+
+    def job_status(self, job_id: str) -> dict:
+        with self._lock:
+            return self._job_response_locked(str(job_id or ""))
 
     def prepare(
         self,
@@ -229,6 +377,7 @@ class PrintPipeline:
         source_path: str | None = None,
         use_office: bool = True,
         print_options: dict | None = None,
+        progress: Callable[[int, str], None] | None = None,
     ) -> dict:
         if app_kind not in {"writer", "sheet", "slides"}:
             return {"status": "error", "message": "Không xác định được ứng dụng cần in."}
@@ -239,6 +388,8 @@ class PrintPipeline:
         temp_dir = tempfile.TemporaryDirectory(prefix="vnoffice_print_", ignore_cleanup_errors=True)
         root = temp_dir.name
         try:
+            if progress:
+                progress(5, "Đang ghi dữ liệu tài liệu…")
             _t = time.perf_counter()
             if app_kind == "sheet" and isinstance(print_options, dict):
                 native_source_path = self._write_source(
@@ -247,6 +398,8 @@ class PrintPipeline:
             else:
                 native_source_path = self._write_source(content, app_kind, root, source_path)
             _perf("print_write_source", _t, chars=len(content))
+            if progress:
+                progress(30, "Đang dựng PDF xem trước…")
             _t = time.perf_counter()
             options = print_options if isinstance(print_options, dict) else {}
             slides_mode = str(options.get("slidesPrintMode") or "slides") if app_kind == "slides" else "slides"
@@ -284,6 +437,8 @@ class PrintPipeline:
                 raise RuntimeError("LibreOffice không tạo được tệp PDF xem trước.")
             _perf("print_convert_pdf", _t, engine=engine_name,
                   bytes=Path(pdf_path).stat().st_size if Path(pdf_path).is_file() else 0)
+            if progress:
+                progress(85, "Đang xác định số trang…")
             _t = time.perf_counter()
             page_count = self._inspect_pdf(app_kind, pdf_path)
             _perf("print_inspect_pdf", _t)
@@ -297,8 +452,15 @@ class PrintPipeline:
                     "pdf_path": str(pdf_path),
                     "page_count": page_count,
                     "engine": engine_name,
+                    "render_cache_key": self._cache_key(content, app_kind, options, engine_name),
                     "suggested_name": Path(str(suggested_name or "TaiLieu")).stem or "TaiLieu",
+                    "preview_jobs": {},
+                    "active_jobs": set(),
+                    "cancelled": False,
+                    "render_lock": threading.Lock(),
                 }
+            if progress:
+                progress(100, "Đã sẵn sàng bản xem trước.")
             return {
                 "status": "ok", "sessionId": session_id,
                 "pageCount": page_count, "engine": engine_name,
@@ -314,13 +476,52 @@ class PrintPipeline:
                 return {"status": "error", "message": "Phiên xem trước đã hết hạn. Hãy mở lại hộp thoại in."}
             if type(page_number) is not int or not 1 <= page_number <= session["page_count"]:
                 return {"status": "error", "message": "Số trang xem trước nằm ngoài tài liệu."}
-            image_path = Path(session["temp_dir"].name) / f"page-{page_number:05d}.png"
-            try:
-                self._render_page(session["app_kind"], session["pdf_path"], page_number - 1, str(image_path))
-                data = base64.b64encode(image_path.read_bytes()).decode("ascii")
-                return {"status": "ok", "dataUrl": f"data:image/png;base64,{data}"}
-            except Exception as exc:
-                return {"status": "error", "message": f"Không dựng được ảnh trang {page_number}: {exc}"}
+            cache_key = (session["render_cache_key"], page_number - 1)
+            cached = self._page_cache.get(cache_key) if self._cache_enabled else None
+            if cached is not None:
+                self._page_cache.pop(cache_key)
+                self._page_cache[cache_key] = cached
+                return {"status": "ok", "dataUrl": f"data:image/png;base64,{base64.b64encode(cached).decode('ascii')}"}
+            render_lock = session["render_lock"]
+        try:
+            with render_lock:
+                with self._lock:
+                    session = self._sessions.get(str(session_id or ""))
+                    if not session or session.get("cancelled"):
+                        return {"status": "error", "message": "Phiên xem trước đã bị hủy."}
+                    cache_key = (session["render_cache_key"], page_number - 1)
+                    cached = self._page_cache.get(cache_key) if self._cache_enabled else None
+                    if cached is not None:
+                        return {"status": "ok", "dataUrl": f"data:image/png;base64,{base64.b64encode(cached).decode('ascii')}"}
+                    page_indices = [page_number - 1]
+                    if self._render_pages and self._batch_enabled:
+                        page_indices.extend(
+                            index for index in range(page_number, min(session["page_count"], page_number + 3))
+                            if (session["render_cache_key"], index) not in self._page_cache
+                        )
+                    temp_dir = Path(session["temp_dir"].name)
+                    app_kind, pdf_path = session["app_kind"], session["pdf_path"]
+                if self._render_pages and self._batch_enabled:
+                    self._render_pages(app_kind, pdf_path, page_indices, str(temp_dir))
+                else:
+                    self._render_page(app_kind, pdf_path, page_number - 1, str(temp_dir / f"page-{page_number:05d}.png"))
+                with self._lock:
+                    session = self._sessions.get(str(session_id or ""))
+                    if not session:
+                        return {"status": "error", "message": "Phiên xem trước đã bị hủy."}
+                    for index in page_indices:
+                        image_path = temp_dir / f"page-{index + 1:05d}.png"
+                        data = image_path.read_bytes()
+                        if self._cache_enabled:
+                            self._cache_page_locked((session["render_cache_key"], index), data)
+                    data = (
+                        self._page_cache[(session["render_cache_key"], page_number - 1)]
+                        if self._cache_enabled
+                        else (temp_dir / f"page-{page_number:05d}.png").read_bytes()
+                    )
+                    return {"status": "ok", "dataUrl": f"data:image/png;base64,{base64.b64encode(data).decode('ascii')}"}
+        except Exception as exc:
+            return {"status": "error", "message": f"Không dựng được ảnh trang {page_number}: {exc}"}
 
     def print_document(
         self,
@@ -364,10 +565,31 @@ class PrintPipeline:
 
     def cancel(self, session_id: str) -> bool:
         with self._lock:
-            session = self._sessions.pop(str(session_id or ""), None)
+            session_id = str(session_id or "")
+            session = self._sessions.get(session_id)
+            job = self._jobs.get(session_id)
+            if job and job["status"] in {"pending", "running"}:
+                job["status"] = "cancelled"
+                job["progress"] = 100
+                job["response"] = {"status": "cancelled", "message": "Đã hủy tác vụ in."}
+                if job.get("future"):
+                    job["future"].cancel()
+                return True
         if not session:
             return False
-        session["temp_dir"].cleanup()
+        session["cancelled"] = True
+        for job_id in session["active_jobs"]:
+            job = self._jobs.get(job_id)
+            if job and job["status"] in {"pending", "running"}:
+                job["status"] = "cancelled"
+                job["progress"] = 100
+                job["response"] = {"status": "cancelled", "message": "Đã hủy tác vụ in."}
+                if job.get("future"):
+                    job["future"].cancel()
+        if not session["active_jobs"]:
+            with self._lock:
+                self._sessions.pop(session_id, None)
+            session["temp_dir"].cleanup()
         return True
 
     def suggested_name(self, session_id: str) -> str:
@@ -388,5 +610,12 @@ class PrintPipeline:
         with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
+            for job in self._jobs.values():
+                if job["status"] in {"pending", "running"}:
+                    job["status"] = "cancelled"
+                    job["response"] = {"status": "cancelled", "message": "Đã đóng phiên in."}
+                    if job.get("future"):
+                        job["future"].cancel()
         for session in sessions:
             session["temp_dir"].cleanup()
+        self._executor.shutdown(wait=False, cancel_futures=True)

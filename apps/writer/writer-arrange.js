@@ -61,6 +61,7 @@ export class WriterArrangeController {
     this.overlay = null;
     this.wrapMenu = null;
     this._isResizing = false;
+    this._moveCleanup = null;
     this._lockAspectRatio = true;
 
     this._onScrollOrResize = () => this._positionOverlay();
@@ -82,8 +83,26 @@ export class WriterArrangeController {
     };
 
     this._keyHandler = (event) => {
-      if (!this.selectedImage || (event.key !== "Delete" && event.key !== "Backspace")) return;
+      if (!this.selectedImage) return;
       if (event.target?.matches?.("input,select,textarea")) return;
+
+      const arrowDelta = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1]
+      }[event.key];
+      if (arrowDelta && this._isMovableImage(this.selectedImage)) {
+        const step = event.shiftKey ? 10 : 1;
+        const moved = this._moveImageBy(arrowDelta[0] * step, arrowDelta[1] * step);
+        if (moved) {
+          event.preventDefault();
+          this._commit("writer.image.move");
+        }
+        return;
+      }
+
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
       event.preventDefault();
       this.adapter?.flushTyping?.();
       this.selectedImage.remove();
@@ -93,6 +112,8 @@ export class WriterArrangeController {
 
     this.body.addEventListener("click", this._clickHandler);
     this.body.addEventListener("keydown", this._keyHandler);
+    this._pointerDownHandler = (event) => this._startMove(event);
+    this.body.addEventListener("pointerdown", this._pointerDownHandler);
 
     if (typeof window !== "undefined") {
       window.addEventListener("resize", this._onScrollOrResize);
@@ -108,6 +129,9 @@ export class WriterArrangeController {
   destroy() {
     this.body?.removeEventListener?.("click", this._clickHandler);
     this.body?.removeEventListener?.("keydown", this._keyHandler);
+    this.body?.removeEventListener?.("pointerdown", this._pointerDownHandler);
+    this._moveCleanup?.();
+    this._moveCleanup = null;
     if (typeof window !== "undefined") {
       window.removeEventListener("resize", this._onScrollOrResize);
       this.body.parentElement?.removeEventListener("scroll", this._onScrollOrResize);
@@ -122,6 +146,7 @@ export class WriterArrangeController {
     this.selectedImage = image;
     image.classList?.add("is-vno-image-selected");
     image.setAttribute?.("tabindex", "0");
+    image.setAttribute?.("data-help-entry", "writer.image.resizeWrap");
     this._syncContextualTab(true);
     this.ribbonHost?.selectTab?.("pictureFormat");
     this._renderRibbonGroup();
@@ -131,6 +156,7 @@ export class WriterArrangeController {
 
   clearSelection() {
     this.selectedImage?.classList?.remove("is-vno-image-selected");
+    this.selectedImage?.removeAttribute?.("data-help-entry");
     this.selectedImage = null;
     this._syncContextualTab(false);
     this._hideOverlay();
@@ -207,6 +233,76 @@ export class WriterArrangeController {
     this.overlay.style.width = `${imgRect.width || this.selectedImage.offsetWidth || 200}px`;
     this.overlay.style.height = `${imgRect.height || this.selectedImage.offsetHeight || 150}px`;
     this.overlay.style.display = "block";
+  }
+
+  _movePageScale() {
+    const rect = this.page?.getBoundingClientRect?.();
+    const width = Number(this.page?.offsetWidth || 0);
+    if (!rect || !width || !Number.isFinite(rect.width) || rect.width <= 0) return 1;
+    return rect.width / width || 1;
+  }
+
+  _isMovableImage(image) {
+    if (!image) return false;
+    if (image.closest?.('[data-vno-float="image"]')) return true;
+    return image.style?.position === "absolute";
+  }
+
+  _moveImageBy(deltaX, deltaY) {
+    const image = this.selectedImage;
+    if (!this._isMovableImage(image)) return false;
+    const moved = this.adapter?.moveImageBy?.(image, deltaX, deltaY);
+    if (!moved) return false;
+    this._positionOverlay();
+    return true;
+  }
+
+  _startMove(event) {
+    if (event.button !== 0 || event.target?.closest?.(".vno-image-resize-handle, .vno-image-quick-wrap-btn")) return false;
+    const image = event.target?.closest?.("img");
+    if (!image || !this.body?.contains?.(image) || !this._isMovableImage(image)) return false;
+
+    this.selectImage(image);
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    this._moveCleanup?.();
+
+    const pointerId = event.pointerId;
+    if (typeof document === "undefined") return false;
+    const scale = this._movePageScale();
+    let lastX = 0;
+    let lastY = 0;
+    let moved = false;
+    const onMove = (moveEvent) => {
+      if (pointerId != null && moveEvent.pointerId != null && moveEvent.pointerId !== pointerId) return;
+      const currentX = (moveEvent.clientX - event.clientX) / scale;
+      const currentY = (moveEvent.clientY - event.clientY) / scale;
+      const stepX = currentX - lastX;
+      const stepY = currentY - lastY;
+      if (!stepX && !stepY) return;
+      if (this._moveImageBy(stepX, stepY)) {
+        lastX = currentX;
+        lastY = currentY;
+        moved = true;
+      }
+    };
+    const onUp = (upEvent) => {
+      if (pointerId != null && upEvent.pointerId != null && upEvent.pointerId !== pointerId) return;
+      cleanup();
+      if (moved) this._commit("writer.image.move");
+    };
+    const cleanup = () => {
+      document.removeEventListener?.("pointermove", onMove);
+      document.removeEventListener?.("pointerup", onUp);
+      document.removeEventListener?.("pointercancel", onUp);
+      if (this._moveCleanup === cleanup) this._moveCleanup = null;
+    };
+
+    this._moveCleanup = cleanup;
+    document.addEventListener?.("pointermove", onMove);
+    document.addEventListener?.("pointerup", onUp);
+    document.addEventListener?.("pointercancel", onUp);
+    return true;
   }
 
   _hideOverlay() {

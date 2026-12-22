@@ -158,5 +158,37 @@ export async function runSheetRulesValidationTests() {
     assert(!grid.hiddenRows.has(2) && grid.hiddenRows.has(6), "lọc màu phải phân biệt hai ô cùng chữ nhưng khác màu");
   });
 
+  test("AutoFilter Number/Text Filters đánh giá điều kiện, kết hợp giá trị và giữ sau sort", () => {
+    const grid = createSheetGridWithSheets(container(), ["Điều kiện"]);
+    grid.sheetStates[grid.activeSheet].filterRange = "A1:B6";
+    grid.setCellValue("A", 1, "Tên"); grid.setCellValue("B", 1, "Số");
+    [[2, "An", 5], [3, "Bình", 12], [4, "Anh", 20], [5, "Chi", 8], [6, "An", 30]].forEach(([row, name, amount]) => {
+      grid.setCellValue("A", row, name); grid.setCellValue("B", row, amount);
+    });
+
+    grid.applyAdvancedFilter("B", { type: "number", operator: "greaterThan", value: "10" });
+    assert(!grid.hiddenRows.has(3) && !grid.hiddenRows.has(4) && !grid.hiddenRows.has(6) && grid.hiddenRows.has(2) && grid.hiddenRows.has(5), "Số > 10 phải ẩn đúng hàng");
+    grid.clearAllFilters();
+    grid.applyAdvancedFilter("B", { type: "number", operator: "between", value: "8", value2: "20" });
+    assert(!grid.hiddenRows.has(3) && !grid.hiddenRows.has(4) && !grid.hiddenRows.has(5) && grid.hiddenRows.has(2) && grid.hiddenRows.has(6), "Số giữa 8 và 20 phải gồm cả hai mốc");
+    grid.clearAllFilters();
+    grid.applyAdvancedFilter("B", { type: "number", operator: "notEqual", value: "20" });
+    assert(grid.hiddenRows.has(4) && !grid.hiddenRows.has(2) && !grid.hiddenRows.has(3) && !grid.hiddenRows.has(5) && !grid.hiddenRows.has(6), "Số khác 20 phải loại đúng giá trị bằng");
+    grid.clearAllFilters();
+    grid.applyAdvancedFilter("A", { type: "text", operator: "contains", value: "an" });
+    assert(!grid.hiddenRows.has(2) && !grid.hiddenRows.has(4) && !grid.hiddenRows.has(6) && grid.hiddenRows.has(3) && grid.hiddenRows.has(5), "Văn bản chứa phải không phân biệt hoa thường");
+    grid.clearAllFilters();
+    grid.applyAdvancedFilter("A", { type: "text", operator: "startsWith", value: "An" });
+    assert(!grid.hiddenRows.has(2) && !grid.hiddenRows.has(4) && !grid.hiddenRows.has(6) && grid.hiddenRows.has(3) && grid.hiddenRows.has(5), "Văn bản bắt đầu bằng phải lọc đúng");
+
+    grid.clearAllFilters();
+    grid.applyFilter("B", new Set(["12", "20", "30"]));
+    grid.applyAdvancedFilter("B", { type: "number", operator: "greaterThan", value: "10" });
+    assert(grid.activeFilters.get("B")?.criterion?.operator === "greaterThan", "Điều kiện phải nằm cùng Set value-filter");
+    grid.sort("B", false);
+    assert(grid.cellsData.get("B2")?.val === 30 && grid.cellsData.get("B3")?.val === 20 && grid.cellsData.get("B4")?.val === 12, "Sort giảm dần phải sắp đúng vùng dữ liệu");
+    assert(!grid.hiddenRows.has(2) && !grid.hiddenRows.has(3) && !grid.hiddenRows.has(4) && grid.hiddenRows.has(5) && grid.hiddenRows.has(6), "Kết hợp value + điều kiện phải còn đúng sau sort");
+  });
+
   return results;
 }

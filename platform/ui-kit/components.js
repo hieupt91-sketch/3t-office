@@ -7,6 +7,15 @@ import { ICONS } from "./icons.js";
 import { globalCommandBus } from "../commands/command-bus.js";
 import { t } from "../i18n/i18n.js";
 import { setKeyboardRibbonInvoker, clearKeyboardRibbonInvoker } from "../shell/focus-manager.js";
+import {
+  createSplitColorButton,
+  openColorPickerPopover,
+  showCustomColorDialog,
+  closeActiveColorPicker,
+  updateColorIconIndicator,
+  WORD_HIGHLIGHT_COLORS,
+  resolveWordHighlightColor
+} from "./color-picker.js";
 
 const ONE_SHOT_HOVER_COMMANDS = new Set([
   "writer.table.cellBg",
@@ -247,6 +256,7 @@ export function createCommandButton({ commandId, isLarge = false, iconOnly = fal
 
   // Tooltip phong phú
   btn.title = accessibleName;
+  if (state?.currentColor) updateColorIconIndicator(btn, state.currentColor);
 
   if (state) {
     if (!state.enabled) btn.disabled = true;
@@ -322,6 +332,9 @@ export function createCommandButton({ commandId, isLarge = false, iconOnly = fal
       if (newState.icon) {
         const iconSpan = btn.querySelector(".vno-btn-icon");
         if (iconSpan) iconSpan.innerHTML = resolveIcon(commandId, newState.icon);
+      }
+      if (newState.currentColor) {
+        updateColorIconIndicator(btn, newState.currentColor);
       }
     }
   });
@@ -638,6 +651,7 @@ export function createSyntaxTooltip() {
 let activeRibbonDropdown = null;
 
 export function closeActiveDropdown() {
+  closeActiveColorPicker();
   if (activeRibbonDropdown) {
     activeRibbonDropdown.close();
     activeRibbonDropdown = null;
@@ -1123,4 +1137,12 @@ export function hideDocumentOpenProgress() {
 }
 
 export { ContextMenu, showContextMenu, closeActiveContextMenu } from "./context-menu.js";
+export {
+  createSplitColorButton,
+  openColorPickerPopover,
+  showCustomColorDialog,
+  closeActiveColorPicker,
+  WORD_HIGHLIGHT_COLORS,
+  resolveWordHighlightColor
+};
 

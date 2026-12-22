@@ -385,6 +385,14 @@ export class UnoBridge {
     return await this.desktopApi.get_print_preview_page(sessionId, pageNumber);
   }
 
+  async getPrintJobStatus(jobId) {
+    if (!this.desktopApi) return { status: "error", message: "Cầu nối Python của ứng dụng chưa sẵn sàng." };
+    if (typeof this.desktopApi.get_print_job_status !== "function") {
+      return { status: "error", message: "Cầu nối Python chưa có API theo dõi tác vụ in." };
+    }
+    return await this.desktopApi.get_print_job_status(jobId);
+  }
+
   async getInstalledPrinters() {
     if (!this.desktopApi) return { status: "error", message: "Danh sách máy in chỉ khả dụng trong 3T Office Desktop." };
     return await this.desktopApi.get_installed_printers();

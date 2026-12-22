@@ -297,6 +297,16 @@ export async function runSheetPrintPreviewTests() {
       assert(fakeDoc.body.querySelector(".vno-sheet-print-preview-overlay") === null, "Overlay phải bị gỡ khỏi DOM sau khi đóng");
     });
 
+    await test("_syncSheetPrintOnlyDom: print-only DOM giữ nội dung ô thật", () => {
+      const grid = new SheetGridController(container());
+      put(grid, "A1", "Nội dung Sheet thật");
+      grid.printAreaBySheet[grid.activeSheet] = "A1:A1";
+      const source = grid._syncSheetPrintOnlyDom();
+      const pages = source?.container?.querySelectorAll(".vno-sheet-print-page") || [];
+      assert(pages.length === 1, `Print-only Sheet phải có 1 trang, nhận ${pages.length}`);
+      assert(pages[0].textContent.includes("Nội dung Sheet thật"), "Print-only Sheet phải chứa nội dung ô thật");
+    });
+
     await test("openPrintPreview: nút In chuyển sang luồng in chung, không gọi trình duyệt", () => {
       const grid = new SheetGridController(container());
       put(grid, "A1", "x");

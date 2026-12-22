@@ -18,7 +18,7 @@ import {
   SPELLCHECK_ENABLED_KEY
 } from "../../platform/text/spellcheck-dom-controller.js";
 import { VietnameseSpellChecker } from "../../platform/text/vi-spellchecker.js";
-import { InputNormalizer } from "../../platform/keyboard/input-normalizer.js";
+import { InputNormalizer, globalImeTracker } from "../../platform/keyboard/input-normalizer.js";
 import { SheetInlineSpellcheck } from "../../apps/sheet/sheet-inline-spellcheck.js";
 import { WRITER_RIBBON_TABS } from "../../apps/writer/writer-ribbon.js";
 import { SHEET_RIBBON_TABS } from "../../apps/sheet/sheet-ribbon.js";
@@ -162,6 +162,49 @@ export async function runSpellcheckInlineToggleTests() {
     controller.setEnabled(true);
     assert.equal(controller.enabled, true, "Controller phải chuyển sang enabled");
     controller.destroy();
+  });
+
+  await test("Spellcheck chờ burst, composition và idle trước khi thay DOM, sau đó gạch lỗi", async () => {
+    const root = createMockElement("sai");
+    let replacements = 0;
+    const node = { nodeType: 3, data: "sai", parentElement: root, replaceWith() { replacements++; } };
+    root.ownerDocument = {
+      createTreeWalker() { let done = false; return { nextNode() { if (done) return null; done = true; return node; } }; },
+      createDocumentFragment() { return { append() {} }; },
+      createElement() { return { dataset: {}, setAttribute() {} }; }
+    };
+    root.closest = () => null;
+    const controller = new SpellcheckDomController({ roots: [root], checker: { checkText: () => [{ start: 0, end: 3, normalized: "sai", word: "sai" }] }, debounceMs: 0, enabled: true }).attach();
+    try {
+      root.dispatchEvent({ type: "compositionstart", currentTarget: root });
+      root.dispatchEvent({ type: "input" });
+      controller.refresh(); controller._refreshRoot(root); controller._refreshScope(root, root);
+      assert.equal(replacements, 0);
+      root.dispatchEvent({ type: "compositionend", currentTarget: root });
+      globalImeTracker.notifyBurstStart();
+      controller.refresh(); controller._refreshPending();
+      assert.equal(replacements, 0);
+      globalImeTracker.scheduleBurstEnd(10);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      assert.equal(replacements, 0, "không thay DOM trong khoảng idle sau khi burst kết thúc");
+      await new Promise(resolve => setTimeout(resolve, 650));
+      assert.equal(replacements, 1, "quét lại và gạch lỗi sau khi ngừng gõ");
+    } finally { controller.destroy(); }
+  });
+
+  await test("Spellcheck hoãn gỡ marker khi tắt trong lúc gõ", async () => {
+    const root = createMockElement("sai");
+    const marker = createMockElement("sai");
+    marker.className = "vno-spelling-uncertain";
+    root.appendChild(marker);
+    const controller = new SpellcheckDomController({ roots: [root], checker: {}, debounceMs: 0, enabled: true }).attach();
+    try {
+      root.dispatchEvent({ type: "input" });
+      controller.setEnabled(false);
+      assert.equal(root.querySelectorAll("[data-vno-spelling-uncertain]").length, 1);
+      await new Promise(resolve => setTimeout(resolve, 650));
+      assert.equal(root.querySelectorAll("[data-vno-spelling-uncertain]").length, 0);
+    } finally { controller.destroy(); }
   });
 
   await test("isSpellcheckEnabled / setSpellcheckEnabled đồng bộ với localStorage", () => {

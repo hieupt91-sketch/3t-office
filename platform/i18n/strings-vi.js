@@ -51,6 +51,21 @@ export const viStrings = {
     sheet: "Sheet (Bảng tính)",
     slides: "Slide (Trình chiếu)"
   },
+  updater: {
+    checkButton: "Kiểm tra bản cập nhật",
+    updateAvailableTitle: "Đã có bản cập nhật",
+    updateAvailableMessage: "Đã có bản cập nhật {version}. Bạn muốn cập nhật ngay?",
+    updateNow: "Cập nhật ngay",
+    postpone: "Tạm hoãn",
+    upToDateTitle: "Đã kiểm tra bản cập nhật",
+    upToDateMessage: "Bạn đang dùng phiên bản mới nhất ({version}).",
+    sourceUnavailableTitle: "Chưa thể kiểm tra bản cập nhật",
+    sourceNotConfigured: "Nguồn cập nhật chưa được cấu hình.",
+    sourceUnavailable: "Không thể kết nối tới nguồn cập nhật đã cấu hình.",
+    checkFailedMessage: "Không thể kiểm tra bản cập nhật: {error}",
+    bridgeUnavailable: "Cầu nối cập nhật chưa sẵn sàng. Hãy thử lại sau.",
+    checkTimeout: "Kiểm tra bản cập nhật mất quá nhiều thời gian. Ứng dụng vẫn hoạt động bình thường."
+  },
   writerArrange: {
     wrapTitle: "Ngắt dòng văn bản", positionTitle: "Vị trí", choosePosition: "Chọn vị trí…",
     alignTitle: "Căn chỉnh", chooseAlign: "Chọn căn…", height: "Cao (px)", width: "Rộng (px)",
@@ -708,14 +723,14 @@ export const viStrings = {
     sheetTabProtectedTitle: "{name} (đã bảo vệ)",
     sheetTabProtectedAria: "{name}, đã bảo vệ",
     addSheet: "Thêm trang tính mới",
-    protectWorkbook: "Bảo vệ workbook...", unprotectWorkbook: "Bỏ bảo vệ workbook...",
-    protectWorkbookTitle: "Bảo vệ workbook",
-    protectWorkbookCheckbox: "Bảo vệ cấu trúc workbook (trang tính)",
+    protectWorkbook: "Bảo vệ sổ làm việc...", unprotectWorkbook: "Bỏ bảo vệ sổ làm việc...",
+    protectWorkbookTitle: "Bảo vệ sổ làm việc",
+    protectWorkbookCheckbox: "Bảo vệ cấu trúc sổ làm việc (trang tính)",
     protectWorkbookHint: "Khi bật: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Nội dung ô vẫn sửa được — khác Bảo vệ trang tính. Đây là khóa giao diện, mật khẩu lưu dạng chữ thường trong phiên làm việc — không phải bảo mật thật.",
-    protectWorkbookTooltip: "Khóa cấu trúc workbook: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô (khóa giao diện, không phải bảo mật thật)",
-    unprotectWorkbookTooltip: "Tắt khóa cấu trúc workbook (thêm/xóa/đổi tên/di chuyển/sao chép trang tính)",
-    unprotectWorkbookPasswordMessage: "Nhập mật khẩu để bỏ bảo vệ cấu trúc workbook (khóa giao diện, không phải bảo mật thật).",
-    workbookProtectedStructure: "Workbook đang được bảo vệ cấu trúc. Không thể thêm, xóa, đổi tên, di chuyển hoặc sao chép trang tính. Nội dung ô vẫn sửa được. Chọn Bỏ bảo vệ workbook để mở khóa (chỉ là khóa giao diện, không phải bảo mật thật).",
+    protectWorkbookTooltip: "Khóa cấu trúc sổ làm việc: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô (khóa giao diện, không phải bảo mật thật)",
+    unprotectWorkbookTooltip: "Tắt khóa cấu trúc sổ làm việc (thêm/xóa/đổi tên/di chuyển/sao chép trang tính)",
+    unprotectWorkbookPasswordMessage: "Nhập mật khẩu để bỏ bảo vệ cấu trúc sổ làm việc (khóa giao diện, không phải bảo mật thật).",
+    workbookProtectedStructure: "Sổ làm việc đang được bảo vệ cấu trúc. Không thể thêm, xóa, đổi tên, di chuyển hoặc sao chép trang tính. Nội dung ô vẫn sửa được. Chọn Bỏ bảo vệ sổ làm việc để mở khóa (chỉ là khóa giao diện, không phải bảo mật thật).",
     evaluateFormulaTitle: "Ước lượng công thức",
     evaluateFormulaRef: "Tham chiếu: {sheet}!{coord}",
     evaluateFormulaHint: "Phần được gạch chân và in nghiêng sẽ được tính ở bước tiếp theo.",
@@ -862,6 +877,7 @@ export const viStrings = {
     "common.file.exportConvert": { label: "Xuất và chuyển đổi", tooltip: "Xuất tài liệu sang PDF hoặc các định dạng tệp khác" },
     "common.file.print": { label: "In tài liệu", tooltip: "In tài liệu (Ctrl+P)" },
     "common.file.close": { label: "Đóng", tooltip: "Đóng tài liệu (Ctrl+W)" },
+    "common.help.checkUpdate": { label: "Kiểm tra bản cập nhật", tooltip: "Kiểm tra xem có phiên bản 3T Office mới hơn không" },
     "common.help.about": { label: "Giới thiệu 3T Office", tooltip: "Xem thông tin phiên bản, bản quyền và giấy phép nguồn mở 3T Office" },
     "common.macro.recordToggle": { label: "Ghi Macro", tooltip: "Bắt đầu/Dừng ghi lại thao tác thành Macro (Ctrl+Shift+R)" },
     "common.macro.manager": { label: "Xem Macro", tooltip: "Xem, chạy, đổi tên hoặc xóa các Macro đã ghi (Alt+F8)" },
@@ -1066,7 +1082,7 @@ export const viStrings = {
     ,"sheet.sheet.hide": { label: "Ẩn trang tính", tooltip: "Ẩn tab trang tính hiện tại" }
     ,"sheet.sheet.unhide": { label: "Hiện trang tính...", tooltip: "Chọn trang tính đang ẩn để hiện lại" }
     ,"sheet.sheet.protect": { label: "Bảo vệ trang tính...", tooltip: "Khóa sửa ô, định dạng và xóa hàng/cột trên trang tính hiện tại (khóa giao diện, không phải bảo mật thật)" }
-    ,"sheet.workbook.protect": { label: "Bảo vệ workbook...", tooltip: "Khóa cấu trúc workbook: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô (khóa giao diện, không phải bảo mật thật)" }
+    ,"sheet.workbook.protect": { label: "Bảo vệ sổ làm việc...", tooltip: "Khóa cấu trúc sổ làm việc: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô (khóa giao diện, không phải bảo mật thật)" }
     ,"sheet.chart.insert": { label: "Biểu đồ", tooltip: "Chèn biểu đồ phân tích dữ liệu" }
     ,"sheet.chart.pivotChart": { label: "Biểu đồ Pivot", tooltip: "Chèn biểu đồ Cột hoặc Tròn liên kết với dữ liệu Pivot đã tổng hợp" }
     ,"sheet.insert.image": { label: "Chèn ảnh", tooltip: "Chèn ảnh vào ô đang chọn" }
@@ -1363,6 +1379,17 @@ export const viStrings = {
     "writer.para.firstLineIndent": { label: "Thụt đầu dòng", tooltip: "Đặt khoảng thụt của dòng đầu đoạn văn" },
     "writer.list.bullet": { label: "Dấu đầu dòng", tooltip: "Tạo danh sách dấu chấm tròn (Ctrl+Shift+L)" },
     "writer.list.numbered": { label: "Đánh số", tooltip: "Tạo danh sách đánh số thứ tự" },
+    "writer.list.none": { label: "Không", tooltip: "Bỏ dấu đầu dòng và đánh số khỏi đoạn đang chọn" },
+    "writer.listGallery.none": { label: "Không" },
+    "writer.listGallery.bulletDisc": { label: "•  Dấu chấm tròn" },
+    "writer.listGallery.bulletSquare": { label: "▪  Ô vuông" },
+    "writer.listGallery.bulletDash": { label: "–  Dấu gạch" },
+    "writer.listGallery.bulletArrow": { label: "→  Mũi tên" },
+    "writer.listGallery.numberDecimalPeriod": { label: "1.  2.  3." },
+    "writer.listGallery.numberDecimalParen": { label: "1)  2)  3)" },
+    "writer.listGallery.numberLowerAlphaParen": { label: "a)  b)  c)" },
+    "writer.listGallery.numberLowerRomanPeriod": { label: "i.  ii.  iii." },
+    "writer.listGallery.numberUpperAlphaPeriod": { label: "A.  B.  C." },
     "writer.list.restartNumbering": { label: "Đánh số lại từ 1", tooltip: "Bắt đầu lại việc đánh số thứ tự từ 1" },
     "writer.list.continueNumbering": { label: "Tiếp tục đánh số", tooltip: "Tiếp tục đánh số từ danh sách trước đó" },
     "writer.para.multilevelList": { label: "Danh sách đa cấp", tooltip: "Danh sách nhiều cấp: 1. / 1.1. / 1.1.1., 1. / a. / i., hoặc Điều / Khoản / Điểm (NĐ 30)" },
@@ -1441,8 +1468,8 @@ export const viStrings = {
     "writer.insert.removeCoverPage": { label: "Gỡ trang bìa", tooltip: "Xóa trang bìa và ngắt trang kèm theo khỏi tài liệu" },
     "writer.page.break": { label: "Ngắt trang", tooltip: "Ngắt sang trang mới (Ctrl+Enter)" },
     "writer.page.blank": { label: "Trang trắng", tooltip: "Chèn một trang trắng hoàn toàn tại vị trí con trỏ" },
-    "writer.header.insert": { label: "Đầu trang", tooltip: "Chèn nội dung ở đầu trang" },
-    "writer.footer.insert": { label: "Chân trang", tooltip: "Chèn nội dung ở chân trang" },
+    "writer.header.insert": { label: "Đầu trang", tooltip: "Mở thư viện mẫu Đầu trang để chèn và soạn tiếp" },
+    "writer.footer.insert": { label: "Chân trang", tooltip: "Mở thư viện mẫu Chân trang để chèn và soạn tiếp" },
     "writer.insert.textbox": { label: "Hộp văn bản", tooltip: "Chèn khung có kích thước khởi tạo chuẩn; kéo góc để đổi cỡ" },
     "writer.insert.wordart": { label: "Chữ nghệ thuật", tooltip: "Chèn chữ nghệ thuật với viền, đổ bóng hoặc gradient tại vị trí con trỏ" },
     "writer.format.dropCap": { label: "Chữ đầu đoạn", tooltip: "Phóng to chữ cái đầu đoạn văn (Drop Cap)" },
@@ -1928,6 +1955,22 @@ export const viStrings = {
       listparagraph: { label: "Đoạn danh sách", sublabel: "List Paragraph", desc: "Kiểu List Paragraph dựng sẵn, thụt lề 0,5 inch" },
       emphasis: { label: "Nhấn mạnh", sublabel: "Emphasis", desc: "Đoạn nhấn mạnh: In đậm, in nghiêng, màu sắc nổi bật" }
     },
+    headerFooterGallery: {
+      title: "Thư viện Đầu trang / Chân trang",
+      hint: "Nhấp để chèn và soạn tiếp",
+      headerTitle: "Mẫu Đầu trang",
+      footerTitle: "Mẫu Chân trang",
+      blank: { label: "Trống", desc: "Xóa nội dung mẫu và mở vùng trống để nhập" },
+      threeColumns: { label: "Ba cột", desc: "Nội dung trái, giữa và phải trên cùng một dòng" },
+      pageCentered: { label: "Số trang căn giữa", desc: "Hiển thị Trang hiện tại / tổng số trang ở giữa" },
+      titleAndPage: { label: "Tiêu đề và số trang", desc: "Tiêu đề bên trái, số trang bên phải" },
+      titleRule: { label: "Tiêu đề có đường kẻ", desc: "Tiêu đề hoặc số trang kèm đường kẻ phân cách" },
+      content: {
+        office: "3T Office",
+        documentTitle: "Tiêu đề tài liệu",
+        date: "Ngày tháng năm"
+      }
+    },
     comments: {
       noSelectionTitle: "Chưa chọn văn bản",
       noSelectionMsg: "Hãy bôi đen đoạn văn bản trong nội dung tài liệu trước khi thêm nhận xét.",
@@ -2136,5 +2179,53 @@ export const viStrings = {
     fillMonths: "Điền tháng",
     fillYears: "Điền năm",
     flashFill: "Điền nhanh"
+  },
+  colorPicker: {
+    automatic: "Tự động",
+    noHighlight: "Không tô màu",
+    themeColors: "Màu chủ đề",
+    standardColors: "Màu chuẩn",
+    recentColors: "Màu vừa dùng",
+    moreColors: "Màu khác…",
+    paletteLabel: "Bảng chọn màu",
+    openPalette: "Mở bảng chọn màu",
+    customTitle: "Màu tùy chỉnh",
+    customHexLabel: "Mã màu Hex:",
+    customPickLabel: "Chọn màu:",
+    customPreview: "Xem trước",
+    customInvalidHex: "Nhập mã màu hex hợp lệ (ví dụ #DC2626).",
+    apply: "Áp dụng",
+    cancel: "Hủy",
+    close: "Đóng",
+    colorNames: {
+      darkRed: "Đỏ sẫm",
+      red: "Đỏ",
+      orange: "Cam",
+      yellow: "Vàng",
+      lightGreen: "Xanh lá nhạt",
+      green: "Xanh lá",
+      lightBlue: "Xanh da trời",
+      blue: "Xanh dương",
+      darkBlue: "Xanh dương đậm",
+      purple: "Tím"
+    },
+    highlightColors: {
+      yellow: "Vàng",
+      green: "Xanh lá sáng",
+      cyan: "Ngọc lam",
+      magenta: "Hồng tươi",
+      blue: "Xanh dương",
+      red: "Đỏ",
+      darkBlue: "Xanh dương đậm",
+      darkCyan: "Xanh cổ vịt",
+      darkGreen: "Xanh lá đậm",
+      darkMagenta: "Tím",
+      darkRed: "Đỏ sẫm",
+      darkYellow: "Vàng sẫm",
+      darkGray: "Xám 50%",
+      lightGray: "Xám 25%",
+      black: "Đen",
+      white: "Trắng"
+    }
   }
 };

@@ -18,6 +18,7 @@ from unittest import mock
 
 from adapters.updater.crypto import (
     _generate_prime,
+    generate_rsa_key,
     private_key_from_pem,
     private_key_to_pem,
     sign_sha256_pkcs1v15,
@@ -144,6 +145,15 @@ class UpdaterTests(unittest.TestCase):
                     ],
                 })
 
+    def test_channel_freshness_decision_flags_stale_vps(self):
+        vps, lan, built = "0.9.15", "0.9.16", "0.9.18"
+        exit_code = 3 if compare_versions(vps, lan) < 0 or compare_versions(vps, built) < 0 else 0
+        self.assertNotEqual(exit_code, 0)
+
+        vps, lan, built = "0.9.18", "0.9.16", "0.9.18"
+        exit_code = 3 if compare_versions(vps, lan) < 0 or compare_versions(vps, built) < 0 else 0
+        self.assertEqual(exit_code, 0)
+
     def test_delta_only_contains_changed_or_missing_installed_files(self):
         with tempfile.TemporaryDirectory() as temp:
             install = Path(temp) / "install"
@@ -226,6 +236,78 @@ class UpdaterTests(unittest.TestCase):
             with self.assertRaises(UpdateRefused):
                 downgrade_manager.check_and_stage()
             self.assertFalse((root / "downgrade-stage" / "0.8.9" / "blobs").exists())
+
+    def test_release_jump_0915_to_0918_is_published_verified_staged_and_planned(self):
+        """Prove a 0.9.15 install can consume a later 0.9.18 release from one source."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, packages = root / "source", root / "packages"
+            source.mkdir()
+            packages.mkdir()
+
+            release_key = generate_rsa_key(3072)
+            public_key = (release_key["n"], release_key["e"])
+            key_path = root / "test-release-key.pem"
+            key_path.write_bytes(private_key_to_pem(release_key))
+
+            old_package = create_fake_package(packages, "0.9.15", b"old payload", key=release_key)
+            (old_package / "app" / "foo.txt").write_text("old feature payload\n", encoding="utf-8")
+            (old_package / "app" / "legacy-only.txt").write_text("remove me\n", encoding="utf-8")
+            new_package = create_fake_package(packages, "0.9.18", b"new payload", key=release_key)
+            (new_package / "app" / "foo.txt").write_text("new feature payload\n", encoding="utf-8")
+
+            release_tool.publish(
+                old_package, source, "0.9.15", "0.9.0", "pilot", "Bản 0.9.15 kiểm thử.", key_path
+            )
+            release_tool.publish(
+                new_package, source, "0.9.18", "0.9.0", "pilot", "Bản 0.9.18 kiểm thử.", key_path
+            )
+            self.assertEqual(
+                json.loads((source / "channels" / "pilot.json").read_text(encoding="utf-8"))["version"],
+                "0.9.18",
+            )
+
+            install = root / "install"
+            shutil.copytree(old_package, install)
+            updates = root / "updates"
+            manager = UpdaterManager(
+                current_version="0.9.15",
+                sources=[str(source)],
+                channel="pilot",
+                public_key=public_key,
+                install_dir=install,
+                updates_dir=updates,
+            )
+
+            state = manager.check_and_stage()
+            self.assertEqual(state["status"], "update-ready")
+            self.assertEqual(state["available_version"], "0.9.18")
+            self.assertGreater(state["changed_files"], 0)
+            self.assertGreater(state["bytes_downloaded"], 0)
+
+            manifest_path = updates / "0.9.18" / "manifest.json"
+            signature_path = updates / "0.9.18" / "manifest.sig"
+            self.assertTrue(
+                verify_sha256_pkcs1v15(
+                    manifest_path.read_bytes(), signature_path.read_bytes(), *public_key
+                )
+            )
+            staged_blobs = [path for path in (updates / "0.9.18" / "blobs").iterdir() if path.is_file()]
+            self.assertGreater(len(staged_blobs), 0)
+
+            task_path = manager.create_apply_task(app_kind="writer", install_root=install)
+            task = json.loads(task_path.read_text(encoding="utf-8"))
+            replacement_paths = {item["path"] for item in task["replacements"]}
+            self.assertTrue({"VERSION.txt", "app/main.py", "app/foo.txt", "app/payload.bin"}.issubset(replacement_paths))
+            self.assertIn("app/legacy-only.txt", task["removals"])
+            self.assertEqual(task["old_version"], "0.9.15")
+            self.assertEqual(task["new_version"], "0.9.18")
+            print(
+                "END-TO-END 0.9.15 -> 0.9.18 "
+                f"changed_files={state['changed_files']} blobs={len(staged_blobs)} "
+                f"downloaded_bytes={state['bytes_downloaded']} signature=verified "
+                "removal=app/legacy-only.txt plan=OK"
+            )
 
     def test_resume_staging_reuses_partial_and_verified_blobs(self):
         with tempfile.TemporaryDirectory() as temp:

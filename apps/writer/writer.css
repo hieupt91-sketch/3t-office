@@ -3007,6 +3007,90 @@ sup.vno-endnote-ref:hover {
   animation: vnoFadeIn 0.15s ease-out;
 }
 
+/* Header/Footer Gallery (Word-style preset picker) */
+.vno-header-footer-gallery {
+  width: 390px;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--vno-border-default);
+  border-radius: var(--vno-radius-lg);
+  background: var(--vno-bg-surface);
+  box-shadow: var(--vno-shadow-lg);
+  font-family: var(--vno-font-ui);
+  animation: vnoFadeIn 0.15s ease-out;
+}
+
+.vno-header-footer-gallery-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--vno-border-subtle);
+  color: var(--vno-text-primary);
+}
+
+.vno-header-footer-gallery-header strong { font-size: 13px; }
+.vno-header-footer-gallery-header span { color: var(--vno-text-muted); font-size: 11px; }
+
+.vno-header-footer-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.vno-header-footer-card {
+  position: relative;
+  display: flex;
+  min-height: 84px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--vno-border-default);
+  border-radius: var(--vno-radius-md);
+  background: var(--vno-bg-window);
+  color: var(--vno-text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.vno-header-footer-card:hover,
+.vno-header-footer-card:focus-visible {
+  border-color: var(--vno-app-current-border, var(--vno-writer-border));
+  background: var(--vno-bg-hover);
+  box-shadow: 0 0 0 2px var(--vno-app-current-light);
+  outline: none;
+}
+
+.vno-header-footer-card-preview {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  overflow: hidden;
+  color: var(--vno-text-primary);
+  font-family: var(--vno-font-document, Arial, sans-serif);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.vno-header-footer-card-preview > span { flex: 1 1 0; }
+.vno-header-footer-preview-center { text-align: center; }
+.vno-header-footer-preview-rule {
+  width: 100%;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--vno-writer-border, #94a3b8);
+}
+.vno-header-footer-preview-empty {
+  width: 100%;
+  height: 20px;
+  border-bottom: 1px dashed var(--vno-border-default);
+}
+.vno-header-footer-card-name { font-size: 12px; font-weight: 600; }
+.vno-header-footer-card-desc { color: var(--vno-text-muted); font-size: 10px; line-height: 1.25; }
+
 [data-theme="dark"] .vno-style-gallery-dropdown {
   --vno-style-preview-title: #60a5fa;
   --vno-style-preview-normal: #f1f5f9;

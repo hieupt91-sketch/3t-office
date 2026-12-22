@@ -259,6 +259,9 @@ public final class OOXMLBridge {
         case "doc.comments": return try docComments(args)
         case "doc.replaceTextWithRevision": return try docReplaceTextWithRevision(args)
         case "doc.setRunFormat": try docSetRunFormat(args); return [:]
+        case "doc.textboxParagraphs":
+            let tps = try word(args).textboxParagraphs
+            return ["total": tps.count, "paragraphs": tps.enumerated().map { ["index": $0.offset, "text": $0.element.text] }]
 
         case "slide.read": return try slideRead(args)
         case "slide.setText": try slideShape(args).setText(try args.string("text")); return [:]

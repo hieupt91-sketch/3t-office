@@ -96,13 +96,7 @@ def _convert(desktop: Any, uno: Any, property_type: Any, request: dict[str, Any]
             uno.systemPathToFileUrl(output_path), tuple(store_properties)
         )
     finally:
-        try:
-            document.close(True)
-        except Exception:
-            try:
-                document.dispose()
-            except Exception:
-                pass
+        _close_hidden_document(document)
 
     if not os.path.isfile(output_path):
         raise RuntimeError("Không tạo được tệp đầu ra.")
@@ -138,11 +132,17 @@ def _load_hidden_document(
 
 
 def _close_hidden_document(document: Any) -> None:
+    """Release one hidden component without closing the shared desktop/URP bridge.
+
+    XCloseable.close(True) can tear down the binary URP connection in a warm
+    headless worker after PDF export.  Disposing the component is sufficient
+    for hidden, read-only documents and leaves the worker reusable.
+    """
     try:
-        document.close(True)
+        document.dispose()
     except Exception:
         try:
-            document.dispose()
+            document.close(False)
         except Exception:
             pass
 
@@ -163,25 +163,52 @@ def _render_pdf_page(desktop: Any, uno: Any, property_type: Any, request: dict[s
     page_index = int(request["page_index"])
     output_path = str(Path(request["output_path"]).resolve())
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    return _render_pdf_pages(
+        desktop, uno, property_type,
+        {**request, "page_indices": [page_index], "output_dir": str(Path(output_path).parent)},
+    )
+
+
+def _render_pdf_pages(desktop: Any, uno: Any, property_type: Any, request: dict[str, Any]) -> dict[str, Any]:
+    page_indices = sorted({int(index) for index in request.get("page_indices", [])})
+    if not page_indices:
+        raise ValueError("Không có trang PDF để dựng.")
+    output_dir = Path(request["output_dir"]).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
     document = _load_hidden_document(desktop, uno, property_type, request["pdf_path"])
     try:
         pages = document.getDrawPages()
-        if page_index < 0 or page_index >= int(pages.getCount()):
+        page_count = int(pages.getCount())
+        if any(index < 0 or index >= page_count for index in page_indices):
             raise ValueError("Số trang xem trước nằm ngoài PDF.")
         controller = document.getCurrentController()
         if controller is None:
             raise RuntimeError("Không đọc được trang PDF để xem trước.")
-        controller.setCurrentPage(pages.getByIndex(page_index))
-        document.storeToURL(
-            uno.systemPathToFileUrl(output_path),
-            (
-                _property(property_type, "FilterName", "draw_png_Export"),
-                _property(property_type, "Overwrite", True),
-            ),
-        )
-        if not os.path.isfile(output_path) or os.path.getsize(output_path) <= 0:
-            raise RuntimeError("Không tạo được ảnh trang PDF.")
-        return {"ok": True, "output_path": output_path, "output_bytes": os.path.getsize(output_path)}
+        output_paths = []
+        for page_index in page_indices:
+            if len(page_indices) == 1 and request.get("output_path"):
+                output_path = Path(request["output_path"]).resolve()
+            else:
+                output_path = output_dir / f"page-{page_index + 1:05d}.png"
+            controller.setCurrentPage(pages.getByIndex(page_index))
+            document.storeToURL(
+                uno.systemPathToFileUrl(str(output_path)),
+                (
+                    _property(property_type, "FilterName", "draw_png_Export"),
+                    _property(property_type, "Overwrite", True),
+                ),
+            )
+            if not output_path.is_file() or output_path.stat().st_size <= 0:
+                raise RuntimeError("Không tạo được ảnh trang PDF.")
+            output_paths.append(str(output_path))
+        response = {
+            "ok": True,
+            "output_paths": output_paths,
+            "output_bytes": sum(Path(path).stat().st_size for path in output_paths),
+        }
+        if len(output_paths) == 1:
+            response["output_path"] = output_paths[0]
+        return response
     finally:
         _close_hidden_document(document)
 
@@ -501,6 +528,8 @@ def main(argv: list[str] | None = None) -> int:
                     response = _inspect_pdf(desktop, uno, PropertyValue, request)
                 elif operation == "render_pdf_page":
                     response = _render_pdf_page(desktop, uno, PropertyValue, request)
+                elif operation == "render_pdf_pages":
+                    response = _render_pdf_pages(desktop, uno, PropertyValue, request)
                 elif operation == "print_pdf":
                     response = _print_pdf(desktop, uno, PropertyValue, request)
                 elif operation == "view_open":

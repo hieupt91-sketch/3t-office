@@ -6,6 +6,7 @@
 import { runCommandBusTests } from "./unit/command-bus.test.js";
 import { runSaveExternalChangeTests } from "./unit/save-external-change.test.js";
 import { runWriterInteractiveRulerTests } from "./unit/writer-interactive-ruler.test.js";
+import { runWriterFloatImageXmlnsTests } from "./unit/writer-float-image-xmlnsa.test.js";
 import { runWriterNavigationPaneTests } from "./unit/writer-nav-pane.test.js";
 import { runNumericDialogValidationTests } from "./unit/numeric-dialog-validation.test.js";
 import { runAdapterMappingTests } from "./unit/adapter-mapping.test.js";
@@ -29,6 +30,8 @@ import { runSlidesFontDialogTests } from "./unit/slides-font-dialog.test.js";
 import { runFormulaHypothesisTests } from "./unit/formula-hypothesis-tests.test.js";
 import { runSlidesTextShadowPptxTests } from "./unit/slides-text-shadow-pptx.test.js";
 import { runSlidesNativeAnimationTimingTests } from "./unit/slides-native-animation-timing.test.js";
+import { runSlidesGroupRoundtripTests } from "./unit/slides-group-roundtrip.test.js";
+import { runWriterNumberingDedupTests } from "./unit/writer-numbering-dedup.test.js";
 import { runSheetDvGoldenTests } from "./unit/sheet-dv-golden.test.js";
 import { runSheetSeriesTests } from "./unit/sheet-series.test.js";
 import { runFunctionGoldenTests } from "./unit/function-golden.test.js";
@@ -231,6 +234,7 @@ import { runSharedFindReplaceTests } from "./unit/find-replace-shared.test.js";
 import { runWriterLineNumbersTests } from "./unit/writer-line-numbers.test.js";
 import { runSheetCellOrientationTests } from "./unit/sheet-cell-orientation.test.js";
 import { runWriterMultilevelListTests } from "./unit/writer-multilevel-list.test.js";
+import { runWriterListGalleryTests } from "./unit/writer-list-gallery.test.js";
 import { runSheetPrintPreviewTests } from "./unit/sheet-print-preview.test.js";
 import { runSlidesPrintPreviewTests } from "./unit/slides-print-preview.test.js";
 import { runSheetPagesetupRealFileImportTests } from "./unit/sheet-pagesetup-real-file-import.test.js";
@@ -340,6 +344,8 @@ import { runSlidesP15SaveFidelityTests } from "./unit/slides-p15-save-fidelity.t
 import { runDocumentFontStackTests } from "./unit/document-font-stack.test.js";
 import { runSlides23110Tests } from "./unit/slides-2-3110.test.js";
 import { runSlidesP19ViewTests } from "./unit/slides-p19-view.test.js";
+import { runWriterFontColorPaletteTests } from "./unit/writer-font-color-palette.test.js";
+import { runWriterHighlightPaletteTests } from "./unit/writer-highlight-palette.test.js";
 
 async function runAll() {
   console.log("==================================================");
@@ -372,6 +378,8 @@ async function runAll() {
   { title: "3b5f3. Unit Tests — Sheet T.TEST / F.TEST / CHISQ.TEST / GAMMA (tham chiếu LibreOffice)", runner: runFormulaHypothesisTests },
     { title: "3b5d. Unit Tests — Bóng chữ Slides khi xuất PPTX (Python)", runner: runSlidesTextShadowPptxTests },
   { title: "3b5g. Unit Tests — Hoạt ảnh Slides: p:timing Nhấn mạnh/Thoát (PPTX)", runner: runSlidesNativeAnimationTimingTests },
+  { title: "3b5h. Unit Tests — Round-trip nhóm shape Slides (Python)", runner: runSlidesGroupRoundtripTests },
+    { title: "3b5i. Unit Tests — Dedup numbering Writer DOC-S01 (Python)", runner: runWriterNumberingDedupTests },
     { title: "3b6. Unit Tests — Xác thực dữ liệu đối chiếu Excel 2016", runner: runSheetDvGoldenTests },
     { title: "3c. Unit Tests — Điền > Chuỗi (Series)", runner: runSheetSeriesTests },
     { title: "3d. Unit Tests — Hàm đối chiếu Excel 2016 (bộ giá trị vàng)", runner: runFunctionGoldenTests },
@@ -539,6 +547,7 @@ async function runAll() {
     { title: "146. Unit Tests — Writer line numbers (FODT linenumbering-configuration)", runner: runWriterLineNumbersTests },
     { title: "147. Unit Tests — VN Sheet cell text orientation (FODS rotation + XLSX textRotation)", runner: runSheetCellOrientationTests },
     { title: "148. Unit Tests — Writer multilevel list (3 presets × 3 levels)", runner: runWriterMultilevelListTests },
+    { title: "148b. Unit Tests — Writer U-L5 list style gallery", runner: runWriterListGalleryTests },
     { title: "149. Unit & Behavioral Tests — VN Sheet Print Preview (Ctrl+F2) + in thật (Ctrl+P)", runner: runSheetPrintPreviewTests },
     { title: "150. Unit & Behavioral Tests — VN Slides Print Preview (Ctrl+F2) + in thật (Ctrl+P)", runner: runSlidesPrintPreviewTests },
     { title: "151. Unit Tests — VN Sheet Page Setup: đọc đúng file ODF thật (không phụ thuộc thuộc tính riêng vno:page-*)", runner: runSheetPagesetupRealFileImportTests },
@@ -630,6 +639,7 @@ async function runAll() {
     { title: "233b. Unit Tests — Sheet cảnh báo hàm chưa có ở phiên bản cũ", runner: runSheetLegacyFunctionWarningTests },
     { title: "233. Unit Tests — Shared Context Menu & Submenus (Doc & Sheet)", runner: runContextMenuUnitTests },
     { title: "234. Unit Tests — VN Writer interactive ruler", runner: runWriterInteractiveRulerTests },
+    { title: "RT-DOC-01 Unit Tests — Writer float image DOCX XML namespace safety", runner: runWriterFloatImageXmlnsTests },
     { title: "235. Unit Tests — Sheet auto-fit date/time on default column & currency symbol on status bar", runner: runSheetOverlapAutofitStatusTests },
     { title: "236. Unit Tests — Sheet Formula IntelliSense, Vietnamese hints & Composing visual", runner: runSheetFormulaHintsTests },
     { title: "237. Unit Tests — Sheet payload P2 equivalence and legacy rollback", runner: runSheetPayloadP2EquivalenceTests },
@@ -689,7 +699,9 @@ async function runAll() {
     { title: "279. Unit Tests — Q84 Sửa 4 lỗi giao diện từ đợt rà Q81", runner: runQ84UiPolishTests },
     { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests },
     { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests },
-    { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests }
+    { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests },
+    { title: "283. Unit Tests — U-L2 Bảng chọn Màu chữ (Split Color Picker) cho VN Writer", runner: runWriterFontColorPaletteTests },
+    { title: "284. Unit Tests — U-L3 Bảng màu Tô sáng (Highlight Palette) cho VN Writer", runner: runWriterHighlightPaletteTests }
   ];
 
   for (const suite of suites) {

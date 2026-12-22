@@ -614,12 +614,13 @@ export const WRITER_HELP_ENTRIES = [
     title: "Định dạng chữ cơ bản",
     summary: "Đổi phông, cỡ chữ, đậm/nghiêng/gạch, chỉ số trên/dưới, màu chữ và màu nền chữ cho vùng đang bôi. Xóa định dạng trả chữ về kiểu mặc định mà không xóa nội dung.",
     ribbon: { tab: "Trang đầu", tabId: "home", group: "Phông chữ" },
-    keywords: ["đậm", "nghiêng", "gạch chân", "gạch ngang", "phông chữ", "cỡ chữ", "màu chữ", "tô vàng", "chỉ số", "xóa định dạng", "bold", "italic", "font", "highlight", "ctrl+b", "ctrl+]", "ctrl+["],
+    keywords: ["đậm", "nghiêng", "gạch chân", "gạch ngang", "phông chữ", "cỡ chữ", "màu chữ", "màu nền chữ", "tô sáng", "tô vàng", "không tô màu", "chỉ số", "xóa định dạng", "bold", "italic", "font", "highlight", "ctrl+b", "ctrl+]", "ctrl+["],
     steps: [
       "Bôi chữ cần đổi (hoặc đặt con trỏ trong từ). Mở tab Trang đầu, nhóm Phông chữ — hàng trên là hộp Phông chữ và Cỡ chữ, hàng dưới là các nút kiểu chữ.",
       "Phông chữ: Times New Roman (mặc định), Be Vietnam Pro, Arial, Calibri, Roboto. Dùng phím tắt Ctrl+Shift+F để chuyển tiêu điểm vào hộp chọn Phông chữ bằng bàn phím, dùng phím Mũi tên Lên/Xuống để duyệt danh sách phông và nhấn Enter để áp dụng. Cỡ chữ: danh sách đủ từ 8 pt đến 72 pt (8, 9, 10, 10,5, 11, 12, 13, 13,5, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72); cỡ 13 pt và 14 pt chuẩn theo Nghị định 30/2020/NĐ-CP cho phần nội dung và tiêu đề văn bản hành chính Việt Nam, lưu chính xác sang tệp DOCX (13 pt tương ứng w:sz=\"26\"). Hai hộp này tự hiện phông và cỡ của chữ dưới con trỏ. Nút Tăng cỡ chữ (Ctrl+Shift+>) / Giảm cỡ chữ (Ctrl+Shift+<) nhảy nhanh theo các nấc đó. Dùng phím tắt Ctrl+] để tăng cỡ chữ 1 điểm (1 pt) và Ctrl+[ để giảm cỡ chữ 1 điểm (1 pt) từng bước chuẩn.",
       "Đậm Ctrl+B, Nghiêng Ctrl+I, Gạch chân Ctrl+U, Gạch ngang (không có phím tắt). Chỉ số dưới Ctrl+= (ví dụ H₂O), Chỉ số trên Ctrl+Shift++ (ví dụ m²). Nhấn lại cùng nút để tắt.",
-      "Màu chữ đổi vùng chọn sang đỏ (#dc2626). Màu nền chữ tô vàng (#ffcd00) giống bút highlight. Xóa định dạng (Ctrl+Space) bỏ kiểu trên chữ đã bôi mà vẫn giữ nội dung; nếu chỉ đặt con trỏ, lệnh cũng đưa kiểu đậm/nghiêng/gạch chân và màu đang chờ gõ về mặc định. Ctrl+Z hoàn tác."
+      "Màu chữ (tab Trang đầu, nhóm Phông chữ) là nút tách đôi: nhấp trực tiếp phần chữ A để áp dụng màu hiện tại cho vùng chữ đang chọn; nhấp mũi tên cạnh bên để mở bảng chọn màu gồm Tự động, bảng Màu chủ đề (6 sắc độ), hàng Màu chuẩn và mục Màu khác… để nhập mã màu hex hoặc chọn màu tùy ý. Màu vừa chọn được nhớ làm màu hiện tại trên vạch màu dưới chữ A cho các lần bấm sau.",
+      "Màu nền chữ / Tô sáng (tab Trang đầu, nhóm Phông chữ, ngay bên cạnh nút Màu chữ; phím tắt Ctrl+Alt+H) là nút tách đôi: bôi chọn đoạn chữ rồi nhấp trực tiếp phần bút tô để áp màu tô sáng hiện tại (mặc định là Vàng); nhấp mũi tên cạnh bên để mở bảng 15 màu tô sáng chuẩn (Vàng, Xanh lá sáng, Ngọc lam, Hồng tươi, Xanh dương, Đỏ, Xanh dương đậm, Xanh cổ vịt, Xanh lá đậm, Tím, Đỏ sẫm, Vàng sẫm, Xám 50%, Xám 25%, Đen) hoặc chọn Không tô màu để bỏ tô sáng. Màu vừa chọn được nhớ trên vạch màu dưới biểu tượng và giữ đúng chuẩn thẻ tô sáng khi lưu tệp .docx. Xóa định dạng (Ctrl+Space) bỏ kiểu trên chữ đã bôi mà vẫn giữ nội dung; nếu chỉ đặt con trỏ, lệnh cũng đưa kiểu đậm/nghiêng/gạch chân và màu đang chờ gõ về mặc định. Ctrl+Z hoàn tác."
     ]
   },
   {
@@ -647,6 +648,21 @@ export const WRITER_HELP_ENTRIES = [
       "Căn trái Ctrl+L, Căn giữa Ctrl+E, Căn phải Ctrl+R, Căn đều hai bên Ctrl+J. Căn đều dãn khoảng trắng để mép trái và phải thẳng — dùng cho văn bản hành chính.",
       "Dấu đầu dòng tạo danh sách chấm tròn; Đánh số tạo 1. 2. 3. Nhấn lại nút để bỏ danh sách. Thụt lề Ctrl+M tăng khoảng cách từ lề trái; Giảm thụt lề Ctrl+Shift+M.",
       "Mở menu Giãn dòng (biểu tượng khoảng cách dòng) rồi chọn Giãn dòng 1.0 (Ctrl+1), 1.5 (Ctrl+5) hoặc 2.0 (Ctrl+2). Cùng nhóm còn Sắp xếp đoạn, Hiện dấu định dạng, tô nền đoạn và viền đoạn — xem khi cần, không nằm trong bài này."
+    ]
+  },
+  {
+    id: "writer.list.gallery",
+    app: "writer",
+    commandIds: ["writer.list.bullet", "writer.list.numbered", "writer.list.none"],
+    title: "Thư viện dấu đầu dòng và đánh số",
+    summary: "Chọn nhanh kiểu dấu đầu dòng hoặc kiểu đánh số cho các đoạn đang chọn, giống thư viện danh sách trong bộ Office; mục Không bỏ toàn bộ dấu và số.",
+    ribbon: { tab: "Trang đầu", tabId: "home", group: "Đoạn văn" },
+    keywords: ["dấu đầu dòng", "bullet", "đánh số", "numbering", "1)", "a)", "i.", "mũi tên", "bỏ danh sách"],
+    steps: [
+      "Đặt con trỏ trong một đoạn hoặc bôi chọn nhiều đoạn. Mở tab Trang đầu, nhóm Đoạn văn; hai nút Dấu đầu dòng và Đánh số ở hàng trên, ngay trước Danh sách đa cấp.",
+      "Nhấp mũi tên của Dấu đầu dòng rồi chọn Dấu chấm tròn (•), Ô vuông (▪), Dấu gạch (–) hoặc Mũi tên (→). Các đoạn đang chọn trở thành một danh sách cùng kiểu.",
+      "Nhấp mũi tên của Đánh số rồi chọn 1. 2. 3., 1) 2) 3), a) b) c), i. ii. iii. hoặc A. B. C. Các mục được đánh số lại theo thứ tự trong vùng chọn.",
+      "Muốn bỏ danh sách, mở một trong hai thư viện và chọn Không. Nội dung đoạn vẫn giữ nguyên, chỉ bỏ dấu hoặc số; Ctrl+Z hoàn tác lựa chọn vừa áp dụng."
     ]
   },
   {
@@ -759,7 +775,7 @@ export const WRITER_HELP_ENTRIES = [
     steps: [
       "Đặt con trỏ tại chỗ cần ảnh. Tab Chèn, nhóm Minh họa, nhấn nút lớn Hình ảnh (cạnh Hình khối, Sơ đồ, Biểu đồ).",
       "Hộp chọn tệp của hệ thống hiện ra, lọc sẵn các file ảnh. Chọn một file rồi Mở. Ảnh được nhúng dạng data URL, rộng tối đa 100% trang, chiều cao tự giữ tỉ lệ, có đổ bóng nhẹ.",
-      "Khi mở DOCX có ảnh neo hoặc hộp văn bản nổi, Doc giữ vị trí và kiểu bọc chữ từ tệp gốc. Các khung nhập hiện chưa hỗ trợ kéo để đổi vị trí; hãy chỉnh vị trí trong ứng dụng nguồn nếu cần.",
+      "Khi mở DOCX có ảnh neo hoặc hộp văn bản nổi, Doc giữ vị trí và kiểu bọc chữ từ tệp gốc. Chọn ảnh neo rồi kéo thân ảnh để đổi vị trí; anchor và kiểu bọc chữ vẫn được giữ khi lưu.",
       "Nhấp ảnh để chọn (có tabindex). Delete khi đang chọn sẽ xóa ảnh. Ctrl+Z hoàn tác lần chèn.",
       "Muốn chú thích và đánh số hình: sau khi chèn, dùng tab Tham chiếu → nhóm Chú thích ảnh (bài «Chú thích ảnh và danh mục hình»)."
     ]
@@ -768,15 +784,16 @@ export const WRITER_HELP_ENTRIES = [
     id: "writer.headerFooter",
     app: "writer",
     commandIds: ["writer.header.insert", "writer.footer.insert"],
-    title: "Đầu trang và chân trang",
-    summary: "Nhảy vào vùng đầu trang hoặc chân trang của bố cục in để gõ tiêu đề, số trang. Nếu vùng còn trống, Writer điền sẵn «Tiêu đề đầu trang» hoặc «Trang 1 / 1» căn giữa cỡ 10 pt; số trang là trường PAGE / NUMPAGES và tự cập nhật theo từng trang.",
+    title: "Thư viện mẫu Đầu trang và Chân trang",
+    summary: "Gallery kiểu bộ Office quen thuộc cho phép chọn mẫu Trống, Ba cột, Số trang căn giữa, Tiêu đề và số trang hoặc Tiêu đề có đường kẻ; mẫu được chèn vào đúng vùng để tiếp tục soạn, còn PAGE / NUMPAGES vẫn là trường sống.",
     ribbon: { tab: "Chèn", tabId: "insert", group: "Đầu trang / Chân trang" },
-    keywords: ["đầu trang", "chân trang", "header", "footer", "số trang", "tiêu đề trang"],
+    keywords: ["đầu trang", "chân trang", "header", "footer", "gallery", "mẫu", "ba cột", "số trang", "tiêu đề trang"],
     steps: [
-      "Mở tab Chèn, nhóm Đầu trang / Chân trang. Nhấn Đầu trang hoặc Chân trang (hai nút lớn).",
-      "Con trỏ nhảy vào vùng tương ứng trên trang giấy (chỉ thấy rõ ở Bố trí in). Nếu vùng trống, Writer chèn sẵn một dòng căn giữa 10 pt: «Tiêu đề đầu trang» hoặc «Trang 1 / 1». Hai số trong chân trang là trường sống, tự đổi theo trang hiện tại và tổng số trang; có thể gõ thêm nhãn như «Trang».",
-      "Đầu trang / chân trang lặp trên mọi trang khi xem Bố trí in, Print Preview và khi in; số trang hiển thị theo từng tờ. Chế độ Bố trí Web ẩn hai vùng này.",
-      "Nhấp lại thân tài liệu để thoát vùng đầu/chân trang. Ctrl+Z hoàn tác lần chèn chữ mẫu nếu vùng vốn trống. Nhấn Ctrl+S để lưu DOCX: đầu/chân trang, trường PAGE / NUMPAGES và thiết lập Trang đầu khác biệt được giữ khi mở lại trong ứng dụng đọc DOCX khác."
+      "Mở tab Chèn, tìm nhóm Đầu trang / Chân trang rồi nhấn Đầu trang hoặc Chân trang. Gallery sẽ mở ngay dưới nút vừa chọn.",
+      "Chọn một thẻ mẫu: Trống để xóa nội dung sẵn có; Ba cột để có nội dung trái–giữa–phải; Số trang căn giữa để chèn PAGE / NUMPAGES; Tiêu đề và số trang để đặt hai phía; hoặc Tiêu đề có đường kẻ để thêm đường phân cách.",
+      "Sau khi chọn, con trỏ được đặt ở cuối vùng Đầu trang hoặc Chân trang. Gõ để thay «3T Office», «Tiêu đề tài liệu» hoặc nhãn mẫu bằng nội dung thật của bạn; các số PAGE / NUMPAGES vẫn là trường sống, tự cập nhật theo trang hiện tại và tổng số trang.",
+      "Đầu trang / Chân trang lặp trên các trang ở Bố trí in, Xem trước khi in (Print Preview) và khi in; Bố trí Web ẩn hai vùng. Nhấn Esc hoặc nhấp vào thân tài liệu để quay lại nội dung chính.",
+      "Nhấn Ctrl+S để lưu DOCX. Header/footer được lưu ở part riêng và mở lại cùng nội dung, bảng ba cột và trường PAGE / NUMPAGES trong pipeline Writer hiện có."
     ]
   },
   {
@@ -1143,15 +1160,15 @@ export const WRITER_HELP_ENTRIES = [
     app: "writer",
     commandIds: ["writer.file.printPreview", "common.file.print", "common.file.exportPdf"],
     title: "Xem trước khi in",
-    summary: "Ctrl+P hoặc Ctrl+F2 mở hộp thoại In. Khi có phần mềm văn phòng khác, Doc dùng bộ dựng PDF đó để giữ phân trang sát bản gốc; nếu không có hoặc gặp lỗi, bộ dựng tích hợp của 3T Office tự tiếp tục.",
+    summary: "Ctrl+P hoặc Ctrl+F2 mở hộp thoại In. Doc tái sử dụng các tờ trong DOM Xem trước khi in, gồm căn đều, font, đầu/chân trang và ngắt trang, để bản xem trước và bản in màn hình khớp nhau.",
     ribbon: { tab: "Bố cục", tabId: "layout", group: "In ấn" },
     keywords: ["xem trước khi in", "print preview", "ctrl+f2", "phân trang", "in tài liệu"],
     steps: [
       "Nhấn Ctrl+P, nhấp biểu tượng máy in trên thanh truy cập nhanh, hoặc vào Tệp → In. Ctrl+F2 cũng mở cùng hộp thoại.",
-      "Nếu máy có phần mềm văn phòng khác, tùy chọn Dùng phần mềm văn phòng có sẵn trên máy để in được chọn sẵn. Khung Bộ dựng trang in cho biết ứng dụng nào đã tạo trang xem trước; bỏ chọn để dùng bộ dựng tích hợp của 3T Office.",
+      "Doc dựng các tờ từ DOM Xem trước khi in hiện tại; nội dung hiển thị trong khung và khi bấm In là cùng một renderer, kể cả căn đều và khoảng cách chữ. Nếu môi trường không có DOM in, khung Bộ dựng trang in chuyển sang đường PDF native.",
       "Chọn máy in, nhập số bản. Chọn Tất cả, Trang hiện tại theo vị trí con trỏ, hoặc Trang từ–đến; phạm vi nhiều đoạn dùng dấu phẩy, ví dụ 1-3,5.",
       "Xuất PDF riêng: mở Tệp → Xuất PDF và chọn nơi lưu. Doc dựng tệp qua cùng đường Lưu DOCX; nếu phần mềm văn phòng khác dùng được thì ứng dụng đó tạo PDF, nếu không bộ dựng tích hợp của 3T Office tiếp tục.",
-      "Khổ giấy và hướng in được lấy từ Thiết lập trang hiện tại. Nhấn In để gửi tài liệu; nếu chọn máy in PDF, chọn nơi lưu tệp PDF. Esc hoặc nút × đóng hộp thoại."
+      "Khổ giấy và hướng in được lấy từ Thiết lập trang hiện tại. Nhấn In để mở hộp thoại in của hệ điều hành với các tờ DOM đang xem; nếu dùng đường PDF native, chọn máy in PDF và nơi lưu tệp. Esc hoặc nút × đóng hộp thoại."
     ]
   },
   {
@@ -1664,15 +1681,16 @@ export const WRITER_HELP_ENTRIES = [
     id: "writer.image.resizeWrap",
     app: "writer",
     commandIds: ["writer.image.resize", "writer.image.wrap"],
-    title: "Thay đổi kích thước và ngắt dòng ảnh",
-    summary: "Thay đổi kích thước hình ảnh bằng 8 tay cầm co giãn hoặc nhập số đo trực tiếp; tùy chỉnh ngắt dòng văn bản quanh ảnh.",
+    title: "Di chuyển, thay đổi kích thước và ngắt dòng ảnh",
+    summary: "Kéo ảnh nổi/ảnh neo đến vị trí mới, nhích từng pixel bằng phím mũi tên, thay đổi kích thước và tùy chỉnh ngắt dòng văn bản quanh ảnh.",
     ribbon: { tab: "Định dạng ảnh", tabId: "pictureFormat", group: "Sắp xếp & Kích thước" },
-    keywords: ["thay đổi kích thước ảnh", "resize", "ngắt dòng ảnh", "wrap text", "tay cầm", "tỷ lệ khung hình", "aspect ratio", "hình ảnh", "kích thước"],
+    keywords: ["di chuyển ảnh", "kéo ảnh", "ảnh nổi", "ảnh neo", "phím mũi tên", "thay đổi kích thước ảnh", "resize", "ngắt dòng ảnh", "wrap text", "tay cầm", "tỷ lệ khung hình", "aspect ratio", "hình ảnh", "kích thước"],
     steps: [
       "Nhấp chuột vào hình ảnh trong tài liệu để chọn ảnh. Thanh công cụ sẽ xuất hiện tab ngữ cảnh Định dạng Hình ảnh và trên ảnh hiển thị khung viền cùng 8 tay cầm co giãn.",
       "Kéo một trong 4 tay cầm ở các góc để thay đổi kích thước ảnh mà vẫn giữ nguyên tỷ lệ khung hình; hoặc kéo các tay cầm ở 4 cạnh để kéo giãn theo một chiều.",
       "Nhập trực tiếp số đo chiều Cao (px) và chiều Rộng (px) tại nhóm Sắp xếp & Kích thước trên tab Định dạng Hình ảnh để đặt kích thước chính xác.",
-      "Chọn kiểu trong danh sách Ngắt dòng văn bản trên tab Định dạng ảnh để chọn kiểu bọc chữ (Vuông, Khít, Phía sau văn bản, Phía trước văn bản, Trên và dưới, Cùng dòng với văn bản). Chọn Vị trí để đặt ảnh theo lưới; dùng các ô Cao/Rộng để nhập kích thước chính xác. Các lựa chọn này được lưu vào DOCX."
+      "Chọn kiểu trong danh sách Ngắt dòng văn bản trên tab Định dạng ảnh để chọn kiểu bọc chữ (Vuông, Khít, Phía sau văn bản, Phía trước văn bản, Trên và dưới, Cùng dòng với văn bản). Chọn Vị trí để đặt ảnh theo lưới; dùng các ô Cao/Rộng để nhập kích thước chính xác. Các lựa chọn này được lưu vào DOCX.",
+      "Với ảnh đã đặt kiểu Phía trước văn bản, Phía sau văn bản hoặc ảnh neo nhập từ DOCX, kéo trực tiếp thân ảnh để di chuyển tự do trong trang. Nhấn phím mũi tên để nhích 1 px; giữ Shift để nhích 10 px. Ảnh Cùng dòng với văn bản vẫn đi theo dòng và không bị đổi thành ảnh nổi khi nhấn phím."
     ]
   },
   {

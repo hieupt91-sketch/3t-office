@@ -278,6 +278,30 @@ class WriterAnchorPassthroughTests(unittest.TestCase):
         self.assertNotIn("Frame1", xml)
         self.assertNotIn("Frame2", xml)
 
+    def test_group_flow_text_present_in_source_is_not_removed(self):
+        source_xml = (
+            '<w:body>'
+            '<w:p><w:r><w:drawing><wp:anchor><wp:docPr id="1" name="Group 1"/>'
+            '<wpg:wgp><wps:wsp><wps:txbx><w:txbxContent>'
+            '<w:p><w:r><w:t>Trạm SS04 tủ CEM-DAS</w:t></w:r></w:p>'
+            '</w:txbxContent></wps:txbx></wps:wsp></wpg:wgp>'
+            '</wp:anchor></w:drawing></w:r></w:p>'
+            '<w:p><w:r><w:t>Trạm SS04 tủ CEM-DAS</w:t></w:r></w:p>'
+            '</w:body>'
+        )
+        converted_xml = (
+            '<w:body>'
+            '<w:p><w:bookmarkStart w:id="1" w:name="vno-untouched-0"/>'
+            '<w:r><w:t>Trạm SS04 tủ CEM-DAS</w:t></w:r></w:p>'
+            '</w:body>'
+        )
+
+        kept = patcher._remove_duplicate_writer_group_flow_paragraphs(
+            converted_xml, source_xml,
+        )
+
+        self.assertIn("Trạm SS04 tủ CEM-DAS", kept)
+
     def test_empty_textbox_frame_restores_source_name(self):
         source = make_docx(
             '<w:p><w:r><w:drawing><wp:anchor><wp:docPr id="44" name="Rectangle 44"/>'
@@ -458,6 +482,57 @@ class WriterAnchorPassthroughTests(unittest.TestCase):
         self.assertNotIn("Straight Connector 1", xml)
         self.assertNotIn("VNO_SHAPE_MUTATION_", xml)
         self.assertEqual(len(re.findall(r"<wps:wsp\b", xml)), 0)
+
+    def test_nested_table_properties_and_textbox_anchor_slot_survive_save(self):
+        textbox = (
+            '<wp:anchor behindDoc="1"><wp:docPr id="41" name="TextBox 1"/>'
+            '<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Nested note</w:t></w:r></w:p>'
+            '</w:txbxContent></wps:txbx></wps:wsp></wp:anchor>'
+        )
+        source_body = (
+            '<w:p><w:r><w:t>Before table</w:t></w:r></w:p>'
+            '<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr>'
+            '<w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="420"/></w:trPr>'
+            '<w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>'
+            '<w:p><w:r><w:t>Outer cell</w:t></w:r></w:p>'
+            '<w:tbl><w:tblPr><w:tblW w:w="3200" w:type="dxa"/></w:tblPr>'
+            '<w:tblGrid><w:gridCol w:w="3200"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="360"/></w:trPr>'
+            '<w:tc><w:tcPr><w:tcW w:w="3200" w:type="dxa"/><w:vAlign w:val="bottom"/></w:tcPr>'
+            '<w:p><w:r><w:t>Nested cell</w:t></w:r></w:p>'
+            f'<w:p><w:r><w:drawing>{textbox}</w:drawing></w:r></w:p>'
+            '</w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>'
+            '<w:p><w:r><w:t>After table</w:t></w:r></w:p>'
+        )
+        converted_textbox = textbox.replace('id="41" name="TextBox 1"', 'id="7" name="Frame 7"')
+        converted_body = (
+            '<w:p><w:bookmarkStart w:id="1" w:name="vno-untouched-0"/>'
+            '<w:r><w:t>Before table</w:t></w:r></w:p>'
+            f'<w:p><w:bookmarkStart w:id="2" w:name="vno-untouched-1"/><w:r><w:drawing>{converted_textbox}</w:drawing></w:r></w:p>'
+            '<w:tbl><w:tblPr><w:tblW w:w="8800" w:type="dxa"/></w:tblPr>'
+            '<w:tblGrid><w:gridCol w:w="8800"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="500"/></w:trPr>'
+            '<w:tc><w:tcPr><w:tcW w:w="8800" w:type="dxa"/><w:vAlign w:val="top"/></w:tcPr>'
+            '<w:p><w:r><w:t>Outer cell</w:t></w:r></w:p>'
+            '<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr>'
+            '<w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="300"/></w:trPr>'
+            '<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:vAlign w:val="top"/></w:tcPr>'
+            '<w:p><w:r><w:t>Nested cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>'
+            '<w:p><w:bookmarkStart w:id="3" w:name="vno-untouched-2"/>'
+            '<w:r><w:t>After table</w:t></w:r></w:p>'
+        )
+        source = make_docx(source_body)
+        converted = make_docx(converted_body)
+
+        result = patcher.postprocess_writer_docx(converted, source_docx=source)
+        xml = zipfile.ZipFile(io.BytesIO(result)).read("word/document.xml").decode()
+        self.assertIn('<w:tblW w:w="3200"', xml, xml)
+        nested_start = xml.index('<w:tblW w:w="3200"')
+        self.assertIn('<w:trHeight w:val="360"/>', xml[nested_start:])
+        self.assertIn('<w:vAlign w:val="bottom"/>', xml[nested_start:])
+        self.assertEqual(len(re.findall(r'<wp:docPr\b[^>]*\bid="(\d+)"', xml)),
+                         len(set(re.findall(r'<wp:docPr\b[^>]*\bid="(\d+)"', xml))))
+        self.assertEqual(len(re.findall(r'name="TextBox 1"', xml)), 1)
+        self.assertLess(xml.index("Nested cell"), xml.index('name="TextBox 1"'))
+        self.assertLess(xml.index('name="TextBox 1"'), xml.index("After table"))
 
 
 if __name__ == "__main__":

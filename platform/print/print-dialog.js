@@ -65,6 +65,68 @@ export function engineDisplayName(engineId) {
   return "phần mềm văn phòng có sẵn trên máy";
 }
 
+const PRINT_JOB_POLL_INTERVAL_MS = 100;
+const SCREEN_PRINT_READY_TIMEOUT_MS = 1000;
+const SCREEN_PRINT_READY_POLL_INTERVAL_MS = 16;
+
+const waitForPrintJob = async (engine, initialResult, { onProgress, isCancelled } = {}) => {
+  let result = initialResult;
+  const jobId = String(result?.jobId || "").trim();
+  if (!jobId || ["ok", "error", "cancelled"].includes(result?.status)) return result;
+  if (typeof engine?.getPrintJobStatus !== "function") {
+    throw new Error("Cầu nối in chưa hỗ trợ theo dõi tiến độ tác vụ bất đồng bộ.");
+  }
+  while (true) {
+    if (isCancelled?.()) return { status: "cancelled", jobId };
+    const progress = Math.max(0, Math.min(100, Number(result?.progress) || 0));
+    onProgress?.(progress, result?.message || "");
+    await new Promise((resolve) => setTimeout(resolve, PRINT_JOB_POLL_INTERVAL_MS));
+    if (isCancelled?.()) return { status: "cancelled", jobId };
+    result = await engine.getPrintJobStatus(jobId);
+    if (["ok", "error", "cancelled"].includes(result?.status)) return result;
+  }
+};
+
+/**
+ * Sheet/Slides may finish restoring their in-memory source one or more ticks
+ * after the print dialog has started. Keep checking the screen renderer for a
+ * short, bounded window so a transiently empty print-only DOM does not lock
+ * this dialog onto the native PDF fallback.
+ */
+export async function waitForScreenPrintReady(getSource, {
+  maxWaitMs = SCREEN_PRINT_READY_TIMEOUT_MS,
+  pollIntervalMs = SCREEN_PRINT_READY_POLL_INTERVAL_MS,
+} = {}) {
+  if (typeof getSource !== "function") return null;
+  const timeout = Math.max(0, Number(maxWaitMs) || 0);
+  const interval = Math.max(0, Number(pollIntervalMs) || 0);
+  const deadline = Date.now() + timeout;
+  while (true) {
+    let source = null;
+    try {
+      source = getSource();
+    } catch {
+      // A source can be transiently incomplete during document recovery.
+    }
+    if (source) return source;
+    if (Date.now() >= deadline) return null;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(interval, Math.max(0, deadline - Date.now()))));
+  }
+}
+
+export async function preparePrintSource({ useOffice, getScreenSource, maxWaitMs, prepareOffice }) {
+  const screenSource = useOffice ? null : await waitForScreenPrintReady(getScreenSource, { maxWaitMs });
+  if (screenSource) return { screenSource, prepared: null };
+  return { screenSource: null, prepared: await prepareOffice() };
+}
+
+export function startPrintDialogLoading({ preparePreview, loadOffice, loadPrinters }) {
+  const preview = preparePreview(false);
+  Promise.resolve().then(loadOffice);
+  Promise.resolve().then(loadPrinters);
+  return preview;
+}
+
 /** Open the shared, document-backed print dialog. The engine is supplied by an adapter. */
 export async function openPrintDialog({
   appKind,
@@ -74,6 +136,7 @@ export async function openPrintDialog({
   pageSetupLabel = "",
   currentPage = 1,
   selectionRanges = [],
+  screenPrint = null,
   engine
 } = {}) {
   if (typeof document === "undefined") return false;
@@ -98,11 +161,15 @@ export async function openPrintDialog({
     slidesPerPage: 3,
     sessionId: "",
     printers: [],
+    printersLoaded: false,
+    printerError: "",
+    officeTouched: false,
     printing: false,
     preparing: false,
     officeAvailable: false,
     preferredEngine: "LibreOffice",
     engineUsed: "LibreOffice",
+    screenPrintActive: null,
     prepareRevision: 0,
     closed: false
   };
@@ -127,7 +194,7 @@ export async function openPrintDialog({
           <input id="vno-print-copies" name="copies" type="number" min="1" max="999" value="1" inputmode="numeric">
 
           <div class="vno-print-engine-options">
-            <label class="vno-print-office-option" hidden><input id="vno-print-use-office" type="checkbox" checked disabled> <span>Dùng phần mềm văn phòng có sẵn trên máy để in (chính xác nhất)</span></label>
+            <label class="vno-print-office-option" hidden><input id="vno-print-use-office" type="checkbox" disabled> <span>Dùng phần mềm văn phòng có sẵn trên máy để in (chính xác nhất)</span></label>
             <p class="vno-print-engine-used" role="status" aria-live="polite">Bộ dựng trang in: đang kiểm tra…</p>
           </div>
 
@@ -222,6 +289,59 @@ export async function openPrintDialog({
   const documentScopeInputs = [...overlay.querySelectorAll("input[name='documentScope']")];
   const rangeModeInputs = [...overlay.querySelectorAll("input[name='rangeMode']")];
 
+  const screenPrintForCurrentOptions = () => {
+    if (appKind === "sheet" && state.sheetScope !== "active") return null;
+    if (appKind === "slides" && state.slidesPrintMode !== "slides") return null;
+    const source = typeof screenPrint === "function" ? screenPrint() : screenPrint;
+    if (!source?.container || !source?.pageSelector) return null;
+    const pageCount = Number(source.pageCount ?? source.result?.totalPages)
+      || source.container.querySelectorAll?.(source.pageSelector)?.length
+      || 0;
+    if (!pageCount || !source.container.querySelectorAll?.(source.pageSelector)?.length) return null;
+    return { ...source, pageCount };
+  };
+
+  const screenPrintCanBecomeReady = appKind === "sheet"
+    ? () => state.sheetScope === "active"
+    : appKind === "slides"
+      ? () => state.slidesPrintMode === "slides"
+      : () => false;
+
+  const screenPrintPages = (source) => source?.container?.querySelectorAll?.(source.pageSelector) || [];
+
+  const cloneScreenPrintPage = (source, page) => {
+    const pages = screenPrintPages(source);
+    const original = pages[page - 1];
+    if (!original) return null;
+    if (typeof original.cloneNode === "function") return original.cloneNode(true);
+    const fallback = document.createElement("div");
+    fallback.innerHTML = original.outerHTML || original.innerHTML || "";
+    return fallback.children?.[0] || fallback;
+  };
+
+  const printScreenDom = async (source, pagesToPrint) => {
+    const pages = [...screenPrintPages(source)];
+    if (!pages.length || typeof window === "undefined" || typeof window.print !== "function") return false;
+    const selected = new Set(pagesToPrint || pages.map((_, index) => index + 1));
+    const previousDisplay = pages.map((page) => page.style?.display || "");
+    const root = document.documentElement;
+    const previousMarker = root?.dataset?.vnoScreenPrint;
+    if (root?.dataset) root.dataset.vnoScreenPrint = "1";
+    pages.forEach((page, index) => {
+      if (page.style) page.style.display = selected.has(index + 1) ? "" : "none";
+    });
+    try {
+      window.print();
+      return true;
+    } finally {
+      pages.forEach((page, index) => { if (page.style) page.style.display = previousDisplay[index]; });
+      if (root?.dataset) {
+        if (previousMarker === undefined) delete root.dataset.vnoScreenPrint;
+        else root.dataset.vnoScreenPrint = previousMarker;
+      }
+    }
+  };
+
   const close = async () => {
     if (state.closed) return;
     state.closed = true;
@@ -268,8 +388,22 @@ export async function openPrintDialog({
     state.currentPreviewPage = page;
     updatePreviewControls();
     previewStage.innerHTML = `<div class="vno-print-preview-loading">Đang tải trang ${page}…</div>`;
+    const screenSource = state.screenPrintActive;
+    if (screenSource) {
+      const renderedPage = cloneScreenPrintPage(screenSource, page);
+      if (renderedPage) {
+        renderedPage.classList?.add("vno-print-screen-preview-page");
+        previewStage.replaceChildren(renderedPage);
+        return;
+      }
+    }
     try {
-      const result = await engine.getPrintPreviewPage(state.sessionId, page);
+      const result = await waitForPrintJob(engine, await engine.getPrintPreviewPage(state.sessionId, page), {
+        onProgress: (progress) => {
+          if (!state.closed && state.currentPreviewPage === page) status.textContent = `Đang dựng… ${progress}%`;
+        },
+        isCancelled: () => state.closed || state.currentPreviewPage !== page,
+      });
       if (state.closed || state.currentPreviewPage !== page) return;
       if (result?.status !== "ok" || !result.dataUrl) throw new Error(result?.message || "Không tải được ảnh trang in.");
       const image = document.createElement("img");
@@ -290,10 +424,12 @@ export async function openPrintDialog({
     }
     const copies = Number(copiesInput.value);
     try {
+      if (!state.printersLoaded) throw new Error("Đang tải danh sách máy in…");
+      if (state.printerError) throw new Error(state.printerError);
       selectedPages(state);
       if (!printerSelect.value) throw new Error("Hãy chọn một máy in trong danh sách.");
       if (!Number.isInteger(copies) || copies < 1 || copies > 999) throw new Error("Số bản phải từ 1 đến 999.");
-      if (!state.sessionId) throw new Error("Chưa tạo được bản xem trước để in.");
+      if (!state.sessionId && !state.screenPrintActive) throw new Error("Chưa tạo được bản xem trước để in.");
       status.textContent = "Sẵn sàng in.";
       status.classList.remove("is-error");
       submit.disabled = false;
@@ -312,39 +448,53 @@ export async function openPrintDialog({
     submit.disabled = true;
     status.classList.remove("is-error", "is-success");
     status.textContent = "Đang tạo lại bản xem trước…";
-    previewStage.innerHTML = '<div class="vno-print-preview-loading">Đang dựng trang thật từ bộ máy tài liệu…</div>';
+    previewStage.innerHTML = '<div class="vno-print-preview-loading">Đang tạo bản xem trước…</div>';
     try {
-      const prepared = await engine.preparePrintDocument(
-        appKind,
-        content,
-        documentName,
-        sourcePath,
-        Boolean(useOffice) && !(appKind === "slides" && state.slidesPrintMode !== "slides"),
-        appKind === "sheet" ? {
-          sheetScope: state.sheetScope,
-          selectionRanges: printableSelectionRanges,
-        } : appKind === "slides" ? {
-          slidesPrintMode: state.slidesPrintMode,
-          slidesPerPage: state.slidesPerPage,
-        } : null,
-      );
+      const { screenSource, prepared } = await preparePrintSource({
+        useOffice,
+        getScreenSource: screenPrintForCurrentOptions,
+        maxWaitMs: screenPrintCanBecomeReady() ? SCREEN_PRINT_READY_TIMEOUT_MS : 0,
+        prepareOffice: async () => {
+          if (state.closed || revision !== state.prepareRevision) return null;
+          return await waitForPrintJob(engine, await engine.preparePrintDocument(
+            appKind,
+            content,
+            documentName,
+            sourcePath,
+            Boolean(useOffice) && !(appKind === "slides" && state.slidesPrintMode !== "slides"),
+            appKind === "sheet" ? {
+              sheetScope: state.sheetScope,
+              selectionRanges: printableSelectionRanges,
+            } : appKind === "slides" ? {
+              slidesPrintMode: state.slidesPrintMode,
+              slidesPerPage: state.slidesPerPage,
+            } : null,
+          ), {
+            onProgress: (progress) => {
+              if (!state.closed && revision === state.prepareRevision) status.textContent = `Đang dựng… ${progress}%`;
+            },
+            isCancelled: () => state.closed || revision !== state.prepareRevision,
+          });
+        },
+      });
       if (state.closed || revision !== state.prepareRevision) {
         if (prepared?.sessionId) await engine.cancelPrintDocument?.(prepared.sessionId);
         return false;
       }
-      if (prepared?.status !== "ok") throw new Error(prepared?.message || "Không tạo được bản xem trước.");
-      state.sessionId = prepared.sessionId;
-      state.totalPages = Math.max(1, Number(prepared.pageCount) || 1);
-      state.engineUsed = String(prepared.engine || "LibreOffice");
+      if (!screenSource && prepared?.status !== "ok") throw new Error(prepared?.message || "Không tạo được bản xem trước.");
+      state.sessionId = prepared?.sessionId || "";
+      state.screenPrintActive = screenSource;
+      const screenPageCount = Number(state.screenPrintActive?.pageCount) || 0;
+      state.totalPages = Math.max(1, screenPageCount || Number(prepared?.pageCount) || 1);
+      state.engineUsed = String(prepared?.engine || "LibreOffice");
       state.useOfficeSelected = Boolean(useOffice);
       state.preparedSheetScope = state.sheetScope;
       state.currentDocumentPage = Math.min(state.currentDocumentPage, state.totalPages);
       state.currentPreviewPage = Math.min(state.currentPreviewPage, state.totalPages);
-      engineUsedLabel.textContent = `Bộ dựng trang in: ${engineDisplayName(state.engineUsed)}`;
+      engineUsedLabel.textContent = state.screenPrintActive
+        ? "Bộ dựng trang in: renderer màn hình (bản xem trước = bản in)"
+        : `Bộ dựng trang in: ${engineDisplayName(state.engineUsed)}`;
       updatePreviewControls();
-      if (previousSession && previousSession !== prepared.sessionId) {
-        try { await engine.cancelPrintDocument?.(previousSession); } catch { /* old preview expires with the app */ }
-      }
       state.preparing = false;
       officeOption.disabled = !state.officeAvailable;
       sheetScopeInputs.forEach((input) => {
@@ -352,6 +502,9 @@ export async function openPrintDialog({
       });
       validateOptions();
       await showPreviewPage(state.currentPreviewPage);
+      if (previousSession && previousSession !== state.sessionId) {
+        try { await engine.cancelPrintDocument?.(previousSession); } catch { /* old preview expires with the app */ }
+      }
       return true;
     } catch (error) {
       if (state.closed || revision !== state.prepareRevision) return false;
@@ -400,18 +553,19 @@ export async function openPrintDialog({
     if (appKind !== "slides" || state.preparing || !radio.checked) return;
     state.slidesPrintMode = radio.value;
     slidesPerPageLabel.hidden = state.slidesPrintMode !== "handout";
-    await preparePreview(officeOption.checked);
+    await preparePreview(officeOption.checked, state.sessionId);
   }));
   slidesPerPageSelect?.addEventListener("change", async () => {
     if (state.preparing) return;
     state.slidesPerPage = Number(slidesPerPageSelect.value);
-    await preparePreview(officeOption.checked);
+    await preparePreview(officeOption.checked, state.sessionId);
   });
   rangeInput.addEventListener("input", () => { state.rangeInput = rangeInput.value; validateOptions(); });
   copiesInput.addEventListener("input", validateOptions);
   printerSelect.addEventListener("change", validateOptions);
   officeOption.addEventListener("change", async () => {
     if (!state.officeAvailable || state.preparing) return;
+    state.officeTouched = true;
     writeOfficePreference(officeOption.checked);
     const previousSession = state.sessionId;
     await preparePreview(officeOption.checked, previousSession);
@@ -432,11 +586,15 @@ export async function openPrintDialog({
     status.textContent = "Đang gửi tài liệu đến máy in…";
     submit.textContent = "Đang in…";
     try {
-      const result = await engine.printDocument(state.sessionId, {
-        printer: printerSelect.value,
-        copies: Number(copiesInput.value),
-        pageRange: range.pageRange
-      });
+      const screenPrinted = state.screenPrintActive
+        ? await printScreenDom(state.screenPrintActive, range.pages)
+        : false;
+      if (!screenPrinted && !state.sessionId) throw new Error("Không thể mở hộp thoại in màn hình.");
+      const result = screenPrinted ? { status: "ok" } : await engine.printDocument(state.sessionId, {
+          printer: printerSelect.value,
+          copies: Number(copiesInput.value),
+          pageRange: range.pageRange
+        });
       if (result?.status === "cancelled") {
         status.textContent = "Đã hủy thao tác lưu PDF.";
         state.printing = false;
@@ -448,7 +606,9 @@ export async function openPrintDialog({
         return;
       }
       if (result?.status !== "ok") throw new Error(result?.message || "Máy in không nhận được tài liệu.");
-      status.textContent = result.path ? `Đã tạo PDF: ${result.path}` : "Đã gửi tài liệu đến hàng đợi máy in.";
+      status.textContent = result.path
+        ? `Đã tạo PDF: ${result.path}`
+        : (screenPrinted ? "Đã mở hộp thoại in của hệ điều hành với đúng bản xem trước." : "Đã gửi tài liệu đến hàng đợi máy in.");
       status.classList.add("is-success");
       submit.textContent = "In lại";
       state.printing = false;
@@ -474,37 +634,52 @@ export async function openPrintDialog({
     if (!engine?.preparePrintDocument || !engine?.getInstalledPrinters) {
       throw new Error("Dịch vụ in chỉ hoạt động trong 3T Office bản cài trên máy.");
     }
-    const [engineStatus, printerResult] = await Promise.all([
-      engine.getPrintEngineStatus?.(appKind) || Promise.resolve({ officeAvailable: false, preferredEngine: "LibreOffice" }),
-      engine.getInstalledPrinters()
-    ]);
-    if (state.closed) return false;
-    state.officeAvailable = engineStatus?.status === "ok" && Boolean(engineStatus.officeAvailable);
-    state.preferredEngine = String(engineStatus?.preferredEngine || "LibreOffice");
-    officeOption.parentElement.hidden = !state.officeAvailable;
-    officeOptionLabel.textContent = "Dùng phần mềm văn phòng có sẵn trên máy để in (chính xác nhất)";
-    // Fast path by default: the built-in engine renders the preview in a few seconds. Starting Word/WPS through COM can
-    // take a minute or more (activation prompts, first start) and used to be the default whenever it was installed.
-    // The person can still opt in; the choice is remembered.
-    const preferOffice = state.officeAvailable && readOfficePreference();
-    officeOption.checked = preferOffice;
-    state.useOfficeSelected = preferOffice;
-    engineUsedLabel.textContent = `Bộ dựng trang in: ${engineDisplayName(state.preferredEngine)}`;
-    if (printerResult?.status !== "ok") throw new Error(printerResult?.message || "Không đọc được danh sách máy in Windows.");
-    state.printers = Array.isArray(printerResult.printers) ? printerResult.printers : [];
-    printerSelect.replaceChildren();
-    if (!state.printers.length) {
-      printerSelect.add(new Option("Không tìm thấy máy in", ""));
-      printerSelect.disabled = true;
-    } else {
-      for (const printer of state.printers) printerSelect.add(new Option(
-        printer.name.replace(/Microsoft Print to PDF/gi, "In ra PDF").replace(/Microsoft XPS Document Writer/gi, "In ra XPS"),
-        printer.name
-      ));
-      printerSelect.value = chooseDefaultPrinter(state.printers);
-      printerSelect.disabled = false;
-    }
-    return await preparePreview(preferOffice);
+    let initialPreview;
+    return await startPrintDialogLoading({
+      preparePreview: (useOffice) => (initialPreview = preparePreview(useOffice)),
+      loadOffice: async () => {
+        try {
+          const engineStatus = await engine.getPrintEngineStatus?.(appKind);
+          if (state.closed) return;
+          state.officeAvailable = engineStatus?.status === "ok" && Boolean(engineStatus.officeAvailable);
+          state.preferredEngine = String(engineStatus?.preferredEngine || "LibreOffice");
+          officeOption.parentElement.hidden = !state.officeAvailable;
+          officeOptionLabel.textContent = "Dùng phần mềm văn phòng có sẵn trên máy để in (chính xác nhất)";
+          if (state.officeAvailable && readOfficePreference()) {
+            await initialPreview;
+            if (state.closed || state.officeTouched || state.preparing || state.printing) return;
+            officeOption.checked = true;
+            await preparePreview(true, state.sessionId);
+          } else {
+            officeOption.disabled = !state.officeAvailable || state.preparing;
+          }
+        } catch { /* Office detection failure leaves the screen preview available. */ }
+      },
+      loadPrinters: async () => {
+        try {
+          const printerResult = await engine.getInstalledPrinters();
+          if (state.closed) return;
+          if (printerResult?.status !== "ok") throw new Error(printerResult?.message || "Không đọc được danh sách máy in Windows.");
+          state.printers = Array.isArray(printerResult.printers) ? printerResult.printers : [];
+          printerSelect.replaceChildren();
+          if (!state.printers.length) {
+            printerSelect.add(new Option("Không tìm thấy máy in", ""));
+          } else {
+            for (const printer of state.printers) printerSelect.add(new Option(
+              printer.name.replace(/Microsoft Print to PDF/gi, "In ra PDF").replace(/Microsoft XPS Document Writer/gi, "In ra XPS"),
+              printer.name
+            ));
+            printerSelect.value = chooseDefaultPrinter(state.printers);
+            printerSelect.disabled = false;
+          }
+        } catch (error) {
+          if (state.closed) return;
+          state.printerError = getPrintErrorMessage(error);
+        }
+        state.printersLoaded = true;
+        validateOptions();
+      },
+    });
   } catch (error) {
     status.textContent = getPrintErrorMessage(error);
     status.classList.add("is-error");

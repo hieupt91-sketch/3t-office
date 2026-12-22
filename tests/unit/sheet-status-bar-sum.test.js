@@ -39,6 +39,30 @@ export async function runSheetStatusBarSumTests() {
   const results = [];
   const test = (name, fn) => { try { fn(); results.push({ name, pass: true }); } catch (error) { results.push({ name, pass: false, error: error.message }); } };
 
+  test("select-all trên toàn bộ bảng chỉ duyệt các ô có dữ liệu và không đếm trùng vùng giao", () => {
+    const grid = new SheetGridController(container());
+    grid.cols = Array.from({ length: 16384 }, (_, i) => grid._columnLabel(i + 1));
+    grid.cellsData = new Map([
+      ["A1", { val: 10.5, style: { numberFormat: { category: "currency" } } }],
+      ["XFD1048576", { val: 20, formula: "=20" }],
+      ["B2", { val: "Ghi chú" }],
+      ["C3", { val: "" }]
+    ]);
+    const all = { start: { c: "A", r: 1 }, end: { c: "XFD", r: 1048576 } };
+    const overlap = { start: { c: "A", r: 1 }, end: { c: "B", r: 2 } };
+    grid.selectionRange = all;
+    grid.selectionRanges = [all, overlap];
+    let visits = 0;
+    const entries = grid.cellsData[Symbol.iterator].bind(grid.cellsData);
+    grid.cellsData[Symbol.iterator] = function* () { for (const entry of entries()) { visits++; yield entry; } };
+    grid.cellsData.get = () => { throw new Error("Không được dò từng ô trong vùng chọn"); };
+    const stats = grid._calculateStats();
+    assert(visits === 4, `phải duyệt đúng 4 ô, thực tế ${visits}`);
+    assert(stats.count === 2 && stats.counta === 3, `count/counta sai: ${JSON.stringify(stats)}`);
+    assert(parseVndSum(stats.sum) === 30.5 && parseVndSum(stats.avg) === 15.25, `sum/avg sai: ${JSON.stringify(stats)}`);
+    assert(parseVndSum(stats.min) === 10.5 && parseVndSum(stats.max) === 20 && stats.sum.includes("₫"), `min/max/currency sai: ${JSON.stringify(stats)}`);
+  });
+
   test("_calculateStats(): CHỈ tính trong vùng đang chọn, không cộng dồn toàn bộ sheet (bug thật: file có 5 sheet dữ liệu, thanh trạng thái cộng nhầm hàng trăm ô ngoài vùng chọn)", () => {
     const grid = new SheetGridController(container());
     grid.cellsData.set("A1", { val: 100, formula: "", style: {} });

@@ -158,6 +158,15 @@ class RunEffectsExportTests(unittest.TestCase):
         out = _document(patcher.postprocess_writer_run_effects(saved, source_html=html))
         self.assertNotIn("w:highlight", out)
 
+    def test_created_and_cleared_highlight_span_roundtrip(self):
+        created_docx = _docx("<w:p><w:r><w:t>Vang</w:t></w:r></w:p>")
+        html_with_hl = '<p><span class="vno-fx-run" data-vno-fx="hl=yellow" style="background-color: #FFFF00">Vang</span></p>'
+        out = _document(patcher.postprocess_created_writer_docx(created_docx, source_html=html_with_hl))
+        self.assertIn('<w:highlight w:val="yellow"/>', out)
+        cleared_html = "<p>Vang</p>"
+        cleared_out = _document(patcher.postprocess_writer_run_effects(_docx("<w:p><w:r><w:t>Vang</w:t></w:r></w:p>"), source_html=cleared_html))
+        self.assertNotIn("w:highlight", cleared_out)
+
     def test_exact_line_spacing_survives_when_the_line_height_is_unchanged(self):
         docx = _docx('<w:p><w:pPr><w:spacing w:line="480" w:lineRule="exact"/></w:pPr><w:r><w:t>Dong</w:t></w:r></w:p>')
         marked = patcher.inject_docx_run_effects(docx, '<p style="line-height: 0.85cm">Dong</p>')

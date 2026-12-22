@@ -106,6 +106,39 @@ export async function runSheetGridExtentTests() {
     assert(c === "XFD" && r === 1048576, `_splitCoord('XFD1048576') must be ['XFD', 1048576], got [${c}, ${r}]`);
   });
 
+  await test("Selection handles visit rendered cells for full sheet ranges and retain true edges", () => {
+    const container = mockContainer();
+    const grid = new SheetGridController(container);
+    const cells = ["A1", "B1", "C1", "A2", "B2", "C2"].map(coord => {
+      const [, col, row] = coord.match(/^([A-Z]+)(\d+)$/);
+      return { dataset: { coord, col, row }, classList: { toggle() {} }, querySelectorAll() { return []; } };
+    });
+    let queries = 0;
+    container.querySelectorAll = selector => selector === ".vno-grid-cell[data-coord]" ? cells : [];
+    container.querySelector = () => { if (++queries > 2) throw new Error("Unbounded DOM queries"); return null; };
+    grid._applyClipboardVisual = () => {};
+    grid._showValidationDropdown = () => {};
+    grid._calculateStats = () => ({});
+    const handles = [];
+    grid._attachMoveHandleSide = (cell, side) => handles.push(`${cell.dataset.coord}:${side}`);
+    grid._attachAutofillHandle = cell => handles.push(`${cell.dataset.coord}:fill`);
+    const check = (start, end, expected) => {
+      grid.selectedCoord = start;
+      grid.selectionRange = { start, end };
+      grid.selectionAreas = [];
+      queries = 0;
+      handles.length = 0;
+      grid._updateRangeSelectionVisuals();
+      assert(queries <= 2, `DOM queries must be bounded, got ${queries}`);
+      assert(handles.sort().join(",") === expected.sort().join(","), `Unexpected handles: ${handles}`);
+    };
+    check({ c: "A", r: 1 }, { c: "A", r: 1048576 }, ["A1:top", "A1:left", "A1:right", "A2:left", "A2:right"]);
+    check({ c: "A", r: 1 }, { c: "XFD", r: 1 }, ["A1:top", "A1:bottom", "A1:left", "B1:top", "B1:bottom", "C1:top", "C1:bottom"]);
+    check({ c: "A", r: 1 }, { c: "XFD", r: 1048576 }, ["A1:top", "A1:left", "B1:top", "C1:top", "A2:left"]);
+    check({ c: "A", r: 1 }, { c: "B", r: 2 }, ["A1:top", "A1:left", "B1:top", "B1:right", "A2:bottom", "A2:left", "B2:bottom", "B2:right", "B2:fill"]);
+    check({ c: "B", r: 2 }, { c: "B", r: 2 }, ["B2:top", "B2:bottom", "B2:left", "B2:right", "B2:fill"]);
+  });
+
   await test("Viewport math: 2D virtual row and column calculations stay bounded", () => {
     const grid = new SheetGridController(mockContainer());
     // At top-left

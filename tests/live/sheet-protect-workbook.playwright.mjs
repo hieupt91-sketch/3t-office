@@ -91,7 +91,7 @@ try {
   });
 
   await protectBtn.click();
-  const protectDialog = page.locator('[role="dialog"]').filter({ hasText: "Bảo vệ workbook" });
+  const protectDialog = page.locator('[role="dialog"]').filter({ hasText: /Bảo vệ (sổ làm việc|workbook)/ });
   await protectDialog.waitFor({ state: "visible", timeout: 3000 });
   assert(await protectDialog.locator("#vno-protect-wb-enable").isChecked(), "Checkbox bảo vệ workbook phải được tick sẵn");
   await protectDialog.locator("#vno-protect-wb-password").fill("live-secret");

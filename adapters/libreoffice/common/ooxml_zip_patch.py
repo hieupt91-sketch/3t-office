@@ -12481,7 +12481,8 @@ def overlay_fodp_source_layouts(fodp_xml: str | None, pptx_bytes: bytes) -> str:
         open_tag = re.match(r"<draw:page\b[^>]*>", block)
         if layout and open_tag:
             tag = re.sub(r'\s+vno:src-layout="[^"]*"', "", open_tag.group(0))
-            tag = tag[:-1].rstrip("/ ") + f' vno:src-layout="{layout}">'
+            self_closing = bool(re.search(r"/\s*>$", tag))
+            tag = tag[:-1].rstrip("/ ") + f' vno:src-layout="{layout}"' + ("/>" if self_closing else ">")
             block = tag + block[open_tag.end():]
         pieces.append(block)
         cursor = end
@@ -12740,7 +12741,8 @@ def overlay_fodp_source_slides(fodp_xml: str | None, pptx_bytes: bytes) -> str:
         open_tag = re.match(r"<draw:page\b[^>]*>", block)
         if entry and open_tag:
             tag = re.sub(r'\s+vno:src-slide="[^"]*"', "", open_tag.group(0))
-            tag = tag[:-1].rstrip("/ ") + f' vno:src-slide="{entry}">'
+            self_closing = bool(re.search(r"/\s*>$", tag))
+            tag = tag[:-1].rstrip("/ ") + f' vno:src-slide="{entry}"' + ("/>" if self_closing else ">")
             block = tag + block[open_tag.end():]
         pieces.append(block)
         cursor = end
@@ -13798,9 +13800,24 @@ def _apply_slides_native_animation_timing(pptx_bytes: bytes, source_fodp: str | 
             continue
         fodp_specs = _slides_animation_specs_from_fodp(source_fodp, xml, page_index)
         if effects is not None:
+            # ``effects`` chỉ là dãy chính; hiệu ứng có trigger đã được tách ra
+            # ở ``interactive_effects``.  Không coi chúng là hiệu ứng bị thiếu,
+            # nếu không bước dựng lại sẽ chép cùng một hiệu ứng vào cả dãy chính
+            # và dãy interactive (mất delay/trigger khi mở lại bằng Impress).
+            existing_effects = effects + [
+                effect
+                for _trigger, block_effects in interactive_effects
+                for effect in block_effects
+            ]
             for spec in fodp_specs:
-                if not any(item.get("spid") == spec["spid"] and item.get("cls") == spec["cls"] and item.get("pid") == spec["pid"] for item in effects):
+                if not any(
+                    item.get("spid") == spec["spid"]
+                    and item.get("cls") == spec["cls"]
+                    and item.get("pid") == spec["pid"]
+                    for item in existing_effects
+                ):
                     effects.append({key: value for key, value in spec.items() if key != "delay"})
+                    existing_effects.append(effects[-1])
         if not effects and not interactive_effects:
             continue
         # begins trong FODP: dãy chính trước, rồi lần lượt các dãy kích hoạt (cùng thứ tự serialize)
@@ -14669,7 +14686,8 @@ def overlay_fodp_source_transitions(fodp_xml: str | None, pptx_bytes: bytes) -> 
             if open_tag:
                 tag = re.sub(r'\s+vno:src-(?:transition|advance)="[^"]*"', "", open_tag.group(0))
                 advance = f"click:{1 if click else 0};after:{after if after is not None else ''}"
-                tag = tag[:-1].rstrip("/ ") + f' vno:src-transition="{payload}" vno:src-advance="{advance}">'
+                self_closing = bool(re.search(r"/\s*>$", tag))
+                tag = tag[:-1].rstrip("/ ") + f' vno:src-transition="{payload}" vno:src-advance="{advance}"' + ("/>" if self_closing else ">")
                 block = tag + block[open_tag.end():]
         pieces.append(block)
         cursor = end
@@ -15065,6 +15083,373 @@ def _strip_slides_internal_group_prefix(
             replacements[entry] = next_xml
 
     return replacements
+
+
+_FODP_GROUP_SHAPE_OPEN_RE = re.compile(
+    r"<draw:(?:frame|custom-shape|rect|ellipse|circle|polygon|path|connector|line)\b[^>]*(?:/\s*>|>)",
+    re.IGNORECASE,
+)
+_PPTX_DRAWING_SHAPE_OPEN_RE = re.compile(
+    r"<p:(?:sp|pic|cxnSp|graphicFrame|contentPart)\b[^>]*>",
+    re.IGNORECASE,
+)
+_PPTX_DRAWING_SHAPE_BLOCK_RE = re.compile(
+    r"<p:(?:sp|pic|cxnSp|graphicFrame|contentPart)\b[\s\S]*?</p:(?:sp|pic|cxnSp|graphicFrame|contentPart)\s*>",
+    re.IGNORECASE,
+)
+
+
+def _xml_balanced_blocks(xml: str, tag: str) -> list[dict[str, object]]:
+    """Return balanced blocks for one XML tag without parsing/rewriting its children."""
+    token_re = re.compile(rf"</?{re.escape(tag)}\b[^>]*>", re.IGNORECASE)
+    blocks: list[dict[str, object]] = []
+    stack: list[tuple[int, str]] = []
+    for match in token_re.finditer(xml or ""):
+        token = match.group(0)
+        if token.startswith("</"):
+            if stack:
+                start, attrs = stack.pop()
+                blocks.append({"start": start, "end": match.end(), "attrs": attrs, "xml": xml[start:match.end()]})
+        elif token.rstrip().endswith("/>"):
+            blocks.append({"start": match.start(), "end": match.end(), "attrs": token[1:-2], "xml": token})
+        else:
+            stack.append((match.start(), token[1:-1]))
+    return sorted(blocks, key=lambda block: int(block["start"]))
+
+
+def _group_id_from_name(name: str) -> str:
+    value = html.unescape(str(name or "")).strip()
+    return value[len("VNOfficeGroup:"):].strip() if value.startswith("VNOfficeGroup:") else value
+
+
+def _direct_group_source_records(page_xml: str) -> list[dict]:
+    """Read VN's named draw:g hierarchy and direct child shape names from one FODP page."""
+    group_blocks = _xml_balanced_blocks(page_xml, "draw:g")
+    records: list[dict] = []
+    for block in group_blocks:
+        attrs = str(block["attrs"])
+        group_id = _group_id_from_name(re.search(r'\bdraw:name=["\']([^"\']*)', attrs, re.IGNORECASE).group(1)
+                                      if re.search(r'\bdraw:name=["\']([^"\']*)', attrs, re.IGNORECASE) else "")
+        if not group_id:
+            continue
+        raw = str(block["xml"])
+        inner_match = re.match(r"<draw:g\b[^>]*>([\s\S]*)</draw:g\s*>$", raw, re.IGNORECASE)
+        inner = inner_match.group(1) if inner_match else ""
+        nested = _xml_balanced_blocks(inner, "draw:g")
+        direct = inner
+        for child in reversed(nested):
+            direct = direct[:int(child["start"])] + direct[int(child["end"]):]
+        names = []
+        for shape in _FODP_GROUP_SHAPE_OPEN_RE.finditer(direct):
+            name_match = re.search(r'\bdraw:name=["\']([^"\']*)', shape.group(0), re.IGNORECASE)
+            if name_match:
+                names.append(html.unescape(name_match.group(1)))
+        records.append({"id": group_id, "names": names, "parentId": None})
+    for record, block in zip(records, group_blocks):
+        start, end = int(block["start"]), int(block["end"])
+        parents = []
+        for candidate, candidate_block in zip(records, group_blocks):
+            c_start, c_end = int(candidate_block["start"]), int(candidate_block["end"])
+            if candidate is not record and c_start < start and end < c_end:
+                parents.append((c_end - c_start, candidate))
+        if parents:
+            record["parentId"] = min(parents, key=lambda item: item[0])[1]["id"]
+    return records
+
+
+def _pptx_shape_name(block_xml: str) -> str:
+    match = re.search(r'<p:cNvPr\b[^>]*\bname=["\']([^"\']*)', block_xml or "", re.IGNORECASE)
+    return html.unescape(match.group(1)) if match else ""
+
+
+def _pptx_shape_bounds(block_xml: str) -> tuple[int, int, int, int] | None:
+    xfrm = re.search(r"<a:xfrm\b[\s\S]*?</a:xfrm\s*>", block_xml or "", re.IGNORECASE)
+    if not xfrm:
+        return None
+    off = re.search(r"<a:off\b[^>]*\bx=[\"'](-?\d+)[\"'][^>]*\by=[\"'](-?\d+)[\"']", xfrm.group(0), re.IGNORECASE)
+    ext = re.search(r"<a:ext\b[^>]*\bcx=[\"'](\d+)[\"'][^>]*\bcy=[\"'](\d+)[\"']", xfrm.group(0), re.IGNORECASE)
+    if not off or not ext:
+        return None
+    x, y = int(off.group(1)), int(off.group(2))
+    cx, cy = int(ext.group(1)), int(ext.group(2))
+    return x, y, max(0, cx), max(0, cy)
+
+
+def _group_transform(bounds: list[tuple[int, int, int, int]]) -> str:
+    if not bounds:
+        x = y = cx = cy = 0
+    else:
+        x = min(item[0] for item in bounds)
+        y = min(item[1] for item in bounds)
+        right = max(item[0] + item[2] for item in bounds)
+        bottom = max(item[1] + item[3] for item in bounds)
+        cx = max(0, right - x)
+        cy = max(0, bottom - y)
+    return (
+        f'<p:grpSpPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/>'
+        f'<a:chOff x="{x}" y="{y}"/><a:chExt cx="{cx}" cy="{cy}"/></a:xfrm></p:grpSpPr>'
+    )
+
+
+def _apply_slides_native_groups_from_fodp(
+    pptx_bytes: bytes,
+    source_fodp: str | None,
+    base_replacements: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Materialize VN ``draw:g`` groups as native DrawingML ``p:grpSp`` blocks.
+
+    LibreOffice can flatten the FODP group while exporting PPTX.  Shape names are
+    stable because the adapter writes them explicitly, so grouping by those names
+    is lossless and leaves every child ``a:xfrm`` untouched.
+    """
+    if not source_fodp or "<draw:g" not in source_fodp.lower():
+        return {}
+    pages = _FODP_PAGE_RE.findall(source_fodp)
+    replacements: dict[str, str] = {}
+    for page_index, entry in enumerate(_slide_entries(pptx_bytes)):
+        if page_index >= len(pages):
+            break
+        records = _direct_group_source_records(pages[page_index])
+        if not records:
+            continue
+        original = (base_replacements or {}).get(entry) or (read_zip_entry(pptx_bytes, entry) or b"").decode("utf-8", errors="replace")
+        tree_match = re.search(r"(<p:spTree\b[^>]*>)([\s\S]*?)(</p:spTree\s*>)", original, re.IGNORECASE)
+        if not tree_match or re.search(r"<p:grpSp\b", tree_match.group(2), re.IGNORECASE):
+            continue
+        body = tree_match.group(2)
+        shape_matches = list(_PPTX_DRAWING_SHAPE_BLOCK_RE.finditer(body))
+        if not shape_matches:
+            continue
+        shapes = [{"xml": match.group(0), "name": _pptx_shape_name(match.group(0)), "index": index}
+                  for index, match in enumerate(shape_matches)]
+        by_name = {shape["name"]: shape for shape in shapes if shape["name"]}
+        record_by_id = {str(record["id"]): record for record in records}
+        children_by_parent: dict[str | None, list[dict]] = {}
+        for record in records:
+            children_by_parent.setdefault(record.get("parentId"), []).append(record)
+        next_id = max([int(value) for value in re.findall(r'<p:cNvPr\b[^>]*\bid=["\'](\d+)', original, re.IGNORECASE)] or [0]) + 1
+
+        def descendants(group_id: str) -> set[str]:
+            result: set[str] = set()
+            pending = [group_id]
+            while pending:
+                current = pending.pop()
+                record = record_by_id.get(current)
+                if not record:
+                    continue
+                result.update(str(name) for name in record["names"])
+                pending.extend(str(child["id"]) for child in children_by_parent.get(current, []))
+            return result
+
+        def serialize_group(record: dict) -> tuple[str, tuple[int, int, int, int] | None]:
+            nonlocal next_id
+            entries: list[tuple[int, str, tuple[int, int, int, int] | None]] = []
+            for child in children_by_parent.get(str(record["id"]), []):
+                child_names = descendants(str(child["id"]))
+                child_shapes = [by_name[name] for name in child_names if name in by_name]
+                order = min((int(shape["index"]) for shape in child_shapes), default=10**9)
+                child_xml, child_bounds = serialize_group(child)
+                entries.append((order, child_xml, child_bounds))
+            for name in record["names"]:
+                shape = by_name.get(str(name))
+                if not shape:
+                    continue
+                entries.append((int(shape["index"]), str(shape["xml"]), _pptx_shape_bounds(str(shape["xml"]))))
+            entries.sort(key=lambda item: item[0])
+            bounds = [item[2] for item in entries if item[2] is not None]
+            transform = _group_transform(bounds)
+            group_name = _escape_xml(str(record["id"]))
+            group_xml = (
+                f'<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{next_id}" name="{group_name}"/>'
+                f'<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>{transform}'
+                f'{"".join(item[1] for item in entries)}</p:grpSp>'
+            )
+            next_id += 1
+            group_bounds = None
+            if bounds:
+                x = min(item[0] for item in bounds)
+                y = min(item[1] for item in bounds)
+                group_bounds = (x, y, max(item[0] + item[2] for item in bounds) - x, max(item[1] + item[3] for item in bounds) - y)
+            return group_xml, group_bounds
+
+        roots = [record for record in records if not record.get("parentId")]
+        root_entries: dict[int, str] = {}
+        consumed: set[int] = set()
+        for root in roots:
+            names = descendants(str(root["id"]))
+            matching = [shape for name, shape in by_name.items() if name in names]
+            if not matching:
+                continue
+            first = min(int(shape["index"]) for shape in matching)
+            root_entries[first] = serialize_group(root)[0]
+            consumed.update(int(shape["index"]) for shape in matching)
+        if not root_entries:
+            continue
+        pieces: list[str] = []
+        cursor = 0
+        for index, match in enumerate(shape_matches):
+            pieces.append(body[cursor:match.start()])
+            if index in root_entries:
+                pieces.append(root_entries[index])
+            elif index not in consumed:
+                pieces.append(match.group(0))
+            cursor = match.end()
+        pieces.append(body[cursor:])
+        updated = original[:tree_match.start(2)] + "".join(pieces) + original[tree_match.end(2):]
+        if updated != original:
+            replacements[entry] = updated
+    return replacements
+
+
+def _direct_native_group_records(slide_xml: str) -> list[dict]:
+    """Read native p:grpSp names and direct child shape names from one slide."""
+    group_blocks = _xml_balanced_blocks(slide_xml, "p:grpSp")
+    records: list[dict] = []
+    block_by_id: dict[str, dict] = {}
+    for block in group_blocks:
+        raw = str(block["xml"])
+        group_name = _pptx_shape_name(raw)
+        group_id = _group_id_from_name(group_name)
+        if not group_id:
+            continue
+        inner_match = re.match(r"<p:grpSp\b[^>]*>([\s\S]*)</p:grpSp\s*>$", raw, re.IGNORECASE)
+        inner = inner_match.group(1) if inner_match else ""
+        nested = _xml_balanced_blocks(inner, "p:grpSp")
+        direct = inner
+        for child in reversed(nested):
+            direct = direct[:int(child["start"])] + direct[int(child["end"]):]
+        names = [_pptx_shape_name(match.group(0)) for match in _PPTX_DRAWING_SHAPE_BLOCK_RE.finditer(direct)]
+        record = {"id": group_id, "names": [name for name in names if name], "parentId": None,
+                  "bounds": _pptx_shape_bounds(raw)}
+        records.append(record)
+        block_by_id[group_id] = {"record": record, "block": block}
+    for record in records:
+        block = block_by_id[record["id"]]["block"]
+        start, end = int(block["start"]), int(block["end"])
+        parents = []
+        for candidate in records:
+            if candidate is record:
+                continue
+            candidate_block = block_by_id[candidate["id"]]["block"]
+            c_start, c_end = int(candidate_block["start"]), int(candidate_block["end"])
+            if c_start < start and end < c_end:
+                parents.append((c_end - c_start, candidate))
+        if parents:
+            record["parentId"] = min(parents, key=lambda item: item[0])[1]["id"]
+    return records
+
+
+_FODP_GROUP_SHAPE_BLOCK_RE = re.compile(
+    r"<draw:(frame|custom-shape|rect|ellipse|circle|polygon|path|connector|line)\b[^>]*(?:/\s*>|>[\s\S]*?</draw:\1\s*>)",
+    re.IGNORECASE,
+)
+
+
+def _wrap_fodp_groups_from_native_page(page_xml: str, records: list[dict]) -> str:
+    """Recreate named FODP draw:g containers when native groups were flattened on open."""
+    if not records:
+        return page_xml
+    existing = {
+        _group_id_from_name(match.group(1))
+        for match in re.finditer(r'<draw:g\b[^>]*\bdraw:name=["\']([^"\']*)', page_xml, re.IGNORECASE)
+    }
+    if all(str(record["id"]) in existing for record in records):
+        return page_xml
+    shape_matches = list(_FODP_GROUP_SHAPE_BLOCK_RE.finditer(page_xml))
+    if not shape_matches:
+        return page_xml
+    shapes = [{"xml": match.group(0), "name": html.unescape(re.search(r'\bdraw:name=["\']([^"\']*)', match.group(0), re.IGNORECASE).group(1))
+              if re.search(r'\bdraw:name=["\']([^"\']*)', match.group(0), re.IGNORECASE) else "", "index": index}
+             for index, match in enumerate(shape_matches)]
+    by_name = {shape["name"]: shape for shape in shapes if shape["name"]}
+    children_by_parent: dict[str | None, list[dict]] = {}
+    record_by_id = {str(record["id"]): record for record in records}
+    for record in records:
+        children_by_parent.setdefault(record.get("parentId"), []).append(record)
+
+    def descendants(group_id: str) -> set[str]:
+        result: set[str] = set()
+        pending = [group_id]
+        while pending:
+            current = pending.pop()
+            record = record_by_id.get(current)
+            if not record:
+                continue
+            result.update(str(name) for name in record["names"])
+            pending.extend(str(child["id"]) for child in children_by_parent.get(current, []))
+        return result
+
+    def format_length(value: int) -> str:
+        return f"{value / CM_EMU:.6f}cm"
+
+    def serialize_group(record: dict) -> str:
+        entries: list[tuple[int, str]] = []
+        for child in children_by_parent.get(str(record["id"]), []):
+            child_names = descendants(str(child["id"]))
+            order = min((int(shape["index"]) for name, shape in by_name.items() if name in child_names), default=10**9)
+            entries.append((order, serialize_group(child)))
+        for name in record["names"]:
+            shape = by_name.get(str(name))
+            if shape:
+                entries.append((int(shape["index"]), str(shape["xml"])))
+        entries.sort(key=lambda item: item[0])
+        bounds = record.get("bounds") or (0, 0, 0, 0)
+        x, y, cx, cy = bounds
+        attrs = (
+            f'draw:name="VNOfficeGroup:{_escape_xml(str(record["id"]))}" '
+            f'svg:x="{format_length(x)}" svg:y="{format_length(y)}" '
+            f'svg:width="{format_length(cx)}" svg:height="{format_length(cy)}"'
+        )
+        return f'<draw:g {attrs}>{"".join(item[1] for item in entries)}</draw:g>'
+
+    roots = [record for record in records if not record.get("parentId")]
+    root_entries: dict[int, str] = {}
+    consumed: set[int] = set()
+    for root in roots:
+        names = descendants(str(root["id"]))
+        matching = [shape for name, shape in by_name.items() if name in names]
+        if not matching:
+            continue
+        first = min(int(shape["index"]) for shape in matching)
+        root_entries[first] = serialize_group(root)
+        consumed.update(int(shape["index"]) for shape in matching)
+    if not root_entries:
+        return page_xml
+    pieces: list[str] = []
+    cursor = 0
+    for index, match in enumerate(shape_matches):
+        pieces.append(page_xml[cursor:match.start()])
+        if index in root_entries:
+            pieces.append(root_entries[index])
+        elif index not in consumed:
+            pieces.append(match.group(0))
+        cursor = match.end()
+    pieces.append(page_xml[cursor:])
+    return "".join(pieces)
+
+
+def overlay_fodp_native_groups(pptx_bytes: bytes, fodp_xml: str | None) -> str:
+    """Overlay native PPTX group hierarchy onto FODP before SlidesAdapter parses it."""
+    xml = fodp_xml or ""
+    pages = _FODP_PAGE_RE.findall(xml)
+    entries = _slide_entries(pptx_bytes)
+    if not pages or not entries:
+        return xml
+    updated_pages: list[str] = []
+    changed = False
+    for index, page in enumerate(pages):
+        if index >= len(entries):
+            updated_pages.append(page)
+            continue
+        slide = read_zip_entry(pptx_bytes, entries[index])
+        records = _direct_native_group_records(slide.decode("utf-8", errors="replace") if slide else "")
+        updated = _wrap_fodp_groups_from_native_page(page, records)
+        updated_pages.append(updated)
+        changed = changed or updated != page
+    if not changed:
+        return xml
+    iterator = iter(updated_pages)
+    return _FODP_PAGE_RE.sub(lambda _match: next(iterator), xml)
 
 
 def _apply_slides_native_connectors_from_fodp(
@@ -15912,12 +16297,16 @@ def postprocess_slides_pptx(
          **shadow_replacements, **source_transition_replacements, **textbox_replacements,
          **shape_line_replacements},
     )
+    group_prior = {**animation_replacements, **paragraph_level_replacements, **header_footer_replacements,
+                   **transition_replacements, **wordart_replacements, **layout_replacements, **native_timing_replacements,
+                   **shadow_replacements, **source_transition_replacements, **textbox_replacements,
+                   **shape_line_replacements, **picture_replacements}
+    native_group_replacements = _apply_slides_native_groups_from_fodp(
+        pptx_bytes, source_fodp, group_prior
+    )
     group_replacements = _strip_slides_internal_group_prefix(
         pptx_bytes,
-        {**animation_replacements, **paragraph_level_replacements, **header_footer_replacements,
-         **transition_replacements, **wordart_replacements, **layout_replacements, **native_timing_replacements,
-         **shadow_replacements, **source_transition_replacements, **textbox_replacements,
-         **shape_line_replacements, **picture_replacements},
+        {**group_prior, **native_group_replacements},
     )
     connector_prior = {**animation_replacements, **paragraph_level_replacements, **header_footer_replacements,
                        **transition_replacements, **wordart_replacements, **layout_replacements, **native_timing_replacements,
@@ -15939,7 +16328,7 @@ def postprocess_slides_pptx(
          **shadow_replacements, **source_transition_replacements, **textbox_replacements,
          **shape_line_replacements, **picture_replacements, **group_replacements, **connector_replacements},
     )
-    if not apply_logo and not theme_id and not theme_replacements and not apply_sections and not apply_show and not apply_slide_size and not notes_by_slide and not animation_replacements and not paragraph_level_replacements and not header_footer_replacements and not transition_replacements and not wordart_replacements and not layout_replacements and not native_timing_replacements and not shadow_replacements and not source_transition_replacements and not textbox_replacements and not shape_line_replacements and not picture_replacements and not group_replacements and not connector_replacements and not text_fmt_replacements and not restore_masters and not properties_replacements:
+    if not apply_logo and not theme_id and not theme_replacements and not apply_sections and not apply_show and not apply_slide_size and not notes_by_slide and not animation_replacements and not paragraph_level_replacements and not header_footer_replacements and not transition_replacements and not wordart_replacements and not layout_replacements and not native_timing_replacements and not shadow_replacements and not source_transition_replacements and not textbox_replacements and not shape_line_replacements and not picture_replacements and not native_group_replacements and not group_replacements and not connector_replacements and not text_fmt_replacements and not restore_masters and not properties_replacements:
         return pptx_bytes
     replacements.update(animation_replacements)
     replacements.update(paragraph_level_replacements)
@@ -15954,6 +16343,7 @@ def postprocess_slides_pptx(
     replacements.update(textbox_replacements)
     replacements.update(shape_line_replacements)
     replacements.update(picture_replacements)
+    replacements.update(native_group_replacements)
     replacements.update(group_replacements)
     replacements.update(connector_replacements)
     replacements.update(text_fmt_replacements)
@@ -16096,7 +16486,13 @@ def _parse_xlsx_drawing_images(xlsx_bytes: bytes) -> dict[str, list[dict]]:
             id_match = re.search(r'Id="([^"]*)"', attrs)
             if not (type_match and target_match and id_match):
                 continue
-            if "drawing" not in type_match.group(1).lower():
+            # A worksheet can list its VML comments drawing before the
+            # SpreadsheetDrawing relationship.  `vmlDrawing` contains the
+            # word "drawing", but it is not the image anchor part we need.
+            # Match a relationship whose last path segment is exactly "drawing"
+            # (real files use the full .../relationships/drawing URI; a bare
+            # "drawing" is accepted too) while still excluding vmlDrawing.
+            if not re.search(r"(?:^|/)drawing$", type_match.group(1), re.IGNORECASE):
                 continue
             target = target_match.group(1)
             if target.startswith("../"):
@@ -16290,6 +16686,16 @@ def _restore_untouched_drawings_step(
     if not source_fods or not source_xlsx_bytes:
         return
 
+    def relationship_type_is(type_uri: str, local_name: str) -> bool:
+        """Match the final relationship-type segment, not a substring."""
+        return type_uri.rstrip("/").rsplit("/", 1)[-1].lower() == local_name.lower()
+
+    def target_has_path_segment(target: str, segment: str) -> bool:
+        """Match a package target path segment exactly."""
+        return segment.lower() in {
+            part.lower() for part in target.replace("\\", "/").split("/") if part
+        }
+
     # 1. Parse vno:image-ids from FODS per sheet
     fods_image_ids: dict[str, list[str]] = {}
     fods_total_image_counts: dict[str, int] = {}
@@ -16414,7 +16820,7 @@ def _restore_untouched_drawings_step(
             id_match = re.search(r'Id="([^"]*)"', attrs)
             if not (type_match and target_match and id_match):
                 continue
-            if "drawing" not in type_match.group(1).lower():
+            if not relationship_type_is(type_match.group(1), "drawing"):
                 continue
             target = target_match.group(1)
             if target.startswith("../"):
@@ -16457,7 +16863,7 @@ def _restore_untouched_drawings_step(
             id_match = re.search(r'Id="([^"]*)"', attrs)
             if not (type_match and target_match and id_match):
                 continue
-            if "image" not in type_match.group(1).lower() and "media/" not in target_match.group(1).lower():
+            if not relationship_type_is(type_match.group(1), "image") and not target_has_path_segment(target_match.group(1), "media"):
                 continue
             target = target_match.group(1)
             rel_id = id_match.group(1)
@@ -16523,7 +16929,7 @@ def _restore_untouched_drawings_step(
                 rel_id_counter += 1
                 old_to_new_rel_id[old_id] = new_id
                 new_drawing_rels_xml += f'<Relationship Id="{new_id}" Type="{rel_type}" Target="{target}" TargetMode="External"/>'
-            elif "image" in rel_type.lower() or "media/" in target.lower():
+            elif relationship_type_is(rel_type, "image") or target_has_path_segment(target, "media"):
                 # Media nằm ở xl/media/, rels ở xl/drawings/_rels/ -> đường dẫn tương đối phải là ../media/
                 # (bản đầu ghi "media/vnosrc_…" -> Excel không mở lan12, lint parts báo thiếu target)
                 new_target = "../media/vnosrc_" + target.rsplit("/", 1)[-1]
@@ -16570,7 +16976,7 @@ def _restore_untouched_drawings_step(
             id_match = re.search(r'Id="([^"]*)"', attrs)
             if not (type_match and target_match and id_match):
                 continue
-            if "drawing" not in type_match.group(1).lower():
+            if not relationship_type_is(type_match.group(1), "drawing"):
                 continue
             out_drawing_rel_id = id_match.group(1)
             target = target_match.group(1)
@@ -21098,6 +21504,7 @@ def overlay_slides_pptx_fodp(pptx_bytes: bytes, fodp_xml: str | None) -> str:
     xml = overlay_fodp_master_logo(xml, masters)
     xml = overlay_fodp_master_theme_id(xml, masters)
     xml = overlay_fodp_native_slides_theme(xml, pptx_bytes)
+    xml = overlay_fodp_native_groups(pptx_bytes, xml)
     props = read_zip_entry(pptx_bytes, PPTX_PRESPROPS_ENTRY)
     if props:
         xml = overlay_fodp_show_properties(xml, props.decode("utf-8", errors="replace"))
@@ -23212,7 +23619,16 @@ _W27B_ALT_RE = re.compile(r"<mc:AlternateContent\b[^>]*>[\s\S]*?</mc:AlternateCo
 
 def _writer_table_key_text(table_xml: str) -> str:
     """Chữ đầu của bảng (24 ký tự chuẩn hoá) để ghép bảng nổi giữa nguồn và bản chuyển đổi (như W27a)."""
-    text = "".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t>", table_xml))
+    # Text-box content is a drawing payload, not table-cell text.  LibreOffice
+    # can move/drop that payload during HTML import, so including it in the
+    # table key prevents the actual table (and nested tables) from being paired.
+    table_without_drawings = re.sub(
+        r"<w:txbxContent\b[^>]*>[\s\S]*?</w:txbxContent\s*>|<mc:Fallback\b[^>]*>[\s\S]*?</mc:Fallback\s*>",
+        "",
+        table_xml,
+        flags=re.IGNORECASE,
+    )
+    text = "".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t>", table_without_drawings))
     return re.sub(r"[^0-9a-zà-ỹ]+", "", html.unescape(text).lower())[:24]
 
 
@@ -23399,9 +23815,275 @@ def _writer_offset_num_ids(xml: str, offset: int) -> str:
     return re.sub(r'(<w:numId\b[^>]*\bw:val=")(\d+)(")', lambda m: f"{m.group(1)}{int(m.group(2)) + offset}{m.group(3)}", xml)
 
 
-def _merge_writer_numbering(source_numbering: str, converted_numbering: str, offset: int) -> str:
+def _writer_remap_num_ids(xml: str, id_map: dict[int, int]) -> str:
+    """Point converted document/style references at semantically reused numbering instances."""
+    if not id_map:
+        return xml
+    return re.sub(
+        r'(<w:numId\b[^>]*\bw:val=["\'])(\d+)(["\'])',
+        lambda match: f"{match.group(1)}{id_map.get(int(match.group(2)), int(match.group(2)))}{match.group(3)}",
+        xml,
+        flags=re.IGNORECASE,
+    )
+
+
+def _writer_xml_semantic_key(block: str, *, abstract: bool = False) -> str:
+    """Normalize numbering XML for equality without treating generated IDs as semantics."""
+    value = re.sub(r"\s+", " ", block.strip())
+    if abstract:
+        value = re.sub(r"\s+w:abstractNumId=[\"']\d+[\"']", "", value, flags=re.IGNORECASE)
+        # LibreOffice may regenerate these identity hints on every conversion.
+        value = re.sub(r"<w:(?:nsid|tmpl)\b[^>]*/>", "", value, flags=re.IGNORECASE)
+    value = re.sub(r">\s+<", "><", value)
+    return value
+
+
+def _writer_abstract_semantic_key(block: str) -> str:
+    return _writer_xml_semantic_key(block, abstract=True)
+
+
+def _writer_abstract_dedup_key(block: str) -> str:
+    """Key only presentation-equivalent bullet clones as the same abstract."""
+    value = _writer_abstract_semantic_key(block)
+
+    def normalize_bullet_level(match: re.Match) -> str:
+        level = match.group(0)
+        if not re.search(r"<w:numFmt\b[^>]*\bw:val=[\"']bullet[\"']", level, re.IGNORECASE):
+            return level
+        return re.sub(
+            r"(<w:lvlText\b[^>]*\bw:val=[\"'])[^\"']*([\"'])",
+            r"\1__VN_BULLET__\2",
+            level,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
+    return re.sub(
+        r"<w:lvl\b[^>]*>[\s\S]*?</w:lvl\s*>",
+        normalize_bullet_level,
+        value,
+        flags=re.IGNORECASE,
+    )
+
+
+def _writer_numbering_num_key(block: str, abstract_keys: dict[int, str]) -> str:
+    abstract_id = re.search(r"<w:abstractNumId\b[^>]*\bw:val=[\"'](\d+)[\"']", block, re.IGNORECASE)
+    abstract_key = abstract_keys.get(int(abstract_id.group(1)), f"id:{abstract_id.group(1)}") if abstract_id else "missing"
+    normalized = re.sub(r"\s+w:numId=[\"']\d+[\"']", "", block, flags=re.IGNORECASE)
+    normalized = re.sub(r"\s+w:val=[\"']\d+[\"']", ' w:val="ABSTRACT"', normalized, count=1, flags=re.IGNORECASE)
+    return abstract_key + "|" + _writer_xml_semantic_key(normalized)
+
+
+def _writer_numbering_blocks(numbering: str) -> tuple[list[str], list[str]]:
+    abstract_re = re.compile(r"<w:abstractNum\b[^>]*>[\s\S]*?</w:abstractNum\s*>", re.IGNORECASE)
+    num_re = re.compile(r"<w:num\b(?![A-Za-z])[^>]*>[\s\S]*?</w:num\s*>", re.IGNORECASE)
+    return abstract_re.findall(numbering), num_re.findall(numbering)
+
+
+def _writer_numbering_dedup_num_key(block: str, abstract_id: int) -> str:
+    """Key a num by its list definition, excluding generated restart clones.
+
+    The real 0.9.18 output contains three generated ``num`` records per odd
+    LibreOffice abstract.  Their only difference is a sequential
+    ``w:lvlOverride/w:startOverride``.  Those records are not separate list
+    definitions in this save path; keeping the first record preserves the
+    definition while preventing the generated bloat from accumulating.
+    """
+    normalized = re.sub(
+        r"<w:lvlOverride\b[^>]*/>|<w:lvlOverride\b[^>]*>[\s\S]*?</w:lvlOverride\s*>",
+        "",
+        block,
+        flags=re.IGNORECASE,
+    )
+    normalized = re.sub(r"\s+w:numId=[\"']\d+[\"']", "", normalized, flags=re.IGNORECASE)
+    normalized = re.sub(
+        r"(<w:abstractNumId\b[^>]*\bw:val=[\"'])\d+([\"'])",
+        r"\1ABSTRACT\2",
+        normalized,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    return f"abstract:{abstract_id}|" + _writer_xml_semantic_key(normalized)
+
+
+def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
+    """Canonicalize a numbering part and return old ``numId`` → kept ``numId``.
+
+    This is deliberately a late, package-level pass.  ``_merge_writer_numbering``
+    only sees the incoming shifted LibreOffice part; it cannot remove duplicate
+    ``num`` records already present in the source package after a prior save.
+    """
+    abstracts, nums = _writer_numbering_blocks(numbering)
+    if not abstracts or not nums:
+        return numbering, {}
+
+    abstract_keys: dict[int, str] = {}
+    abstract_dedup_keys: dict[str, int] = {}
+    abstract_raw_keys: set[str] = set()
+    duplicate_abstract_ids: set[int] = set()
+    abstract_id_map: dict[int, int] = {}
+    for block in abstracts:
+        match = re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if not match:
+            continue
+        abstract_id = int(match.group(1))
+        raw_key = _writer_abstract_semantic_key(block)
+        dedup_key = _writer_abstract_dedup_key(block)
+        abstract_keys[abstract_id] = raw_key
+        # Identical LibreOffice abstracts remain separate list identities in
+        # the real fixture (1002, 1004, ...).  Only a later presentation
+        # variant, such as the final U+2022 bullet clone 1082, is folded into
+        # the first matching abstract.
+        existing_id = abstract_dedup_keys.get(dedup_key)
+        if existing_id is not None and raw_key not in abstract_raw_keys:
+            abstract_id_map[abstract_id] = existing_id
+            duplicate_abstract_ids.add(abstract_id)
+        else:
+            abstract_dedup_keys.setdefault(dedup_key, abstract_id)
+            abstract_id_map[abstract_id] = abstract_id
+        abstract_raw_keys.add(raw_key)
+
+    rewritten_nums: list[tuple[int, str, str]] = []
+    kept_num_ids_by_key: dict[str, int] = {}
+    num_id_map: dict[int, int] = {}
+    duplicate_num_ids: set[int] = set()
+    for block in nums:
+        num_match = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        abstract_match = re.search(r"<w:abstractNumId\b[^>]*\bw:val=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if not num_match or not abstract_match:
+            continue
+        num_id = int(num_match.group(1))
+        old_abstract_id = int(abstract_match.group(1))
+        abstract_id = abstract_id_map.get(old_abstract_id, old_abstract_id)
+        rewritten = re.sub(
+            r"(<w:abstractNumId\b[^>]*\bw:val=[\"'])\d+([\"'])",
+            rf"\g<1>{abstract_id}\2",
+            block,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        key = _writer_numbering_dedup_num_key(rewritten, abstract_id)
+        existing_id = kept_num_ids_by_key.get(key)
+        if existing_id is None:
+            kept_num_ids_by_key[key] = num_id
+            num_id_map[num_id] = num_id
+            rewritten_nums.append((num_id, rewritten, key))
+        else:
+            num_id_map[num_id] = existing_id
+            duplicate_num_ids.add(num_id)
+
+    if not duplicate_abstract_ids and not duplicate_num_ids:
+        return numbering, {}
+
+    abstract_re = re.compile(r"<w:abstractNum\b[^>]*>[\s\S]*?</w:abstractNum\s*>", re.IGNORECASE)
+    num_re = re.compile(r"<w:num\b(?![A-Za-z])[^>]*>[\s\S]*?</w:num\s*>", re.IGNORECASE)
+    kept_by_num_id = {num_id: block for num_id, block, _key in rewritten_nums}
+
+    def replace_abstract(match: re.Match) -> str:
+        block = match.group(0)
+        item = re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        return "" if item and int(item.group(1)) in duplicate_abstract_ids else block
+
+    def replace_num(match: re.Match) -> str:
+        block = match.group(0)
+        item = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if not item:
+            return block
+        num_id = int(item.group(1))
+        return kept_by_num_id.get(num_id, "")
+
+    out = abstract_re.sub(replace_abstract, numbering)
+    out = num_re.sub(replace_num, out)
+    return out, {old: new for old, new in num_id_map.items() if old != new}
+
+
+def _writer_postprocess_numbering_dedup(docx_bytes: bytes) -> bytes:
+    """Deduplicate final numbering and repair every package numId reference."""
+    numbering_bytes = read_zip_entry(docx_bytes, "word/numbering.xml")
+    if not numbering_bytes:
+        return docx_bytes
+    numbering, num_id_map = _writer_dedupe_numbering_xml(
+        numbering_bytes.decode("utf-8", errors="replace")
+    )
+    if numbering == numbering_bytes.decode("utf-8", errors="replace") and not num_id_map:
+        return docx_bytes
+    replacements: dict[str, bytes] = {"word/numbering.xml": numbering.encode("utf-8")}
+    if num_id_map:
+        with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as package:
+            for name in package.namelist():
+                if not name.startswith("word/") or not name.endswith(".xml") or name == "word/numbering.xml":
+                    continue
+                value = package.read(name).decode("utf-8", errors="replace")
+                remapped = _writer_remap_num_ids(value, num_id_map)
+                if remapped != value:
+                    replacements[name] = remapped.encode("utf-8")
+    return patch_ooxml_zip(docx_bytes, replacements)
+
+
+def _writer_append_numbering_definition(
+    numbering: str, abstract_block: str, num_block: str,
+) -> tuple[str, int, int]:
+    """Append a numbering definition only when its semantic block is absent."""
+    abstracts, _ = _writer_numbering_blocks(numbering)
+
+    abstract_id_match = re.search(r"w:abstractNumId=[\"'](\d+)[\"']", abstract_block, re.IGNORECASE)
+    num_id_match = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", num_block, re.IGNORECASE)
+    if not abstract_id_match or not num_id_match:
+        return numbering, -1, -1
+    candidate_abstract_id = int(abstract_id_match.group(1))
+    candidate_num_id = int(num_id_match.group(1))
+    abstract_keys = {
+        int(match.group(1)): _writer_abstract_semantic_key(block)
+        for block in abstracts
+        if (match := re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
+    abstract_key = _writer_abstract_semantic_key(abstract_block)
+    existing_abstract_id = next((item_id for item_id, key in abstract_keys.items() if key == abstract_key), None)
+    actual_abstract_id = existing_abstract_id if existing_abstract_id is not None else candidate_abstract_id
+    if existing_abstract_id is None:
+        first_num = re.search(r"<w:num\b", numbering, re.IGNORECASE)
+        insert_at = first_num.start() if first_num else numbering.rfind("</w:numbering>")
+        numbering = numbering[:insert_at] + abstract_block + numbering[insert_at:]
+        abstract_keys[actual_abstract_id] = abstract_key
+
+    rewritten_num = re.sub(
+        r"(<w:abstractNumId\b[^>]*\bw:val=[\"'])\d+([\"'])",
+        rf'\g<1>{actual_abstract_id}\2', num_block, count=1, flags=re.IGNORECASE,
+    )
+    abstract_keys = {
+        int(match.group(1)): _writer_abstract_semantic_key(block)
+        for block in _writer_numbering_blocks(numbering)[0]
+        if (match := re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
+    num_keys = {
+        _writer_numbering_num_key(block, abstract_keys): int(match.group(1))
+        for block in _writer_numbering_blocks(numbering)[1]
+        if (match := re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
+    candidate_key = _writer_numbering_num_key(rewritten_num, abstract_keys)
+    existing_num_id = num_keys.get(candidate_key)
+    actual_num_id = existing_num_id if existing_num_id is not None else candidate_num_id
+    if existing_num_id is None:
+        rewritten_num = re.sub(
+            r"(<w:num\b[^>]*\bw:numId=[\"'])\d+([\"'])",
+            rf'\g<1>{actual_num_id}\2', rewritten_num, count=1, flags=re.IGNORECASE,
+        )
+        close = numbering.rfind("</w:numbering>")
+        numbering = numbering[:close] + rewritten_num + numbering[close:]
+    return numbering, actual_abstract_id, actual_num_id
+
+
+def _merge_writer_numbering(
+    source_numbering: str, converted_numbering: str, offset: int,
+    id_map: dict[int, int] | None = None,
+) -> str:
     """W35b: numbering.xml = nguồn + abstractNum/num của LibreOffice với id dời +offset (đoạn chưa sửa dùng numPr
-    nguồn → đúng lvlText/ind của Word; đoạn mới/sửa vẫn trỏ vào danh sách LibreOffice đã dời)."""
+    nguồn → đúng lvlText/ind của Word; đoạn mới/sửa vẫn trỏ vào danh sách LibreOffice đã dời).
+
+    DOC-S01 (P0, mất dữ liệu): mỗi lần Lưu-khi-đã-sửa, source_docx chính là bản đã lưu lần trước nên đã chứa các
+    abstractNum/num đã dời (id >= offset) từ lần gộp trước. Phải THAY các khối đã dời cũ bằng bản mới (lọc bỏ khối
+    nguồn có id trùng với khối converted sắp chèn) thay vì chèn thêm — nếu không numbering.xml phình tuyến tính mỗi
+    lần lưu tới mức .docx không mở lại được. Lọc-rồi-chèn bảo đảm round-trip idempotent."""
     abstract_re = re.compile(r"<w:abstractNum\b[^>]*>[\s\S]*?</w:abstractNum\s*>", re.IGNORECASE)
     num_re = re.compile(r"<w:num\b(?![A-Za-z])[^>]*>[\s\S]*?</w:num\s*>", re.IGNORECASE)
     shifted_abstract = [
@@ -23414,14 +24096,119 @@ def _merge_writer_numbering(source_numbering: str, converted_numbering: str, off
                           else f"{m.group(4)}{int(m.group(5)) + offset}{m.group(6)}"), block)
         for block in num_re.findall(converted_numbering)
     ]
+
+    def _abstract_id(block: str) -> int | None:
+        m = re.search(r'w:abstractNumId="(\d+)"', block)
+        return int(m.group(1)) if m else None
+
+    def _num_id(block: str) -> int | None:
+        m = re.match(r'<w:num\b[^>]*?\bw:numId="(\d+)"', block, re.IGNORECASE)
+        return int(m.group(1)) if m else None
+
+    source_abstracts, source_nums = _writer_numbering_blocks(source_numbering)
+    source_abstract_keys = {
+        int(match.group(1)): _writer_abstract_semantic_key(block)
+        for block in source_abstracts
+        if (match := re.search(r"w:abstractNumId=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
+    # IDs below the offset are the native source definitions.  Only the
+    # shifted range is eligible for semantic replacement: this preserves the
+    # W35b source+converted split on the first save, while deduplicating the
+    # converted definitions carried by all later saves.
+    converted_source_abstracts: dict[str, list[int]] = {}
+    for item_id, key in source_abstract_keys.items():
+        if item_id >= offset:
+            converted_source_abstracts.setdefault(key, []).append(item_id)
+    source_num_keys: dict[str, list[int]] = {}
+    for block in source_nums:
+        match = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if match and int(match.group(1)) >= offset:
+            key = _writer_numbering_num_key(block, source_abstract_keys)
+            source_num_keys.setdefault(key, []).append(int(match.group(1)))
+
+    abstract_map: dict[int, int] = {}
+    working_id_map = id_map if id_map is not None else {}
+    replaced_abstract_ids: set[int] = set()
+    kept_abstracts: list[str] = []
+    for block in shifted_abstract:
+        incoming_id = _abstract_id(block)
+        if incoming_id is None:
+            continue
+        key = _writer_abstract_semantic_key(block)
+        candidates = converted_source_abstracts.get(key) or []
+        actual_id = candidates.pop(0) if candidates else None
+        if actual_id is None:
+            actual_id = incoming_id
+            if incoming_id in source_abstract_keys and source_abstract_keys[incoming_id] != key:
+                replaced_abstract_ids.add(incoming_id)
+            kept_abstracts.append(block)
+        abstract_map[incoming_id] = actual_id
+
+    kept_nums: list[str] = []
+    replaced_num_ids: set[int] = set()
+    source_num_id_keys: dict[int, str] = {}
+    for block in source_nums:
+        match = re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        if match:
+            source_num_id_keys[int(match.group(1))] = _writer_numbering_num_key(block, source_abstract_keys)
+    for block in shifted_num:
+        incoming_id = _num_id(block)
+        if incoming_id is None:
+            continue
+        abstract_id_match = re.search(r"<w:abstractNumId\b[^>]*\bw:val=[\"'](\d+)[\"']", block, re.IGNORECASE)
+        actual_abstract_id = abstract_map.get(int(abstract_id_match.group(1)), int(abstract_id_match.group(1))) if abstract_id_match else None
+        rewritten = block
+        if actual_abstract_id is not None:
+            rewritten = re.sub(
+                r"(<w:abstractNumId\b[^>]*\bw:val=[\"'])\d+([\"'])",
+                rf'\g<1>{actual_abstract_id}\2', rewritten, count=1, flags=re.IGNORECASE,
+            )
+        key_abstracts = dict(source_abstract_keys)
+        for abstract_block in kept_abstracts:
+            abstract_id = _abstract_id(abstract_block)
+            if abstract_id is not None:
+                key_abstracts[abstract_id] = _writer_abstract_semantic_key(abstract_block)
+        key = _writer_numbering_num_key(rewritten, key_abstracts)
+        candidates = source_num_keys.get(key) or []
+        actual_id = candidates.pop(0) if candidates else None
+        if actual_id is None:
+            actual_id = incoming_id
+            if incoming_id in source_num_id_keys and source_num_id_keys[incoming_id] != key:
+                replaced_num_ids.add(incoming_id)
+            kept_nums.append(rewritten)
+        working_id_map[incoming_id] = actual_id
+
+    # Replace a same-ID shifted definition whose semantics changed.  Same-ID
+    # matches are safe because every document reference continues to point at
+    # that ID; semantically equal blocks were left in place above.
+    incoming_abstract_ids = {item_id for item_id in abstract_map if item_id >= offset}
+    incoming_num_ids = {item_id for item_id in (_num_id(block) for block in shifted_num) if item_id is not None}
     out = source_numbering
+    mapped_abstract_ids = set(abstract_map.values())
+    mapped_num_ids = set(working_id_map.values())
+    if incoming_abstract_ids:
+        def keep_abstract(match: re.Match) -> str:
+            item_id = _abstract_id(match.group(0))
+            return "" if item_id in replaced_abstract_ids or (item_id in incoming_abstract_ids and item_id not in mapped_abstract_ids) else match.group(0)
+        out = abstract_re.sub(
+            keep_abstract,
+            out,
+        )
+    if incoming_num_ids:
+        def keep_num(match: re.Match) -> str:
+            item_id = _num_id(match.group(0))
+            return "" if item_id in replaced_num_ids or (item_id in incoming_num_ids and item_id not in mapped_num_ids) else match.group(0)
+        out = num_re.sub(
+            keep_num,
+            out,
+        )
     first_num = re.search(r"<w:num\b(?![A-Za-z])", out, re.IGNORECASE)
     insert_abstract_at = first_num.start() if first_num else out.rfind("</w:numbering>")
     if insert_abstract_at < 0:
         return source_numbering
-    out = out[:insert_abstract_at] + "".join(shifted_abstract) + out[insert_abstract_at:]
+    out = out[:insert_abstract_at] + "".join(kept_abstracts) + out[insert_abstract_at:]
     close = out.rfind("</w:numbering>")
-    return out[:close] + "".join(shifted_num) + out[close:]
+    return out[:close] + "".join(kept_nums) + out[close:]
 
 
 def _writer_top_level_tables(xml: str) -> list[tuple[int, int]]:
@@ -23550,6 +24337,7 @@ def _restore_writer_table_properties(converted_xml: str, source_xml: str, table_
         if paired is None:
             continue
         rebuilt = _writer_apply_source_table_properties(table_xml, paired, edit)
+        rebuilt = _writer_apply_nested_table_properties(rebuilt, paired, table_edits)
         if rebuilt != table_xml:
             out.append(converted_xml[pos:c_start])
             out.append(rebuilt)
@@ -23611,6 +24399,64 @@ def _writer_apply_source_table_properties(table_xml: str, source_table_xml: str,
         if src_grid:
             rebuilt = _writer_replace_leading_props(rebuilt, r"<w:tbl\b[^>]*>", "tblGrid", src_grid)
     return rebuilt
+
+
+def _writer_direct_nested_table_ranges(table_xml: str) -> list[tuple[int, int]]:
+    """Return direct child tables, excluding the table represented by ``table_xml`` itself."""
+    ranges = _xml_element_ranges(table_xml, "w:tbl")
+    if not ranges:
+        return []
+    outer_start, outer_end = min(ranges, key=lambda item: (item[0], -item[1]))
+    return [
+        (start, end) for start, end in ranges
+        if (start, end) != (outer_start, outer_end)
+        and not any(
+            (other_start, other_end) != (outer_start, outer_end)
+            and other_start < start and end < other_end
+            for other_start, other_end in ranges
+        )
+    ]
+
+
+def _writer_apply_nested_table_properties(
+    table_xml: str,
+    source_table_xml: str,
+    table_edits: dict[str, list[dict[str, object]]] | None = None,
+) -> str:
+    """Apply W36 recursively so nested tables receive the same fidelity pass as outer tables."""
+    source_children = _writer_direct_nested_table_ranges(source_table_xml)
+    converted_children = _writer_direct_nested_table_ranges(table_xml)
+    if not source_children or not converted_children:
+        return table_xml
+
+    source_by_key: dict[str, list[str]] = {}
+    for start, end in source_children:
+        source_by_key.setdefault(_writer_table_key_text(source_table_xml[start:end]), []).append(
+            source_table_xml[start:end]
+        )
+    replacements: list[tuple[int, int, str]] = []
+    pending_edits = {key: list(items) for key, items in (table_edits or {}).items()}
+    for start, end in converted_children:
+        converted_child = table_xml[start:end]
+        key = _writer_table_key_text(converted_child)
+        # W36 deliberately leaves structure-matched anonymous nested tables
+        # alone.  An empty key cannot identify a child table reliably, so do
+        # not let the recursive pass overwrite its converted properties.
+        if not key:
+            continue
+        candidates = source_by_key.get(key) or []
+        if not candidates:
+            continue
+        source_child = candidates.pop(0)
+        edit = pending_edits[key].pop(0) if pending_edits.get(key) else None
+        rebuilt = _writer_apply_source_table_properties(converted_child, source_child, edit)
+        rebuilt = _writer_apply_nested_table_properties(rebuilt, source_child, table_edits)
+        if rebuilt != converted_child:
+            replacements.append((start, end, rebuilt))
+    result = table_xml
+    for start, end, rebuilt in sorted(replacements, reverse=True):
+        result = result[:start] + rebuilt + result[end:]
+    return result
 
 
 def _restore_writer_page_breaks(converted_xml: str, source_xml: str) -> str:
@@ -24149,10 +24995,170 @@ def _relocate_passthrough_anchors(
     return result
 
 
+def _writer_table_ranges_outside_textboxes(xml: str) -> list[tuple[int, int]]:
+    textbox_ranges = _xml_element_ranges(xml, "w:txbxContent")
+    return [
+        (start, end) for start, end in _xml_element_ranges(xml, "w:tbl")
+        if not any(text_start < start < text_end for text_start, text_end in textbox_ranges)
+    ]
+
+
+def _writer_direct_cell_paragraph_ranges(cell_xml: str) -> list[tuple[int, int]]:
+    nested_tables = _xml_element_ranges(cell_xml, "w:tbl")
+    return [
+        (start, end) for start, end in _xml_element_ranges(cell_xml, "w:p")
+        if not any(table_start < start < table_end for table_start, table_end in nested_tables)
+    ]
+
+
+def _relocate_passthrough_table_textboxes(
+    converted_xml: str, original_xml: str,
+) -> str:
+    """Keep a restored textbox in its source table cell when LO lifted it to body flow."""
+    source_tables = _writer_table_ranges_outside_textboxes(original_xml)
+    if not source_tables:
+        return converted_xml
+    source_anchor_ranges = _xml_element_ranges(original_xml, "wp:anchor")
+    source_outer_anchors = [
+        (start, end) for start, end in source_anchor_ranges
+        if not any(
+            other_start <= start and end <= other_end and (other_start, other_end) != (start, end)
+            for other_start, other_end in source_anchor_ranges
+        )
+    ]
+    source_targets: list[tuple[str, int, int, int, int, str]] = []
+    for anchor_start, anchor_end in source_outer_anchors:
+        source_anchor = original_xml[anchor_start:anchor_end]
+        if not _writer_anchor_has_textbox(source_anchor):
+            continue
+        containing_tables = [
+            (end - start, index, start, end)
+            for index, (start, end) in enumerate(source_tables)
+            if start < anchor_start < end
+        ]
+        if not containing_tables:
+            continue
+        _size, table_index, table_start, table_end = min(containing_tables)
+        paragraphs = _xml_element_ranges(original_xml[table_start:table_end], "w:p")
+        paragraph_candidates = [
+            (end - start, start, end) for start, end in paragraphs
+            if start + table_start <= anchor_start < end + table_start
+        ]
+        if not paragraph_candidates:
+            continue
+        _paragraph_size, paragraph_start, paragraph_end = min(paragraph_candidates)
+        source_paragraph = original_xml[table_start + paragraph_start:table_start + paragraph_end]
+        rows = _writer_table_rows(original_xml[table_start:table_end])
+        row_match = next(
+            (item for item in enumerate(rows)
+             if table_start + item[1][0] < anchor_start < table_start + item[1][1]),
+            None,
+        )
+        if row_match is None:
+            continue
+        row_index, (row_start, row_end) = row_match
+        cells = _writer_row_cells(original_xml[table_start + row_start:table_start + row_end])
+        cell_match = next(
+            (item for item in enumerate(cells)
+             if table_start + row_start + item[1][0] < anchor_start < table_start + row_start + item[1][1]),
+            None,
+        )
+        if cell_match is None:
+            continue
+        cell_index, (_cell_start, _cell_end) = cell_match
+        source_cell_xml = original_xml[
+            table_start + row_start + cells[cell_index][0]:
+            table_start + row_start + cells[cell_index][1]
+        ]
+        source_paragraphs = _writer_direct_cell_paragraph_ranges(source_cell_xml)
+        source_paragraph_index = next(
+            (index for index, (start, end) in enumerate(source_paragraphs)
+             if start <= paragraph_start - row_start - cells[cell_index][0] < end),
+            None,
+        )
+        if source_paragraph_index is None:
+            continue
+        name = _writer_anchor_name(source_anchor)
+        if name:
+            source_targets.append((name, table_index, row_index, cell_index, source_paragraph_index, source_paragraph))
+
+    result = converted_xml
+    for name, source_table_index, row_index, cell_index, paragraph_index, source_paragraph in source_targets:
+        current_anchor_ranges = _xml_element_ranges(result, "wp:anchor")
+        current_anchor = next(
+            (
+                result[start:end] for start, end in current_anchor_ranges
+                if _writer_anchor_name(result[start:end]) == name
+            ),
+            None,
+        )
+        if not current_anchor:
+            continue
+        current_tables = _writer_table_ranges_outside_textboxes(result)
+        if source_table_index >= len(current_tables):
+            continue
+        target_table_start, target_table_end = current_tables[source_table_index]
+        if target_table_start < result.find(current_anchor) < target_table_end:
+            continue
+        result = result.replace(current_anchor, "", 1)
+        result = re.sub(r"<w:drawing\b[^>]*>\s*</w:drawing\s*>", "", result, count=1, flags=re.IGNORECASE)
+        target_tables = _writer_table_ranges_outside_textboxes(result)
+        if source_table_index >= len(target_tables):
+            continue
+        target_table_start, target_table_end = target_tables[source_table_index]
+        target_table_xml = result[target_table_start:target_table_end]
+        target_rows = _writer_table_rows(target_table_xml)
+        if row_index >= len(target_rows):
+            continue
+        target_row_start, target_row_end = target_rows[row_index]
+        target_cells = _writer_row_cells(target_table_xml[target_row_start:target_row_end])
+        if cell_index >= len(target_cells):
+            continue
+        target_cell_start = target_row_start + target_cells[cell_index][0]
+        target_cell_end = target_row_start + target_cells[cell_index][1]
+        target_cell_xml = target_table_xml[target_cell_start:target_cell_end]
+        target_paragraphs = _writer_direct_cell_paragraph_ranges(target_cell_xml)
+        source_flow = _writer_flow_text(source_paragraph)
+        target_paragraph = None
+        if source_flow:
+            target_paragraph = next(
+                ((start, end) for start, end in target_paragraphs
+                 if _writer_flow_text(target_cell_xml[start:end]) == source_flow),
+                None,
+            )
+        elif paragraph_index < len(target_paragraphs):
+            candidate = target_cell_xml[target_paragraphs[paragraph_index][0]:target_paragraphs[paragraph_index][1]]
+            if not _writer_flow_text(candidate):
+                target_paragraph = target_paragraphs[paragraph_index]
+        drawing = f"<w:r><w:drawing>{current_anchor}</w:drawing></w:r>"
+        if target_paragraph:
+            paragraph_start, paragraph_end = target_paragraph
+            absolute_start = target_table_start + target_cell_start + paragraph_start
+            absolute_end = target_table_start + target_cell_start + paragraph_end
+            paragraph_xml = result[absolute_start:absolute_end]
+            close = paragraph_xml.lower().rfind("</w:p")
+            if close >= 0:
+                paragraph_xml = paragraph_xml[:close] + drawing + paragraph_xml[close:]
+                result = result[:absolute_start] + paragraph_xml + result[absolute_end:]
+        else:
+            opening = re.match(r"<w:p\b[^>]*>", source_paragraph, re.IGNORECASE)
+            ppr = _writer_direct_property(source_paragraph, "pPr")
+            new_paragraph = f"{opening.group(0) if opening else '<w:p>'}{ppr}{drawing}</w:p>"
+            absolute_end = target_table_start + target_cell_end
+            result = result[:absolute_end] + new_paragraph + result[absolute_end:]
+    return result
+
+
 def _remove_duplicate_writer_group_flow_paragraphs(
     converted_xml: str, original_xml: str, pristine_document: bool = False,
 ) -> str:
-    """Remove LO-expanded body text already rendered by restored WPG groups."""
+    """Remove LO-expanded body text already rendered by restored WPG groups.
+
+    A source document can intentionally contain the same label both inside a
+    grouped drawing and as a normal flow paragraph (for example a diagram
+    caption/index).  Keep that many source flow occurrences; only remove
+    occurrences beyond the source's own flow count.
+    """
     group_texts = [
         _paragraph_plain_text(original_xml[start:end])
         for start, end in _xml_element_ranges(original_xml, "wpg:wgp")
@@ -24160,6 +25166,14 @@ def _remove_duplicate_writer_group_flow_paragraphs(
     group_texts = [text for text in group_texts if text]
     if not group_texts:
         return converted_xml
+    source_flow_counts: dict[str, int] = {}
+    for start, end in _writer_body_paragraph_ranges(original_xml):
+        source_paragraph = original_xml[start:end]
+        flow_text = _writer_flow_text(source_paragraph)
+        if flow_text:
+            key = _paragraph_match_key(source_paragraph)
+            source_flow_counts[key] = source_flow_counts.get(key, 0) + 1
+    preserved_source_flow: dict[str, int] = {}
     removals: list[tuple[int, int]] = []
     for start, end in _writer_body_paragraph_ranges(converted_xml):
         paragraph = converted_xml[start:end]
@@ -24169,6 +25183,10 @@ def _remove_duplicate_writer_group_flow_paragraphs(
                 and not _writer_outer_inline_blocks(paragraph)
                 and not _writer_has_page_break(paragraph)
                 and any(text in group_text for group_text in group_texts)):
+            key = _paragraph_match_key(paragraph)
+            if preserved_source_flow.get(key, 0) < source_flow_counts.get(key, 0):
+                preserved_source_flow[key] = preserved_source_flow.get(key, 0) + 1
+                continue
             removals.append((start, end))
     result = converted_xml
     for start, end in reversed(removals):
@@ -25182,14 +26200,17 @@ def postprocess_writer_docx(
     source_numbering_bytes = read_zip_entry(source_docx, "word/numbering.xml")
     converted_numbering_bytes = read_zip_entry(docx_bytes, "word/numbering.xml")
     merged_numbering: str | None = None
+    numbering_id_map: dict[int, int] = {}
     numbering_part_missing = False
     if source_numbering_bytes and converted_numbering_bytes and "<w:numId" in converted_xml:
         converted_xml = _writer_offset_num_ids(converted_xml, _W35B_NUM_OFFSET)
         merged_numbering = _merge_writer_numbering(
             source_numbering_bytes.decode("utf-8", errors="replace"),
             converted_numbering_bytes.decode("utf-8", errors="replace"),
-            _W35B_NUM_OFFSET,
+            _W35B_NUM_OFFSET, numbering_id_map,
         )
+        if numbering_id_map:
+            converted_xml = _writer_remap_num_ids(converted_xml, numbering_id_map)
     elif source_numbering_bytes and not converted_numbering_bytes:
         # Bản chuyển đổi không có numbering part: đưa numbering nguồn vào (kèm rels + content type bên dưới)
         merged_numbering = source_numbering_bytes.decode("utf-8", errors="replace")
@@ -25344,6 +26365,7 @@ def postprocess_writer_docx(
     new_xml = _relocate_passthrough_anchors(
         new_xml, original_xml, pristine_document=pristine_document,
     )
+    new_xml = _relocate_passthrough_table_textboxes(new_xml, original_xml)
     deleted_names = {
         str(item.get("anchorName"))
         for item in mutation_names
@@ -25404,6 +26426,9 @@ def postprocess_writer_docx(
     # CSS restoration can reintroduce pageBreakBefore on an empty paragraph
     # immediately before a source manual break, so collapse only after that pass.
     new_xml = _writer_collapse_consecutive_page_breaks(new_xml, original_xml)
+    # RT-DOC-01: source float anchors can be copied under a converted document
+    # root that lacks the inline path's local DrawingML namespace declarations.
+    new_xml = _writer_repair_float_drawing_namespaces(new_xml, original_xml)
     if new_xml != converted_xml:
         replacements["word/document.xml"] = new_xml.encode("utf-8")
 
@@ -25431,6 +26456,7 @@ def postprocess_writer_docx(
         converted_styles_xml = converted_styles.decode("utf-8", errors="replace")
         if merged_numbering is not None:
             converted_styles_xml = _writer_offset_num_ids(converted_styles_xml, _W35B_NUM_OFFSET)
+            converted_styles_xml = _writer_remap_num_ids(converted_styles_xml, numbering_id_map)
         merged_styles = _merge_writer_styles(source_styles.decode("utf-8", errors="replace"), converted_styles_xml)
         replacements["word/styles.xml"] = merged_styles.encode("utf-8")
 
@@ -25602,9 +26628,10 @@ def postprocess_writer_docx(
                 info.compress_type = zipfile.ZIP_DEFLATED
                 zout.writestr(info, data)
 
-    return postprocess_writer_toc_field(
+    result = postprocess_writer_toc_field(
         dest.getvalue(), source_html=source_html, source_docx=source_docx,
     )
+    return _writer_postprocess_numbering_dedup(result)
 
 
 def _convert_wps_drawing_to_vml(drawing_xml: str) -> str:
@@ -26706,6 +27733,79 @@ def _writer_restore_created_vertical_alignment(document_xml: str, source_html: s
     return document_xml
 
 
+_WRITER_DRAWING_NS_FALLBACKS = {
+    "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
+    "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+    "wpg": "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+    "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+}
+_WRITER_XMLNS_DECL_RE = re.compile(
+    r"(?P<decl>\s+xmlns(?::(?P<prefix>[A-Za-z_][\w.-]*))?\s*=\s*"
+    r"(?P<quote>[\"'])(?P<uri>.*?)(?P=quote))",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _writer_drawing_namespace_declarations(reference_xml: str) -> dict[str, str]:
+    """Reuse namespace declarations from the valid inline DrawingML path first."""
+    declarations: dict[str, str] = {}
+    contexts: list[str] = []
+    inline = re.search(
+        r"<wp:inline\b[\s\S]*?</wp:inline\s*>", reference_xml or "", re.IGNORECASE,
+    )
+    root = re.search(r"<w:document\b[^>]*>", reference_xml or "", re.IGNORECASE)
+    if inline:
+        contexts.append(inline.group(0))
+    if root:
+        contexts.append(root.group(0))
+    contexts.append(reference_xml or "")
+    for context in contexts:
+        for match in _WRITER_XMLNS_DECL_RE.finditer(context):
+            prefix = (match.group("prefix") or "").lower()
+            if prefix and prefix not in declarations:
+                declarations[prefix] = match.group("decl").strip()
+    for prefix, uri in _WRITER_DRAWING_NS_FALLBACKS.items():
+        declarations.setdefault(prefix, f'xmlns:{prefix}="{uri}"')
+    return declarations
+
+
+def _writer_repair_float_drawing_namespaces(
+    document_xml: str, reference_xml: str | None = None,
+) -> str:
+    """Keep float drawings namespace-safe without changing DrawingML payloads."""
+    declarations = _writer_drawing_namespace_declarations(reference_xml or document_xml)
+
+    def repair(match: re.Match) -> str:
+        drawing = match.group(0)
+        if not re.search(r"<wp:anchor\b", drawing, re.IGNORECASE):
+            return drawing
+        opening = re.match(r"<w:drawing\b[^>]*>", drawing, re.IGNORECASE)
+        if not opening:
+            return drawing
+        missing: list[str] = []
+        for prefix, declaration in declarations.items():
+            if not re.search(rf"(?<![\w.-]){re.escape(prefix)}:", drawing, re.IGNORECASE):
+                continue
+            if re.search(rf"\bxmlns:{re.escape(prefix)}\s*=", drawing, re.IGNORECASE):
+                continue
+            missing.append(declaration)
+        if not missing:
+            return drawing
+        opening_xml = opening.group(0)
+        opening_xml = opening_xml[:-1] + "".join(f" {item}" for item in missing) + ">"
+        return opening_xml + drawing[opening.end():]
+
+    return re.sub(
+        r"<w:drawing\b[^>]*>[\s\S]*?</w:drawing\s*>",
+        repair,
+        document_xml,
+        flags=re.IGNORECASE,
+    )
+
+
 def _writer_restore_created_image_layout(document_xml: str, source_html: str) -> str:
     """Restore Writer image wrap and page-position choices lost by HTML import.
 
@@ -26720,6 +27820,7 @@ def _writer_restore_created_image_layout(document_xml: str, source_html: str) ->
         match = re.search(rf"\b{re.escape(name)}\s*=\s*([\"'])(.*?)\1", attrs, re.IGNORECASE | re.DOTALL)
         return html.unescape(match.group(2)) if match else ""
 
+    namespace_reference_xml = document_xml
     replacements: list[tuple[int, int, str]] = []
     page = re.search(r"<w:sectPr\b[^>]*>[\s\S]*?</w:sectPr\s*>", document_xml, re.IGNORECASE)
     page_size = re.search(r"<w:pgSz\b([^>]*)/?>", page.group(0), re.IGNORECASE) if page else None
@@ -26807,7 +27908,7 @@ def _writer_restore_created_image_layout(document_xml: str, source_html: str) ->
 
     for start, end, replacement in reversed(replacements):
         document_xml = document_xml[:start] + replacement + document_xml[end:]
-    return document_xml
+    return _writer_repair_float_drawing_namespaces(document_xml, namespace_reference_xml)
 
 
 class _WriterExportListParser(HTMLParser):
@@ -26936,8 +28037,7 @@ def _writer_clone_lower_alpha_suffix(document_xml: str, numbering_xml: str, sour
     )]
     paragraph_replacements: dict[int, str] = {}
     search_from = 0
-    new_abstracts: list[str] = []
-    new_nums: list[str] = []
+    changed = False
 
     for group in groups:
         matched: list[tuple[int, dict, str]] = []
@@ -26977,8 +28077,6 @@ def _writer_clone_lower_alpha_suffix(document_xml: str, numbering_xml: str, sour
 
         new_abstract_id = next_abstract_id
         new_group_num_id = next_num_id
-        next_abstract_id += 1
-        next_num_id += 1
         cloned = re.sub(
             r"(w:abstractNumId=)([\"'])\d+\2", rf'\g<1>"{new_abstract_id}"',
             abstract.group(0), count=1, flags=re.IGNORECASE,
@@ -27007,23 +28105,29 @@ def _writer_clone_lower_alpha_suffix(document_xml: str, numbering_xml: str, sour
             r"<w:lvl\b[^>]*w:ilvl=([\"'])(\d+)\1[^>]*>[\s\S]*?</w:lvl\s*>",
             patch_level, cloned, flags=re.IGNORECASE,
         )
-        new_abstracts.append(cloned)
-        new_nums.append(
-            f'<w:num w:numId="{new_group_num_id}"><w:abstractNumId w:val="{new_abstract_id}"/></w:num>'
+        numbering_xml, actual_abstract_id, actual_num_id = _writer_append_numbering_definition(
+            numbering_xml, cloned,
+            f'<w:num w:numId="{new_group_num_id}"><w:abstractNumId w:val="{new_abstract_id}"/></w:num>',
         )
+        if actual_abstract_id < 0 or actual_num_id < 0:
+            continue
+        next_abstract_id = max(
+            [int(value) for value in re.findall(r"w:abstractNumId=[\"'](\d+)[\"']", numbering_xml, re.IGNORECASE)]
+            or [0]
+        ) + 1
+        next_num_id = max(
+            [int(value) for value in re.findall(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", numbering_xml, re.IGNORECASE)]
+            or [0]
+        ) + 1
         for index, _item, _old_num_id in matched:
             paragraph_replacements[index] = re.sub(
                 r"(<w:numId\b[^>]*w:val=)([\"'])\d+\2",
-                rf'\g<1>"{new_group_num_id}"', paragraphs[index], count=1, flags=re.IGNORECASE,
+                rf'\g<1>"{actual_num_id}"', paragraphs[index], count=1, flags=re.IGNORECASE,
             )
+        changed = True
 
-    if not new_abstracts:
+    if not changed:
         return document_xml, numbering_xml
-    first_num = re.search(r"<w:num\b", numbering_xml, re.IGNORECASE)
-    abstract_insert = first_num.start() if first_num else numbering_xml.rfind("</w:numbering>")
-    numbering_xml = numbering_xml[:abstract_insert] + "".join(new_abstracts) + numbering_xml[abstract_insert:]
-    num_insert = numbering_xml.rfind("</w:numbering>")
-    numbering_xml = numbering_xml[:num_insert] + "".join(new_nums) + numbering_xml[num_insert:]
 
     output: list[str] = []
     last = 0
@@ -29785,15 +30889,15 @@ def postprocess_created_writer_docx(docx_bytes: bytes, *, source_html: str | Non
             bullet_abstract = re.sub(r"w:abstractNumId=([\"'])\d+\1", f'w:abstractNumId="{new_abstract_id}"', source_abstract.group(0), count=1)
             bullet_abstract = re.sub(r"<w:numFmt\b[^>]*/>", '<w:numFmt w:val="bullet"/>', bullet_abstract, flags=re.IGNORECASE)
             bullet_abstract = re.sub(r"<w:lvlText\b[^>]*/>", '<w:lvlText w:val="•"/>', bullet_abstract, flags=re.IGNORECASE)
-            first_num = re.search(r"<w:num\b", numbering, re.IGNORECASE)
-            insert_at = first_num.start() if first_num else numbering.rfind("</w:numbering>")
-            numbering = numbering[:insert_at] + bullet_abstract + numbering[insert_at:]
-            numbering = numbering.replace("</w:numbering>", f'<w:num w:numId="{new_num_id}"><w:abstractNumId w:val="{new_abstract_id}"/></w:num></w:numbering>')
+            numbering, _actual_abstract_id, actual_num_id = _writer_append_numbering_definition(
+                numbering, bullet_abstract,
+                f'<w:num w:numId="{new_num_id}"><w:abstractNumId w:val="{new_abstract_id}"/></w:num>',
+            )
             def assign_bullet(match: re.Match) -> str:
                 paragraph = match.group(0)
                 if _paragraph_plain_text(paragraph).strip() not in bullet_texts:
                     return paragraph
-                return re.sub(r"(<w:numId\b[^>]*w:val=)([\"'])\d+\2", rf'\1"{new_num_id}"', paragraph, count=1, flags=re.IGNORECASE)
+                return re.sub(r"(<w:numId\b[^>]*w:val=)([\"'])\d+\2", rf'\1"{actual_num_id}"', paragraph, count=1, flags=re.IGNORECASE)
             document_xml = re.sub(r"<w:p\b[^>]*>[\s\S]*?</w:p\s*>", assign_bullet, document_xml, flags=re.IGNORECASE)
             numbering = _writer_ensure_level_suffix(numbering)
             replacements["word/document.xml"] = document_xml.encode("utf-8")
@@ -29852,7 +30956,8 @@ def postprocess_created_writer_docx(docx_bytes: bytes, *, source_html: str | Non
     document_xml = _writer_restore_native_writer_shapes(document_xml, source_html)
     replacements["word/document.xml"] = document_xml.encode("utf-8")
     result = patch_ooxml_zip(docx_bytes, replacements)
-    return _writer_restore_custom_paragraph_styles(result, source_html)
+    result = _writer_restore_custom_paragraph_styles(result, source_html)
+    return _writer_postprocess_numbering_dedup(result)
 
 
 def _writer_review_metadata(source_html: str) -> dict | None:
@@ -31867,7 +32972,7 @@ _RUN_FX_HIGHLIGHT_CSS = {
     "yellow": "#FFFF00", "green": "#00FF00", "cyan": "#00FFFF", "magenta": "#FF00FF", "blue": "#0000FF",
     "red": "#FF0000", "darkBlue": "#000080", "darkCyan": "#008080", "darkGreen": "#008000",
     "darkMagenta": "#800080", "darkRed": "#800000", "darkYellow": "#808000", "darkGray": "#808080",
-    "lightGray": "#C0C0C0", "black": "#000000",
+    "lightGray": "#C0C0C0", "black": "#000000", "white": "#FFFFFF",
 }
 _RUN_FX_RPR_ORDER = [
     "w:rStyle", "w:rFonts", "w:b", "w:bCs", "w:i", "w:iCs", "w:caps", "w:smallCaps", "w:strike", "w:dstrike",
@@ -32507,12 +33612,9 @@ def _writer_apply_custom_multilevel(docx_bytes: bytes, source_html: str) -> byte
     for _key, _depth, config in parser.entries:
         configs.setdefault(json.dumps(config, ensure_ascii=False, sort_keys=True), config)
     list_ids: dict[str, int] = {}
-    abstracts: list[str] = []
-    number_instances: list[str] = []
     for offset, (config_key, levels) in enumerate(configs.items()):
         abstract_id = max(abstract_ids, default=-1) + 1 + offset
         num_id = max(num_ids, default=0) + 1 + offset
-        list_ids[config_key] = num_id
         lvls = []
         for index, level in enumerate(levels[:9]):
             fmt = _writer_custom_multilevel_numfmt(str(level.get("format", "decimal")))
@@ -32534,12 +33636,12 @@ def _writer_apply_custom_multilevel(docx_bytes: bytes, source_html: str) -> byte
                 f'<w:lvlText w:val="{html.escape(label, quote=True)}"/><w:lvlJc w:val="left"/><w:suff w:val="{suff}"/>'
                 f'<w:pPr><w:tabs><w:tab w:val="num" w:pos="{left}"/></w:tabs><w:ind w:left="{left}" w:hanging="{hanging}"/></w:pPr></w:lvl>'
             )
-        abstracts.append(f'<w:abstractNum w:abstractNumId="{abstract_id}"><w:multiLevelType w:val="multilevel"/>{"".join(lvls)}</w:abstractNum>')
-        number_instances.append(f'<w:num w:numId="{num_id}"><w:abstractNumId w:val="{abstract_id}"/></w:num>')
-    first_num = re.search(r"<w:num\b", numbering)
-    insert_at = first_num.start() if first_num else numbering.rfind("</w:numbering>")
-    numbering = numbering[:insert_at] + "".join(abstracts) + numbering[insert_at:]
-    numbering = numbering.replace("</w:numbering>", "".join(number_instances) + "</w:numbering>", 1)
+        abstract_block = f'<w:abstractNum w:abstractNumId="{abstract_id}"><w:multiLevelType w:val="multilevel"/>{"".join(lvls)}</w:abstractNum>'
+        numbering, _actual_abstract_id, actual_num_id = _writer_append_numbering_definition(
+            numbering, abstract_block,
+            f'<w:num w:numId="{num_id}"><w:abstractNumId w:val="{abstract_id}"/></w:num>',
+        )
+        list_ids[config_key] = actual_num_id
     by_text: dict[str, list[tuple[int, str]]] = {}
     for key, depth, config in parser.entries:
         by_text.setdefault(key, []).append((depth, json.dumps(config, ensure_ascii=False, sort_keys=True)))
@@ -32584,6 +33686,7 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
         return docx_bytes
     if "data-vno-multilevel-config" in source_html:
         docx_bytes = _writer_apply_custom_multilevel(docx_bytes, source_html)
+        docx_bytes = _writer_postprocess_numbering_dedup(docx_bytes)
     if "data-vno-fx" not in source_html and "data-vno-pfx" not in source_html:
         return docx_bytes
     document_bytes = read_zip_entry(docx_bytes, "word/document.xml")
@@ -32680,7 +33783,8 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
     patched = "".join(pieces)
     if patched == document_xml:
         return docx_bytes
-    return patch_ooxml_zip(docx_bytes, {"word/document.xml": patched.encode("utf-8")})
+    result = patch_ooxml_zip(docx_bytes, {"word/document.xml": patched.encode("utf-8")})
+    return _writer_postprocess_numbering_dedup(result)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:

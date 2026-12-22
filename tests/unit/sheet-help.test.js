@@ -170,6 +170,10 @@ export async function runSheetHelpTests() {
     if (byId["sheet.data.sortFilter"].ribbon.tab !== "Dữ liệu") {
       throw new Error("Bài sắp xếp/lọc phải ở tab Dữ liệu");
     }
+    const filterText = [byId["sheet.data.sortFilter"].summary, ...byId["sheet.data.sortFilter"].steps].join(" ");
+    for (const phrase of ["Chứa", "Bắt đầu bằng", "Lớn hơn", "Khác", "Giữa", "Top 10", "mũi tên của tiêu đề cột"]) {
+      if (!filterText.includes(phrase)) throw new Error(`Help lọc thiếu hướng dẫn cụ thể: ${phrase}`);
+    }
   });
 
   await test("Help Sheet Batch 2: có bài công thức nâng cao, dán đặc biệt, in và kiểu ô", () => {
@@ -253,6 +257,30 @@ export async function runSheetHelpTests() {
     const found = searchHelpEntries("ước lượng công thức", { app: "sheet" });
     if (!found.some((item) => item.id === "sheet.formula.evaluateFormula")) {
       throw new Error("Không tìm thấy Ước lượng công thức trong catalog");
+    }
+  });
+
+  await test("0.9.18 Help & i18n Sheet: lọc theo điều kiện và chart tương tác", () => {
+    const cases = [
+      {
+        id: "sheet.data.sortFilter",
+        commands: ["sheet.data.filter"],
+        phrases: ["Tab Dữ liệu", "Chứa", "Bắt đầu bằng", "Kết thúc bằng", "Lớn hơn", "Nhỏ hơn", "Giữa", "Top 10", "bấm Lọc"]
+      },
+      {
+        id: "sheet.chart.insert",
+        commands: ["sheet.chart.insert"],
+        phrases: ["tab Chèn", "Nhấn vào biểu đồ để chọn", "tám tay nắm", "hoàn tác bằng Ctrl+Z"]
+      }
+    ];
+    for (const item of cases) {
+      const entry = SHEET_HELP_ENTRIES.find((candidate) => candidate.id === item.id);
+      if (!entry || !entry.summary?.trim() || entry.steps.length < 3) throw new Error(`Thiếu nội dung Help Sheet: ${item.id}`);
+      const text = [entry.title, entry.summary, ...entry.steps].join(" ");
+      for (const phrase of item.phrases) if (!text.includes(phrase)) throw new Error(`${item.id} thiếu hướng dẫn cụ thể: ${phrase}`);
+      for (const command of item.commands) {
+        if (!viStrings.commands[command]?.label || !enStrings.commands[command]?.label) throw new Error(`${item.id} thiếu khóa i18n VI/EN: ${command}`);
+      }
     }
   });
 

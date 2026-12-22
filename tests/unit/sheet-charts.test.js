@@ -23,15 +23,53 @@ class FakePanel {
     this.className = "";
     this._innerHTML = "";
     this.deleteHandler = null;
+    this.listeners = new Map();
+    this.resizeHandles = [];
+    this.attributes = {};
   }
-  set innerHTML(value) { this._innerHTML = String(value); }
+  set innerHTML(value) {
+    this._innerHTML = String(value);
+    this.resizeHandles = Array.from(this._innerHTML.matchAll(/data-chart-resize="([^"]+)"/g), match => {
+      const handle = {
+        dataset: { chartResize: match[1] },
+        listeners: new Map(),
+        addEventListener: (event, handler) => handle.listeners.set(event, handler),
+        dispatch: (event, payload = {}) => handle.listeners.get(event)?.(eventPayload(payload, handle)),
+        setPointerCapture() {},
+        releasePointerCapture() {}
+      };
+      return handle;
+    });
+  }
   get innerHTML() { return this._innerHTML; }
-  setAttribute() {}
-  addEventListener() {}
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  addEventListener(event, handler) { this.listeners.set(event, handler); }
+  dispatch(event, payload = {}) { this.listeners.get(event)?.(eventPayload(payload, payload.target || this)); }
+  setPointerCapture() {}
+  releasePointerCapture() {}
   querySelector(selector) {
     if (selector !== "[data-chart-delete]") return null;
     return { addEventListener: (_event, handler) => { this.deleteHandler = handler; } };
   }
+  querySelectorAll(selector) {
+    if (selector === "[data-chart-resize]") return this.resizeHandles;
+    return [];
+  }
+  focus() {}
+  classList = {
+    add: (...names) => { for (const name of names) if (!this.className.includes(name)) this.className += ` ${name}`; },
+    remove: (...names) => { for (const name of names) this.className = this.className.split(" ").filter(item => !names.includes(item)).join(" "); },
+    toggle: (name, force) => { if (force) this.classList.add(name); else this.classList.remove(name); }
+  };
+}
+
+function eventPayload(payload, target) {
+  return {
+    ...payload,
+    target,
+    preventDefault() {},
+    stopPropagation() {}
+  };
 }
 
 function chartLayer() {
@@ -53,7 +91,15 @@ export async function runSheetChartTests() {
     }
   };
   const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+  const pointerTarget = {
+    listeners: new Map(),
+    addEventListener(event, handler) { this.listeners.set(event, handler); },
+    removeEventListener(event, handler) { if (this.listeners.get(event) === handler) this.listeners.delete(event); },
+    dispatch(event, payload = {}) { this.listeners.get(event)?.({ ...payload }); }
+  };
   globalThis.document = { createElement: () => new FakePanel() };
+  globalThis.window = pointerTarget;
 
   try {
     await test("Sheet Charts: openChartBuilder dùng dữ liệu thật của vùng chọn", async () => {
@@ -129,6 +175,36 @@ export async function runSheetChartTests() {
       grid.renderCharts();
       const panel = grid.chartLayer.children[0];
       assert(panel.style.cssText.includes("left:961px") && panel.style.cssText.includes("top:22px"), panel.style.cssText);
+    });
+
+    await test("Sheet Charts: chọn, kéo và resize cập nhật model + hoàn tác được", async () => {
+      const grid = createSheetGridWithSheets(container(), ["Dữ liệu"]);
+      await grid.initializeOptionalDocumentFeatures();
+      grid.chartLayer = chartLayer();
+      grid.setCellValue("A", 1, "Doanh thu");
+      grid.setCellValue("B", 1, 100);
+      const chart = grid.insertChart("bar", { start: { c: "A", r: 1 }, end: { c: "B", r: 1 } });
+      const original = { x: chart.x, y: chart.y, w: chart.w, h: chart.h };
+      let panel = grid.chartLayer.children[0];
+
+      panel.dispatch("pointerdown", { button: 0, clientX: 100, clientY: 80, pointerId: 1 });
+      pointerTarget.dispatch("pointermove", { clientX: 135, clientY: 120, pointerId: 1 });
+      pointerTarget.dispatch("pointerup", { clientX: 135, clientY: 120, pointerId: 1 });
+      assert(grid.selectedChartId === chart.id, "Nhấn chart phải chọn đúng chart");
+      assert(chart.x === original.x + 35 && chart.y === original.y + 40, JSON.stringify(chart));
+
+      panel = grid.chartLayer.children[0];
+      const seHandle = panel.querySelectorAll("[data-chart-resize]").find(handle => handle.dataset.chartResize === "se");
+      seHandle.dispatch("pointerdown", { clientX: 200, clientY: 200, pointerId: 2 });
+      pointerTarget.dispatch("pointermove", { clientX: 260, clientY: 245, pointerId: 2 });
+      pointerTarget.dispatch("pointerup", { clientX: 260, clientY: 245, pointerId: 2 });
+      assert(chart.w === original.w + 60 && chart.h === original.h + 45, JSON.stringify(chart));
+      assert(grid.chartLayer.children[0].style.cssText.includes(`width:${chart.w}px`) && grid.chartLayer.children[0].style.cssText.includes(`height:${chart.h}px`), grid.chartLayer.children[0].style.cssText);
+
+      grid.undo();
+      assert(chart.w === original.w && chart.h === original.h, "Ctrl+Z phải hoàn tác kích thước chart");
+      grid.undo();
+      assert(chart.x === original.x && chart.y === original.y, "Ctrl+Z phải hoàn tác vị trí chart");
     });
 
     await test("Sheet Charts D10: vị trí chèn được ghi vào model để giữ anchor khi lưu", async () => {
@@ -225,6 +301,7 @@ export async function runSheetChartTests() {
     });
   } finally {
     globalThis.document = originalDocument;
+    globalThis.window = originalWindow;
   }
 
   return results;

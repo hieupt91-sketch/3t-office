@@ -33,6 +33,7 @@ function readSource(relPath) {
 
 const sources = {
   appShell: readSource("platform/shell/app-shell.js"),
+  updaterUi: readSource("platform/updater/update-ui.js"),
   writerAdapter: readSource("adapters/libreoffice/writer/writer-adapter.js"),
   writerApp: readSource("apps/writer/writer-app.js"),
   writerVC: readSource("apps/writer/writer-view-controller.js"),
@@ -56,6 +57,7 @@ function checkHandler(commandId, appKey) {
   const casePattern = new RegExp(`case\\s+["']${escaped}["']`);
 
   if (bindPattern.test(sources.appShell)) return true;
+  if (bindPattern.test(sources.updaterUi)) return true;
 
   if (appKey === "writer") {
     if (bindPattern.test(sources.writerApp)) return true;

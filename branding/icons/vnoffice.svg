@@ -1,26 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
   <defs>
     <linearGradient id="vno-bg" x1="20" y1="20" x2="236" y2="236" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#D32F2F"/>
-      <stop offset="100%" stop-color="#9A140F"/>
+      <stop offset="0%" stop-color="#FF8A00"/>
+      <stop offset="100%" stop-color="#E63500"/>
     </linearGradient>
-    <linearGradient id="vno-gold" x1="64" y1="72" x2="192" y2="204" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FCD34D"/>
-      <stop offset="50%" stop-color="#F59E0B"/>
-      <stop offset="100%" stop-color="#D97706"/>
+    <linearGradient id="vno-blue" x1="170" y1="170" x2="240" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A5FE8"/>
+      <stop offset="100%" stop-color="#0A30A0"/>
     </linearGradient>
     <filter id="vno-shadow" x="0" y="2" width="256" height="256" filterUnits="userSpaceOnUse">
-      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.3"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.25"/>
     </filter>
+    <clipPath id="vno-clip"><path d="M128 16C37.21 16 16 37.21 16 128C16 218.79 37.21 240 128 240C218.79 240 240 218.79 240 128C240 37.21 218.79 16 128 16Z"/></clipPath>
   </defs>
-  <!-- Background Tile -->
-  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#vno-bg)"/>
-  <!-- Highlight Rim -->
-  <rect x="17" y="17" width="222" height="222" rx="51" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="2"/>
-  
-  <!-- Golden V Chevron -->
-  <path d="M56 76L128 200L200 76H162L128 142L94 76H56Z" fill="url(#vno-gold)" filter="url(#vno-shadow)"/>
-  
-  <!-- Vietnamese Star Crest -->
-  <path d="M128 42L132.5 54.5L145 56L136 65L138 77.5L128 71.5L118 77.5L120 65L111 56L123.5 54.5L128 42Z" fill="#FFFFFF" opacity="0.95"/>
+  <!-- Background Tile (orange-red) -->
+  <g clip-path="url(#vno-clip)">
+    <path d="M128 16C37.21 16 16 37.21 16 128C16 218.79 37.21 240 128 240C218.79 240 240 218.79 240 128C240 37.21 218.79 16 128 16Z" fill="url(#vno-bg)"/>
+    <!-- Blue accent corner, bottom-right -->
+    <path d="M240 176L240 240L176 240Z" fill="url(#vno-blue)" opacity="0.85"/>
+  </g>
+
+  <!-- "3T" wordmark (vector paths, font-free) -->
+  <!-- 3 -->
+  <path d="M60 90.4Q60 70.4 88 70.4Q114.4 70.4 114.4 92.8Q114.4 112.8 88.8 116.8Q116.8 120 116.8 144Q116.8 172.8 87.2 172.8Q59.2 172.8 59.2 152.8"
+        stroke="#FFFFFF" stroke-width="21" stroke-linecap="round" stroke-linejoin="round" fill="none" filter="url(#vno-shadow)"/>
+  <!-- T -->
+  <g filter="url(#vno-shadow)">
+    <rect x="131" y="72" width="82" height="22" rx="10" fill="#FFFFFF"/>
+    <rect x="161" y="72" width="22" height="101" rx="10" fill="#FFFFFF"/>
+  </g>
 </svg>

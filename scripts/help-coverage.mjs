@@ -47,6 +47,7 @@ const writerVCCode = readSource("apps/writer/writer-view-controller.js");
 const writerACCode = readSource("apps/writer/writer-arrange-controller.js");
 const sheetGridCode = readSource("apps/sheet/sheet-grid.js");
 const slidesCanvasCode = readSource("apps/slides/slides-canvas.js");
+const updaterUiCode = readSource("platform/updater/update-ui.js");
 
 export function checkHasHandler(commandId, appKind) {
   const escaped = commandId.replace(/\./g, "\\.");
@@ -54,6 +55,7 @@ export function checkHasHandler(commandId, appKind) {
   const casePattern = new RegExp(`case\\s+["']${escaped}["']`);
 
   if (bindPattern.test(appShellCode)) return true;
+  if (bindPattern.test(updaterUiCode)) return true;
 
   if (appKind === "writer") {
     if (bindPattern.test(writerAppCode)) return true;

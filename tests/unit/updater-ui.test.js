@@ -1,9 +1,25 @@
 import { connectUpdaterUi, renderUpdateNotification, restartWithSaveCheck } from "../../platform/updater/update-ui.js";
 import { UPDATER_HELP_ENTRIES } from "../../platform/help/entries-updater.js";
+import { globalCommandBus } from "../../platform/commands/command-bus.js";
+import { COMMON_COMMANDS } from "../../platform/commands/command-definitions.js";
+import { WRITER_RIBBON_TABS } from "../../apps/writer/writer-ribbon.js";
+import { SHEET_RIBBON_TABS } from "../../apps/sheet/sheet-ribbon.js";
+import { SLIDES_RIBBON_TABS } from "../../apps/slides/slides-ribbon.js";
+
+function ribbonHasCommand(tabs, commandId) {
+  return tabs.some((tab) => (tab.groups || []).some((group) => {
+    const walk = (items) => (items || []).some((item) => item.commandId === commandId || walk(item.items));
+    return group.launcherCommandId === commandId || walk(group.items);
+  }));
+}
 
 export async function runUpdaterUiTests() {
   const results = [];
   const test = (name, pass, error = "") => results.push({ name, pass: Boolean(pass), error });
+  const checkUpdateCommand = COMMON_COMMANDS.find((command) => command.id === "common.help.checkUpdate");
+  if (checkUpdateCommand && !globalCommandBus.getDefinition("common.help.checkUpdate")) {
+    globalCommandBus.register(checkUpdateCommand);
+  }
 
   const app = {
     appName: "writer",
@@ -62,6 +78,14 @@ export async function runUpdaterUiTests() {
     })
   );
 
+  test(
+    "Updater Ribbon: lệnh kiểm tra cập nhật có trên Trợ giúp của cả ba app",
+    COMMON_COMMANDS.some((command) => command.id === "common.help.checkUpdate")
+      && ribbonHasCommand(WRITER_RIBBON_TABS, "common.help.checkUpdate")
+      && ribbonHasCommand(SHEET_RIBBON_TABS, "common.help.checkUpdate")
+      && ribbonHasCommand(SLIDES_RIBBON_TABS, "common.help.checkUpdate")
+  );
+
   const originalWindow = globalThis.window;
   try {
     let healthCalls = 0;
@@ -91,6 +115,45 @@ export async function runUpdaterUiTests() {
   } finally {
     if (originalWindow === undefined) delete globalThis.window;
     else globalThis.window = originalWindow;
+  }
+
+  const originalWindowForCommand = globalThis.window;
+  const originalDocumentForCommand = globalThis.document;
+  try {
+    let checkCalls = 0;
+    let statusCalls = 0;
+    let manualCheckStarted = false;
+    globalThis.document = undefined;
+    globalThis.window = {
+      pywebview: { api: {
+        async get_update_status() {
+          statusCalls++;
+          return manualCheckStarted
+            ? { current_version: "0.9.25", status: "up-to-date" }
+            : { current_version: "0.9.25", status: "idle" };
+        },
+        async check_for_updates() {
+          checkCalls++;
+          manualCheckStarted = true;
+          return { queued: true, state: { current_version: "0.9.25", status: "checking" } };
+        },
+        async start_update_checks() {}
+      } },
+      addEventListener() {}
+    };
+    const commandApp = { appName: "writer", adapter: { isDirty: false }, shell: { showNotification() {} } };
+    await connectUpdaterUi(commandApp);
+    await globalCommandBus.execute("common.help.checkUpdate");
+    test(
+      "Updater command: handler gọi check_for_updates và poll get_update_status qua bridge",
+      globalCommandBus.hasHandler("common.help.checkUpdate") && checkCalls === 1 && statusCalls >= 2
+    );
+    test("Updater command: hoàn tất khi bridge trả trạng thái mới nhất", manualCheckStarted && statusCalls >= 2);
+  } finally {
+    if (originalWindowForCommand === undefined) delete globalThis.window;
+    else globalThis.window = originalWindowForCommand;
+    if (originalDocumentForCommand === undefined) delete globalThis.document;
+    else globalThis.document = originalDocumentForCommand;
   }
   return results;
 }

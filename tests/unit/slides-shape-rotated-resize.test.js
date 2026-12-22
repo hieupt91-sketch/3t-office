@@ -178,6 +178,47 @@ export async function runSlidesShapeRotatedResizeTests() {
     return { shape, shapeEl };
   };
 
+  const createGroupedCanvas = (shapes) => {
+    const canvas = createTestCanvas();
+    canvas.canvasEl = new FakeDomNode("div");
+    canvas.canvasEl.offsetWidth = 200;
+    canvas.slides[0].groups = [{ id: "g1", parentId: null }];
+    canvas.slides[0].shapes = shapes;
+    return canvas;
+  };
+
+  const simulateGroupResize = (canvas, shape, dir, deltaX, deltaY) => {
+    const shapeEl = new FakeDomNode("div");
+    const handleEl = new FakeDomNode("div");
+    canvas._attachResizeHandle(handleEl, shapeEl, shape, dir);
+    handleEl.listeners["pointerdown"][0]({
+      clientX: 200,
+      clientY: 200,
+      stopPropagation() {},
+      preventDefault() {}
+    });
+    docListeners.pointermove?.[docListeners.pointermove.length - 1]?.({
+      clientX: 200 + deltaX,
+      clientY: 200 + deltaY,
+      shiftKey: false
+    });
+    docListeners.pointerup?.[docListeners.pointerup.length - 1]?.();
+  };
+
+  const simulateGroupRotate = (canvas, shape, start, end, shiftKey = false) => {
+    const shapeEl = new FakeDomNode("div");
+    const handleEl = new FakeDomNode("div");
+    canvas._attachRotateHandle(handleEl, shapeEl, shape);
+    handleEl.listeners["pointerdown"][0]({
+      ...start,
+      stopPropagation() {},
+      preventDefault() {}
+    });
+    docListeners.pointermove?.[docListeners.pointermove.length - 1]?.({ ...end, shiftKey });
+    docListeners.pointerup?.[docListeners.pointerup.length - 1]?.();
+    return { shapeEl, handleEl };
+  };
+
   try {
     // 1. Test hồi quy cho hình không xoay (rotation = undefined)
     test("Hồi quy: Hình không xoay (rotation = undefined) co giãn 8 hướng cho kết quả khớp chuẩn", () => {
@@ -387,6 +428,98 @@ export async function runSlidesShapeRotatedResizeTests() {
       // Redo -> khôi phục kích thước sau kéo
       canvas.redo();
       assert(s.w === afterW && s.h === afterH, `Sau Redo: w=${s.w}, h=${s.h}`);
+    });
+
+    // 10. Group resize: scale and anchor all members from the group bounds.
+    test("Group resize: scale va di chuyen thanh vien theo cung ti le, giu anchor SE", () => {
+      const shapes = [
+        { id: "g1-a", groupId: "g1", type: "rect", x: 100, y: 100, w: 100, h: 100 },
+        { id: "g1-b", groupId: "g1", type: "image", x: 300, y: 200, w: 100, h: 50 }
+      ];
+      const canvas = createGroupedCanvas(shapes);
+      simulateGroupResize(canvas, shapes[0], "se", 60, 30);
+
+      assertClose(shapes[0].x, 100, 0.001, "member A x");
+      assertClose(shapes[0].y, 100, 0.001, "member A y");
+      assertClose(shapes[0].w, 120, 0.001, "member A width");
+      assertClose(shapes[0].h, 120, 0.001, "member A height");
+      assertClose(shapes[1].x, 340, 0.001, "member B x");
+      assertClose(shapes[1].y, 220, 0.001, "member B y");
+      assertClose(shapes[1].w, 120, 0.001, "member B width");
+      assertClose(shapes[1].h, 60, 0.001, "member B height");
+      assert(!docListeners.pointermove?.length && !docListeners.pointerup?.length, "group resize phai go het listener sau pointerup");
+    });
+
+    // 11. Group rotate: rotate centers and member angles around the group center.
+    test("Group rotate: xoay tam va goc cua moi thanh vien quanh tam nhom", () => {
+      const shapes = [
+        { id: "g1-a", groupId: "g1", type: "rect", x: 100, y: 100, w: 100, h: 50 },
+        { id: "g1-b", groupId: "g1", type: "rect", x: 300, y: 200, w: 50, h: 100, rotation: 10 }
+      ];
+      const canvas = createGroupedCanvas(shapes);
+      // Group center = (225, 200); from 12 o'clock to 3 o'clock is +90 degrees.
+      simulateGroupRotate(canvas, shapes[0], { clientX: 325, clientY: 200 }, { clientX: 425, clientY: 300 });
+
+      assertClose(shapes[0].x, 250, 0.001, "rotated member A x");
+      assertClose(shapes[0].y, 100, 0.001, "rotated member A y");
+      assertClose(shapes[0].rotation, 90, 0.001, "rotated member A angle");
+      assertClose(shapes[1].x, 150, 0.001, "rotated member B x");
+      assertClose(shapes[1].y, 250, 0.001, "rotated member B y");
+      assertClose(shapes[1].rotation, 100, 0.001, "rotated member B angle");
+      assert(!docListeners.pointermove?.length && !docListeners.pointerup?.length, "group rotate phai go het listener sau pointerup");
+    });
+
+    // 12. Pointer angle wrap: crossing -pi/pi must take the short rotation path.
+    test("Group rotate: qua bien -180/180 do delta ngan, khong xoay gan 360 do", () => {
+      const shapes = [
+        { id: "g1-a", groupId: "g1", type: "rect", x: 100, y: 100, w: 100, h: 50 },
+        { id: "g1-b", groupId: "g1", type: "rect", x: 300, y: 200, w: 50, h: 100 }
+      ];
+      const canvas = createGroupedCanvas(shapes);
+      const centerX = 225;
+      const centerY = 200;
+      const radius = 100;
+      const point = (degrees) => {
+        const radians = degrees * Math.PI / 180;
+        return {
+          clientX: 100 + centerX + radius * Math.cos(radians),
+          clientY: 100 + centerY + radius * Math.sin(radians)
+        };
+      };
+      simulateGroupRotate(canvas, shapes[0], point(179), point(181));
+
+      assert(Math.abs(shapes[0].rotation || 0) <= 3, `delta wrap phai gan 2 do, nhan ${shapes[0].rotation}`);
+      assert(Math.abs(shapes[1].rotation || 0) <= 3, `delta wrap phai ap dung cho moi member, nhan ${shapes[1].rotation}`);
+    });
+
+    // 13. Đường kiểm thử độc lập pointer-capture: resize đăng ký trên document và dọn listener sau mỗi lần kéo.
+    test("Pointer-independent: nhả kéo dọn listener và lần kéo thứ hai vẫn resize được", () => {
+      const canvas = createTestCanvas();
+      const shapeEl = new FakeDomNode("div");
+      const handleEl = new FakeDomNode("div");
+      const shape = { id: "s-second-drag", type: "rect", x: 100, y: 100, w: 160, h: 100 };
+      canvas._attachResizeHandle(handleEl, shapeEl, shape, "se");
+
+      const pointerDown = (x, y) => handleEl.listeners.pointerdown[0]({
+        clientX: x,
+        clientY: y,
+        stopPropagation() {},
+        preventDefault() {}
+      });
+      const pointerUp = () => docListeners.pointerup?.[0]?.();
+
+      pointerDown(200, 200);
+      assert(docListeners.pointermove?.length === 1 && docListeners.pointerup?.length === 1, "pointerdown phải gắn đúng một cặp listener document");
+      pointerUp();
+      assert(!docListeners.pointermove?.length && !docListeners.pointerup?.length, "pointerup phải gỡ listener kể cả khi chưa đủ ngưỡng di chuyển");
+
+      pointerDown(200, 200);
+      const move = docListeners.pointermove?.[0];
+      assert(typeof move === "function", "Lần kéo thứ hai phải đăng ký lại pointermove");
+      move({ clientX: 230, clientY: 220, shiftKey: false });
+      assert(shape.w === 190 && shape.h === 120, `Lần kéo thứ hai phải resize đúng, nhận w=${shape.w}, h=${shape.h}`);
+      pointerUp();
+      assert(!docListeners.pointermove?.length && !docListeners.pointerup?.length, "pointerup lần hai phải dọn sạch listener, không để kéo sau bị kẹt");
     });
   } finally {
     globalThis.document = oldDoc;

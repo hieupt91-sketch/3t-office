@@ -4,6 +4,7 @@
  */
 
 import { t } from "../../platform/i18n/i18n.js";
+import { WRITER_LIST_GALLERY } from "./writer-list-gallery.js";
 
 export const WRITER_RIBBON_TABS = [
   {
@@ -120,8 +121,8 @@ export const WRITER_RIBBON_TABS = [
                   { type: "button", commandId: "writer.text.changeCase", iconOnly: true },
                   { type: "button", commandId: "writer.format.textEffects", iconOnly: true },
                   { type: "button", commandId: "writer.text.clearFormat", iconOnly: true },
-                  { type: "button", commandId: "writer.color.highlight", iconOnly: true },
-                  { type: "button", commandId: "writer.color.text", iconOnly: true }
+                  { type: "splitButton", commandId: "writer.color.highlight", iconOnly: true, defaultColor: "yellow", mode: "highlight" },
+                  { type: "splitButton", commandId: "writer.color.text", iconOnly: true, defaultColor: "#dc2626" }
                 ]
               }
             ]
@@ -141,8 +142,24 @@ export const WRITER_RIBBON_TABS = [
               {
                 type: "row",
                 items: [
-                  { type: "button", commandId: "writer.list.bullet", iconOnly: true },
-                  { type: "button", commandId: "writer.list.numbered", iconOnly: true },
+                  {
+                    type: "dropdown",
+                    id: "writer.list.bullet",
+                    commandId: "writer.list.bullet",
+                    icon: "listBullet",
+                    iconOnly: true,
+                    ariaLabel: "Thư viện dấu đầu dòng",
+                    items: WRITER_LIST_GALLERY.bullet
+                  },
+                  {
+                    type: "dropdown",
+                    id: "writer.list.numbered",
+                    commandId: "writer.list.numbered",
+                    icon: "listNumber",
+                    iconOnly: true,
+                    ariaLabel: "Thư viện đánh số",
+                    items: WRITER_LIST_GALLERY.numbering
+                  },
                   {
                     type: "dropdown",
                     id: "writer.para.multilevelList",
@@ -1110,6 +1127,7 @@ export const WRITER_RIBBON_TABS = [
         labelKey: "writerRibbon.group.help",
         items: [
           { type: "button", commandId: "writer.help.open", isLarge: true },
+          { type: "button", commandId: "common.help.checkUpdate", isLarge: true },
           { type: "about-button", isLarge: true, label: "Giới thiệu" }
         ]
       }

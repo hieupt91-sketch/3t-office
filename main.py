@@ -328,6 +328,102 @@ _DOCUMENT_SEQUENCE_LOCK = threading.Lock()
 _INSTANCE_LAUNCH_QUEUE: queue.Queue[tuple[dict[str, object], threading.Event]] = queue.Queue()
 _INSTANCE_DISPATCH_READY = threading.Event()
 _INSTANCE_DISPATCH_STOP = threading.Event()
+# Monotonic timestamp of when this process began owning the single-instance
+# endpoint, used to bound how long a still-starting owner may optimistically
+# accept relaunch requests. Past the grace window a startup that never reached
+# the GUI loop is treated as hung, so a relaunch can take over instead of being
+# black-holed (fixes "tắt hẳn mở lại không được" when the first launch froze).
+_INSTANCE_STARTUP_MONOTONIC: float | None = None
+try:
+    _INSTANCE_STARTUP_GRACE_SECONDS = max(
+        5.0, float(os.environ.get("VNO_INSTANCE_STARTUP_GRACE_SECONDS", "30"))
+    )
+except (TypeError, ValueError):
+    _INSTANCE_STARTUP_GRACE_SECONDS = 30.0
+
+# Seconds to wait for pywebview's GUI loop to come up before treating the launch as
+# stalled and surfacing a native note (0 disables the watchdog). Deliberately generous
+# so a genuinely slow-but-working cold start does not trip it; it only informs, never
+# kills webview.start (the GUI loop owns the main thread, so forcing it dead is unsafe).
+try:
+    _STARTUP_WATCHDOG_SECONDS = max(
+        0.0, float(os.environ.get("VNO_STARTUP_WATCHDOG_SECONDS", "60"))
+    )
+except (TypeError, ValueError):
+    _STARTUP_WATCHDOG_SECONDS = 60.0
+
+
+def _instance_startup_grace_expired() -> bool:
+    """True once a not-yet-ready owner has been starting longer than the grace window."""
+    start = _INSTANCE_STARTUP_MONOTONIC
+    if start is None:
+        return False
+    return (time.monotonic() - start) >= _INSTANCE_STARTUP_GRACE_SECONDS
+
+
+def _run_gui_loop_watchdog(ready_event, timeout, on_timeout) -> bool:
+    """Wait for the GUI loop readiness event; call on_timeout once if it never arrives.
+
+    Returns True when the launch stalled (on_timeout fired), False when the GUI loop
+    came up within the window or the watchdog was disabled (timeout <= 0). Runs on a
+    daemon thread; never raises so it cannot take down startup.
+    """
+    if timeout <= 0:
+        return False
+    if ready_event.wait(timeout):
+        return False
+    try:
+        on_timeout()
+    except Exception:
+        pass
+    return True
+
+
+def _notify_startup_stall(app_kind, timeout) -> None:
+    """Turn a silent "process alive but no window" stall into a visible native note.
+
+    Windows-only, best-effort: never raises and never exits the process. Shown from the
+    watchdog daemon thread, so the modal box blocks only that thread, not the GUI loop.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        title = "3T Office"
+        text = (
+            "3T Office đang mất nhiều thời gian hơn bình thường để mở cửa sổ "
+            f"(đã chờ khoảng {int(timeout)} giây).\n\n"
+            "Nguyên nhân thường gặp: Microsoft Edge WebView2 khởi tạo lần đầu hơi lâu, "
+            "hoặc đang tranh tài nguyên với trình duyệt đang mở.\n\n"
+            "Bạn có thể chờ thêm một lát; nếu cửa sổ vẫn không hiện, hãy đóng ứng dụng "
+            "rồi mở lại. Nếu vẫn không mở được, hãy cài lại Microsoft Edge WebView2 Runtime."
+        )
+        # MB_ICONINFORMATION (0x40) | MB_SETFOREGROUND (0x10000)
+        ctypes.windll.user32.MessageBoxW(0, text, title, 0x40 | 0x10000)
+    except Exception:
+        pass
+
+
+def _arm_gui_loop_watchdog(app_kind):
+    """Start the GUI-loop stall watchdog on a daemon thread. Returns the thread or None."""
+    timeout = _STARTUP_WATCHDOG_SECONDS
+    if timeout <= 0:
+        return None
+
+    def _on_timeout():
+        _startup_trace("gui_loop_watchdog_timeout", app=app_kind, waited_s=timeout)
+        _notify_startup_stall(app_kind, timeout)
+
+    try:
+        thread = threading.Thread(
+            target=_run_gui_loop_watchdog,
+            args=(_INSTANCE_DISPATCH_READY, timeout, _on_timeout),
+            name="gui-loop-watchdog",
+            daemon=True,
+        )
+        thread.start()
+        return thread
+    except Exception:
+        return None
 
 
 def _load_update_config() -> dict[str, object]:
@@ -1335,6 +1431,8 @@ class _PersistentSofficeManager:
             worker = self._ensure_locked(kind, printer_access=printer_access)
             try:
                 timeout = 300 if operation == "print_pdf" else 180
+                # Keep print workers warm. Stopping the helper after every print
+                # invalidated the next request's binary URP bridge.
                 return worker.operation(operation, payload, timeout=timeout)
             except (_PersistentSofficeConversionError, _PersistentSofficeTransportError) as first_error:
                 self._stop_locked()
@@ -1352,12 +1450,6 @@ class _PersistentSofficeManager:
                         f"Không thể tiếp tục xử lý tài liệu. "
                         f"Hãy thử lại hoặc khởi động lại 3T Office."
                     ) from retry_error
-            finally:
-                if operation == "print_pdf" and self._worker is worker:
-                    # Some print drivers tear down LibreOffice's UNO bridge after the job.
-                    # A fresh helper is cheap compared with risking a second/spurious print.
-                    self._stop_locked()
-
     def shutdown(self) -> None:
         self._shutdown_requested.set()
         # Wait briefly for an in-progress prepare/conversion to publish its
@@ -3434,6 +3526,12 @@ def _queue_single_instance_request(request: dict[str, object]) -> bool:
     """Queue a path-only launch request for a fresh, independent app window."""
     if _INSTANCE_DISPATCH_STOP.is_set():
         raise RuntimeError("The application is shutting down.")
+    # A startup that froze before the GUI loop came up (e.g. WebView2/soffice
+    # wedged) would otherwise keep answering "accepted" forever and swallow
+    # every relaunch. Once the grace window has passed, stop pretending to
+    # accept so the launcher falls through to take_over_unresponsive.
+    if not _INSTANCE_DISPATCH_READY.is_set() and _instance_startup_grace_expired():
+        return False
     completion = threading.Event()
     _INSTANCE_LAUNCH_QUEUE.put_nowait((request, completion))
     # During startup, accept into the queue immediately. Once the GUI loop is
@@ -3450,7 +3548,10 @@ def _ping_single_instance_router() -> bool:
     if _INSTANCE_DISPATCH_STOP.is_set():
         return False
     if not _INSTANCE_DISPATCH_READY.is_set():
-        return True
+        # A still-starting owner answers "alive" only within the grace window.
+        # Past it the frozen startup is reported unresponsive so a relaunch can
+        # take over the endpoint instead of trusting a dead instance.
+        return not _instance_startup_grace_expired()
     completion = threading.Event()
     request: dict[str, object] = {"action": "ping"}
     _INSTANCE_LAUNCH_QUEUE.put_nowait((request, completion))
@@ -3742,6 +3843,10 @@ class VnOfficeApi:
 
     def __init__(self, app_kind: str | None = None, initial_file: str | None = None, server_port: int | None = None):
         self._app_kind = app_kind
+        self._input_watchdog_state = None
+        if app_kind == "sheet" and os.environ.get("VNO_INPUT_WATCHDOG") == "1":
+            self._input_watchdog_state = {"last": None, "event": None, "reported": False, "lock": threading.Lock(), "stopped": False}
+            threading.Thread(target=self._input_watchdog_loop, daemon=True, name="vno-input-watchdog").start()
         self._initial_file = initial_file
         self._server_port = server_port
         self._window_uid: str | None = None
@@ -3773,6 +3878,43 @@ class VnOfficeApi:
             self._autorecover_store = None
         self._autorecover_session_closed = False
 
+    def _input_watchdog_write(self, record):
+        try:
+            path = _user_data_dir() / "updates" / "sheet-input-watchdog.log"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps(record, ensure_ascii=False, default=str)
+            with self._input_watchdog_state["lock"]:
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(line + "\n")
+            print("[VNO Input Watchdog] " + line, flush=True)
+        except OSError as exc:
+            print(f"[VNO Input Watchdog] log error: {exc}", file=sys.stderr, flush=True)
+
+    def _input_watchdog_loop(self):
+        while True:
+            time.sleep(0.1)
+            state = self._input_watchdog_state
+            if state["stopped"]:
+                return
+            if state["last"] is None:
+                continue
+            age = time.monotonic() - state["last"]
+            if age > 0.4 and not state["reported"]:
+                state["reported"] = True
+                self._input_watchdog_write({"kind": "heartbeat_missing", "elapsed_ms": round(age * 1000), "last_event": state["event"], "timestamp": time.time()})
+
+    def report_input_watchdog(self, record):
+        state = self._input_watchdog_state
+        if state is None or not isinstance(record, dict):
+            return False
+        state["last"] = time.monotonic()
+        state["reported"] = False
+        if record.get("event"):
+            state["event"] = record["event"]
+        if record.get("kind") != "heartbeat":
+            self._input_watchdog_write(record)
+        return True
+
     def _get_print_pipeline(self):
         if self._print_pipeline is not None:
             return self._print_pipeline
@@ -3792,6 +3934,13 @@ class VnOfficeApi:
                         pdf_path=pdf_path,
                         page_index=page_index,
                         output_path=output_path,
+                    ),
+                    render_pages=lambda kind, pdf_path, page_indices, output_dir: _PERSISTENT_SOFFICE.operation(
+                        kind,
+                        "render_pdf_pages",
+                        pdf_path=pdf_path,
+                        page_indices=page_indices,
+                        output_dir=output_dir,
                     ),
                     print_pdf=_print_pdf_job,
                 )
@@ -4639,9 +4788,13 @@ class VnOfficeApi:
         self, app_kind, content, suggested_name="TaiLieu", source_path=None,
         use_office=True, print_options=None,
     ):
+        pipeline = self._get_print_pipeline()
+        prepare = pipeline.submit_prepare
+        if os.environ.get("VNO_PRINT_ASYNC", "1").strip().lower() in {"0", "false", "off", "no"}:
+            prepare = pipeline.prepare
         return self._invoke_reported_api(
             "prepare_print_document",
-            self._get_print_pipeline().prepare,
+            prepare,
             app_kind,
             content,
             suggested_name,
@@ -4655,9 +4808,18 @@ class VnOfficeApi:
 
     def get_print_preview_page(self, session_id, page_number):
         try:
-            return self._get_print_pipeline().preview_page(session_id, page_number)
+            pipeline = self._get_print_pipeline()
+            if os.environ.get("VNO_PRINT_ASYNC", "1").strip().lower() in {"0", "false", "off", "no"}:
+                return pipeline.preview_page(session_id, page_number)
+            return pipeline.submit_preview(session_id, page_number)
         except Exception as exc:
             return {"status": "error", "message": f"Không tải được trang xem trước. Hãy đóng hộp thoại In và thử lại."}
+
+    def get_print_job_status(self, job_id):
+        try:
+            return self._get_print_pipeline().job_status(job_id)
+        except Exception:
+            return {"status": "error", "message": "Không đọc được tiến độ tác vụ in."}
 
     def get_installed_printers(self):
         return _get_print_pipeline_module().list_installed_printers()
@@ -6095,6 +6257,8 @@ def _register_app_window(api: VnOfficeApi, window) -> None:
                 return
             close_finalized = True
         _startup_trace("window_close_cleanup_started", app=api._app_kind)
+        if getattr(api, "_input_watchdog_state", None) is not None:
+            api._input_watchdog_state["stopped"] = True
         try:
             api.close_autorecover_session()
         except Exception as exc:
@@ -6195,6 +6359,8 @@ def build_launch_url(
         query["perfDebug"] = "1"
     if os.environ.get("VNO_WRITER_VERIFY") == "1":
         query["writerVerify"] = "1"
+    if app_kind == "sheet" and os.environ.get("VNO_INPUT_WATCHDOG") == "1":
+        query["inputWatchdog"] = "1"
     if app_kind == "sheet" and _view_first_enabled():
         query["viewFirst"] = "1"
     return f"http://localhost:{port}/?{urlencode(query)}"
@@ -6447,6 +6613,8 @@ def main(argv: list[str] | None = None):
 
     instance_server = None
     if app_kind in VALID_APP_KINDS:
+        global _INSTANCE_STARTUP_MONOTONIC
+        _INSTANCE_STARTUP_MONOTONIC = time.monotonic()
         _INSTANCE_DISPATCH_READY.clear()
         _INSTANCE_DISPATCH_STOP.clear()
         request_id = _EARLY_SINGLE_INSTANCE_REQUEST_ID or uuid.uuid4().hex
@@ -6607,6 +6775,14 @@ def main(argv: list[str] | None = None):
     except Exception:
         pass
 
+    def on_gui_loop_entered(*_args):
+        # Fires once pywebview's GUI loop is live. Tracing the transition pins
+        # whether a "load đơ" freeze is stuck inside webview.start (WebView2 cold
+        # init / runtime contention) — the one main-thread step before this with
+        # no timeout — or after the loop came up.
+        _startup_trace("pywebview_gui_loop_entered", app=app_kind)
+        _INSTANCE_DISPATCH_READY.set()
+
     try:
         cdp_webview_gui = None
         if (os.environ.get("VNO_CDP_PLATFORM") == "darwin"
@@ -6615,8 +6791,10 @@ def main(argv: list[str] | None = None):
             # Test-only backend selection. Production does not set this variable and
             # continues to use pywebview's normal platform backend selection.
             cdp_webview_gui = os.environ["VNO_CDP_WEBVIEW_GUI"]
+        _arm_gui_loop_watchdog(app_kind)
+        _startup_trace("pywebview_start_calling", app=app_kind)
         webview.start(
-            lambda: _INSTANCE_DISPATCH_READY.set(),
+            on_gui_loop_entered,
             gui=cdp_webview_gui,
             debug=os.environ.get("VNO_PERF_DEBUG") == "1",
             icon=app_icon,

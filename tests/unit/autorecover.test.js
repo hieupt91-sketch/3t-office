@@ -280,5 +280,23 @@ export async function runAutoRecoverTests() {
     assert(bridge.deletedSnapshots.includes("old-session/old-doc"), "Lưu thành công phải xóa bản cũ.");
   });
 
+  await test("AutoRecover: hộp Khôi phục chỉ liệt kê bản của ĐÚNG ứng dụng đang mở", async () => {
+    const bridge = createBridge();
+    const manager = new AutoRecoverManager({ bridge, timers: new FakeTimers(), idleScheduler: () => () => {}, documentRef: null });
+    await manager.register({ appKind: "sheet", adapter: { isDirty: false }, shell: {}, serialize: () => "<fods/>", restore: () => true });
+    manager.leftovers = [
+      { snapshot_id: "s/1", app_kind: "writer", title: "Doc chưa lưu.docx" },
+      { snapshot_id: "s/2", app_kind: "sheet", title: "Sheet chưa lưu.xlsx" },
+      { snapshot_id: "s/3", app_kind: "slides", title: "Slide chưa lưu.pptx" },
+      { snapshot_id: "s/4", app_kind: "sheet", title: "Sheet khác.xlsx" }
+    ];
+    const forApp = manager._leftoversForCurrentApp();
+    assert(forApp.length === 2 && forApp.every((it) => it.app_kind === "sheet"),
+      `Sheet chỉ được thấy bản của Sheet, nhận ${JSON.stringify(forApp.map((it) => it.app_kind))}`);
+    // Không có bản nào của app hiện tại thì không mở hộp thoại (tránh mời khôi phục nhầm app).
+    manager.leftovers = [{ snapshot_id: "s/1", app_kind: "writer", title: "Doc chưa lưu.docx" }];
+    assert((await manager.showStartupRecovery()) === false, "Chỉ còn bản app khác thì KHÔNG hiện hộp Khôi phục.");
+  });
+
   return results;
 }

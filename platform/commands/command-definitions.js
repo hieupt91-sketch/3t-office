@@ -58,6 +58,7 @@ export const COMMON_COMMANDS = [
   { id: "common.macro.manager", category: "macro", label: "Xem Macro", icon: "macroManager", tooltip: "Xem, chạy, đổi tên hoặc xóa các Macro đã ghi (Alt+F8)", shortcut: "Alt+F8" },
 
   // Trợ giúp & Giới thiệu (Help & About)
+  { id: "common.help.checkUpdate", category: "help", label: "Kiểm tra bản cập nhật", icon: "refreshTable", tooltip: "Kiểm tra xem có phiên bản 3T Office mới hơn không" },
   { id: "common.help.about", category: "help", label: "Giới thiệu 3T Office", icon: "help", tooltip: "Xem thông tin phiên bản, bản quyền và giấy phép nguồn mở 3T Office" }
 ];
 
@@ -146,6 +147,7 @@ export const WRITER_COMMANDS = [
   { id: "writer.para.firstLineIndent", category: "paragraph", label: "Thụt đầu dòng", icon: "indentInc", tooltip: "Đặt khoảng thụt của dòng đầu đoạn văn" },
   { id: "writer.list.bullet", category: "paragraph", label: "Dấu đầu dòng", shortcut: "Ctrl+Shift+L", icon: "listBullet", tooltip: "Tạo danh sách dấu chấm tròn (Ctrl+Shift+L)", isToggle: true },
   { id: "writer.list.numbered", category: "paragraph", label: "Đánh số", icon: "listNumber", tooltip: "Tạo danh sách đánh số thứ tự", isToggle: true },
+  { id: "writer.list.none", category: "paragraph", label: "Không", icon: "clearFormat", tooltip: "Bỏ dấu đầu dòng và đánh số khỏi đoạn đang chọn" },
   { id: "writer.list.restartNumbering", category: "paragraph", label: "Đánh số lại từ 1", icon: "listNumber", tooltip: "Bắt đầu lại việc đánh số thứ tự từ 1" },
   { id: "writer.list.continueNumbering", category: "paragraph", label: "Tiếp tục đánh số", icon: "listNumber", tooltip: "Tiếp tục đánh số từ danh sách trước đó" },
   { id: "writer.para.multilevelList", category: "paragraph", label: "Danh sách đa cấp", icon: "listMultilevel", tooltip: "Danh sách nhiều cấp (1. / 1.1. / 1.1.1., 1. / a. / i., Điều / Khoản / Điểm)" },
@@ -212,8 +214,8 @@ export const WRITER_COMMANDS = [
   { id: "writer.insert.removeCoverPage", category: "insert", label: "Gỡ trang bìa", icon: "removeCoverPage", tooltip: "Xóa trang bìa và ngắt trang kèm theo khỏi tài liệu" },
   { id: "writer.page.break", category: "insert", label: "Ngắt trang", shortcut: "Ctrl+Enter", icon: "pageBreak", tooltip: "Ngắt sang trang mới (Ctrl+Enter)" },
   { id: "writer.page.blank", category: "insert", label: "Trang trắng", icon: "pageBreak", tooltip: "Chèn một trang trắng hoàn toàn tại vị trí con trỏ" },
-  { id: "writer.header.insert", category: "insert", label: "Đầu trang", icon: "header", tooltip: "Chèn tiêu đề đầu trang (Header)" },
-  { id: "writer.footer.insert", category: "insert", label: "Chân trang", icon: "footer", tooltip: "Chèn tiêu đề chân trang (Footer)" },
+  { id: "writer.header.insert", category: "insert", label: "Đầu trang", icon: "header", tooltip: "Mở thư viện mẫu Đầu trang để chèn và soạn tiếp" },
+  { id: "writer.footer.insert", category: "insert", label: "Chân trang", icon: "footer", tooltip: "Mở thư viện mẫu Chân trang để chèn và soạn tiếp" },
   { id: "writer.insert.textbox", category: "insert", label: "Hộp văn bản", icon: "textBox", tooltip: "Chèn khung văn bản độc lập, kéo-thả được" },
   { id: "writer.insert.wordart", category: "insert", label: "Chữ nghệ thuật", icon: "wordArt", tooltip: "Chèn chữ nghệ thuật với viền, đổ bóng hoặc gradient tại vị trí con trỏ" },
   { id: "writer.format.dropCap", category: "insert", label: "Chữ đầu đoạn", icon: "dropCap", tooltip: "Phóng to chữ cái đầu đoạn văn (Drop Cap)" },
@@ -543,7 +545,7 @@ export const SHEET_COMMANDS = [
   { id: "sheet.sheet.hide", category: "format", label: "Ẩn trang tính", icon: "hideRow", tooltip: "Ẩn trang tính hiện tại khỏi các tab đang hiển thị" },
   { id: "sheet.sheet.unhide", category: "format", label: "Hiện trang tính...", icon: "unhideRow", tooltip: "Chọn và hiện lại một trang tính đang ẩn" },
   { id: "sheet.sheet.protect", category: "format", label: "Bảo vệ trang tính...", icon: "protectSheet", tooltip: "Khóa sửa ô, định dạng và xóa hàng/cột trên trang tính hiện tại (khóa giao diện, không phải bảo mật thật)" },
-  { id: "sheet.workbook.protect", category: "review", label: "Bảo vệ workbook...", icon: "protectWorkbook", tooltip: "Khóa cấu trúc workbook: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô (khóa giao diện, không phải bảo mật thật)" },
+  { id: "sheet.workbook.protect", category: "review", label: "Bảo vệ sổ làm việc...", icon: "protectWorkbook", tooltip: "Khóa cấu trúc sổ làm việc: không thêm, xóa, đổi tên, di chuyển hay sao chép trang tính. Không khóa nội dung ô (khóa giao diện, không phải bảo mật thật)" },
   { id: "sheet.cells.format", category: "format", label: "Định dạng ô", icon: "formatCells", tooltip: "Đổi kích thước hàng cột, ẩn hiện và bảo vệ trang tính" },
   { id: "sheet.chart.insert", category: "insert", label: "Biểu đồ", icon: "chart", tooltip: "Chèn biểu đồ phân tích dữ liệu" },
   { id: "sheet.chart.pivotChart", category: "insert", label: "Biểu đồ Pivot", icon: "pivotChart", tooltip: "Chèn biểu đồ Cột hoặc Tròn liên kết với dữ liệu Pivot đã tổng hợp" },

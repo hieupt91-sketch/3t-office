@@ -98,6 +98,135 @@ def _empty_row(row_xml: str) -> str:
     return opening[:-1] + "/>"
 
 
+def _iter_frame_blocks(xml: str):
+    """Yield every complete top-level `<draw:frame>…</draw:frame>` block of `xml`.
+
+    Depth counting on `<draw:frame>`/`</draw:frame>` only, so an embedded
+    `<office:document>` (a chart's or OLE object's own `<table:table>`/
+    `<table:table-row>`) and nested/grouped frames are spanned correctly. A
+    self-closing `<draw:frame/>` at depth 0 yields nothing (no chart to carry).
+    """
+    i = 0
+    n = len(xml)
+    opener = "<draw:frame"
+    closer = "</draw:frame"
+    while True:
+        start = xml.find(opener, i)
+        if start < 0:
+            return
+        boundary = start + len(opener)
+        if boundary < n and xml[boundary] not in " \t\r\n>/":
+            i = start + 1
+            continue
+        depth = 0
+        j = start
+        end = -1
+        while j < n:
+            lt = xml.find("<", j)
+            if lt < 0:
+                break
+            if xml.startswith(opener, lt) and (
+                lt + len(opener) >= n or xml[lt + len(opener)] in " \t\r\n>/"
+            ):
+                gt = xml.find(">", lt)
+                if gt < 0:
+                    break
+                if xml[gt - 1] == "/":
+                    if depth == 0:
+                        end = -1  # self-closing frame: nothing to span
+                        j = gt + 1
+                        break
+                else:
+                    depth += 1
+                j = gt + 1
+            elif xml.startswith(closer, lt) and (
+                lt + len(closer) >= n or xml[lt + len(closer)] in " \t\r\n>"
+            ):
+                gt = xml.find(">", lt)
+                if gt < 0:
+                    break
+                depth -= 1
+                j = gt + 1
+                if depth == 0:
+                    end = j
+                    break
+            else:
+                j = lt + 1
+        if end < 0:
+            i = j if j > start else start + 1
+            continue
+        yield xml[start:end]
+        i = end
+
+
+def _extract_chart_frames(table_xml: str) -> str:
+    """Return the chart `<draw:frame>…</draw:frame>` blocks of a sheet table.
+
+    The open payload keeps only stripped (empty) rows in support_xml; a chart is a
+    `<draw:frame><draw:object>` anchored inside a cell, and such a frame embeds a
+    whole `<office:document>` spreadsheet whose own `<table:table>`/`<table:table-row>`
+    tags make the (non-recursive) splitters mis-cut the host row, shredding the
+    frame out of support_xml. Images are rebuilt from the rows stream, but charts
+    are ONLY ever read back from support_xml (sheet-adapter _attachImportedCharts),
+    so losing the frame drops the chart on open (not rendered) and on save (no model
+    chart to re-emit). Keep only frames carrying a `<chart:chart>` — exactly what
+    _attachImportedCharts can import. (Non-chart OLE/text-box/shape frames are a
+    separate case: the Sheet model has no shape/OLE import, so re-inserting them
+    would be inert — intentionally out of scope.)
+    """
+    return "".join(b for b in _iter_frame_blocks(table_xml) if "<chart:chart" in b)
+
+
+def _chart_frame_signature(frame: str) -> str:
+    """Stable identity for a chart frame: the series value ranges + categories.
+
+    Matches how _attachImportedCharts dedupes a chart (by its source range union),
+    so a frame still intact in support and the same frame read from the source FODS
+    collapse to one signature. Falls back to draw:name when a chart has no explicit
+    series range.
+    """
+    vals = re.findall(r'chart:values-cell-range-address\s*=\s*(["\'])(.*?)\1', frame, re.IGNORECASE)
+    cats = re.findall(r'table:cell-range-address\s*=\s*(["\'])(.*?)\1', frame, re.IGNORECASE)
+    parts = sorted(v for _q, v in vals) + sorted(v for _q, v in cats)
+    if parts:
+        return "|".join(parts)
+    name = re.search(r'draw:name\s*=\s*(["\'])(.*?)\1', frame, re.IGNORECASE)
+    return name.group(2) if name else frame[:200]
+
+
+def _support_with_chart_frames(support_xml: str, source_fods: str) -> str:
+    """Idempotently restore chart frames the row/table splitters shredded out of support.
+
+    On the real open path soffice emits a FODS whose chart `<draw:frame>` is anchored
+    inside a `<table:table-cell>`; the non-recursive row/table splitters mis-cut on the
+    `<table:table>`/`<table:table-row>` of the chart's embedded spreadsheet, so the
+    frame never reaches support_xml and the chart drops on open (not rendered) and on
+    save (no model chart to re-emit). Restore from the pristine source FODS.
+
+    Idempotent: a chart already intact in support_xml (e.g. a `<table:shapes>`-anchored
+    frame the splitters left alone) is matched by signature and skipped, so the chart is
+    never inserted twice. _attachImportedCharts keys a chart to its sheet by the series
+    source range (not frame location), so one document-level insertion is enough.
+    """
+    source_frames = [b for b in _iter_frame_blocks(source_fods) if "<chart:chart" in b]
+    if not source_frames:
+        return support_xml
+    present = {
+        _chart_frame_signature(b)
+        for b in _iter_frame_blocks(support_xml)
+        if "<chart:chart" in b
+    }
+    missing = [f for f in source_frames if _chart_frame_signature(f) not in present]
+    if not missing:
+        return support_xml
+    frames = "".join(missing)
+    for anchor in ("</office:spreadsheet>", "</office:body>", "</office:document-content>", "</office:document>"):
+        at = support_xml.rfind(anchor)
+        if at >= 0:
+            return support_xml[:at] + frames + support_xml[at:]
+    return support_xml + frames
+
+
 def _cell_parts_with_xf(row_xml, targets, patcher):
     pieces, cursor, column = [], 0, 1
     sorted_columns, target_index = sorted(targets), 0
@@ -374,6 +503,7 @@ def build_sheet_open_payload_legacy(xlsx_bytes: bytes, fods_xml: str, patcher) -
     support_parts.append(tail)
     final_fods = "".join(output_parts)
     support_xml = "".join(support_parts)
+    support_xml = _support_with_chart_frames(support_xml, clean)
     if by_sheet and not re.search(r"xmlns:vno\s*=", final_fods, re.IGNORECASE):
         match = patcher._OFFICE_DOCUMENT_OPEN_RE.search(final_fods)
         if match:

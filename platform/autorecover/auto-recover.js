@@ -394,11 +394,27 @@ export class AutoRecoverManager {
     return this.leftovers;
   }
 
+  /**
+   * Bản khôi phục của ĐÚNG ứng dụng đang mở.
+   *
+   * Trên bản desktop mỗi ứng dụng (Doc/Sheet/Slide) là một cửa sổ/tiến trình riêng, không có
+   * `onSwitchApp` để nhảy qua lại. Nếu hộp Khôi phục liệt kê cả bản của app khác thì bấm Khôi phục
+   * sẽ kẹt ở nhánh "hãy mở đúng ứng dụng" — giống Word chỉ khôi phục tài liệu Word, Excel chỉ
+   * khôi phục bảng tính. Vì vậy chỉ hiển thị bản trùng `appKind` hiện tại.
+   */
+  _leftoversForCurrentApp() {
+    const appKind = this.context?.appKind;
+    if (!appKind) return [];
+    return this.leftovers.filter((item) => item.app_kind === appKind);
+  }
+
   async showStartupRecovery() {
     await this._loadLeftovers();
-    if (!this.leftovers.length || !this.context) return false;
+    if (!this.context) return false;
+    const items = this._leftoversForCurrentApp();
+    if (!items.length) return false;
     this.dialog = new RecoveryDialog({
-      items: this.leftovers,
+      items,
       onRecover: (id) => this.recoverSnapshot(id),
       onDelete: (id) => this.deleteSnapshot(id)
     });
@@ -407,7 +423,7 @@ export class AutoRecoverManager {
 
   async showRecoveryDialog() {
     await this._loadLeftovers();
-    if (!this.leftovers.length) {
+    if (!this._leftoversForCurrentApp().length) {
       this._setHelpStatus("Không có bản khôi phục từ phiên trước.");
       return false;
     }

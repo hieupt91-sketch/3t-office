@@ -80,6 +80,13 @@ public final class WordStory {
         container.elements.filter { WordText.isW($0) && $0.localName == "tbl" }.map { Table(story: self, element: $0) }
     }
 
+    /// Mọi đoạn văn trong hộp văn bản (cả VML lẫn DrawingML), theo thứ tự tài liệu.
+    /// Không gồm trong `paragraphs` — cùng tập đoạn mà `replaceText` duyệt thêm
+    /// sau đoạn body, nên sửa qua story sẽ đồng bộ cả hai bản của một hộp.
+    public var textboxParagraphs: [Paragraph] {
+        container.descendants(NS.w, "txbxContent").flatMap { $0.descendants(NS.w, "p") }.map { Paragraph(story: self, element: $0) }
+    }
+
     public var text: String { paragraphs.map(\.text).joined(separator: "\n") }
 
     @discardableResult

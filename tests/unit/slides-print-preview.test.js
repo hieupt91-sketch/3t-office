@@ -227,6 +227,16 @@ export async function runSlidesPrintPreviewTests() {
       assert(fakeDoc.body.querySelector(".vno-slides-print-preview-overlay") === null, "Overlay phải bị gỡ khỏi DOM sau khi đóng");
     });
 
+    await test("_syncSlidesPrintOnlyDom: print-only DOM giữ nội dung slide thật", () => {
+      const canvas = createController();
+      fourSlideDeck(canvas);
+      const source = canvas._syncSlidesPrintOnlyDom();
+      const pages = source?.container?.querySelectorAll(".vno-slides-print-page") || [];
+      assert(pages.length === 3, `Print-only Slides phải có 3 trang không ẩn, nhận ${pages.length}`);
+      const text = source.container.textContent;
+      assert(text.includes("Mở đầu") && text.includes("Nội dung chính") && !text.includes("Trang ẩn"), "Print-only Slides phải chứa đúng nội dung deck thật");
+    });
+
     await test("openPrintPreview: điều hướng Trang sau bỏ qua đúng trang ẩn, hiển thị trang kế tiếp thật", async () => {
       const canvas = createController();
       fourSlideDeck(canvas);
