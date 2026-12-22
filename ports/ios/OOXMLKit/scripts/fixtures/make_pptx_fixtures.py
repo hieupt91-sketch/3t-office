@@ -177,4 +177,52 @@ parts = [
     ("docProps/core.xml", core_props("Kế hoạch kinh doanh 2027")), ("docProps/app.xml", app),
 ]
 write_package(os.path.join(D, "rich-deck.pptx"), parts)
+
+def variant(name, replace, extra, overrides):
+    """Biến thể của rich-deck: thay một số phần, thêm phần mới + Override tương ứng."""
+    replace = dict(replace)
+    replace["[Content_Types].xml"] = parts[0][1].replace("</Types>", "".join(
+        f'<Override PartName="{n}" ContentType="{ct}"/>' for n, ct in overrides) + "</Types>")
+    assert set(replace) <= {n for n, _ in parts}
+    write_package(os.path.join(D, name), [(n, replace.get(n, d)) for n, d in parts] + extra)
+
+# gdd-notes-comments.pptx — GĐ D: slide 1 có CẢ ghi chú lẫn bình luận (comment2.xml).
+variant("gdd-notes-comments.pptx",
+    {"ppt/slides/_rels/slide1.xml.rels": slide1_rels.replace("</Relationships>",
+        f'<Relationship Id="rId5" Type="{REL}comments" Target="../comments/comment2.xml"/></Relationships>'),
+     "ppt/commentAuthors.xml": authors.replace('lastIdx="1"', 'lastIdx="2"')},
+    [("ppt/comments/comment2.xml", DECL + f'<p:cmLst {NS}><p:cm authorId="0" dt="2026-10-22T08:15:00.000" idx="2"><p:pos x="20" y="20"/>'
+      '<p:text>Xem lại tiêu đề, gửi ban 2 duyệt</p:text></p:cm></p:cmLst>')],
+    [("/ppt/comments/comment2.xml", PCT + "comments+xml")])
+
+# gdd-full-layout.pptx — GĐ D: thêm layout "Title and Picture" có đủ loại hình mà addSlide(layout:) phải chép/bỏ:
+# placeholder tiêu đề + nội dung (khung, cỡ chữ riêng), ảnh trống, biểu đồ, ngày/chân trang/số trang, hình trang trí, nhóm hình.
+def ph_sp(id_, name, ph, text, xfrm, size=None):
+    lst = f'<a:lstStyle><a:lvl1pPr><a:defRPr sz="{size}"/></a:lvl1pPr></a:lstStyle>' if size else "<a:lstStyle/>"
+    return (f'<p:sp><p:nvSpPr><p:cNvPr id="{id_}" name="{name}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph {ph}/></p:nvPr></p:nvSpPr>'
+            f'<p:spPr><a:xfrm><a:off x="{xfrm[0]}" y="{xfrm[1]}"/><a:ext cx="{xfrm[2]}" cy="{xfrm[3]}"/></a:xfrm></p:spPr>'
+            f'<p:txBody><a:bodyPr/>{lst}{para(run(text))}</p:txBody></p:sp>')
+
+layout3 = layout("Title and Picture", "picTx",
+    ph_sp(2, "Title 1", 'type="title"', "Tiêu đề mẫu", (457200, 274638, 11277600, 1177290), 4400)
+    + ph_sp(3, "Text Placeholder 2", 'type="body" idx="1"', "Nội dung mẫu", (457200, 1600200, 5486400, 4525965), 2800)
+    + '<p:pic><p:nvPicPr><p:cNvPr id="4" name="Picture Placeholder 3"/><p:cNvPicPr><a:picLocks noGrp="1"/></p:cNvPicPr><p:nvPr><p:ph type="pic" idx="2"/></p:nvPr></p:nvPicPr>'
+      '<p:blipFill><a:blip/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="6400800" y="1600200"/><a:ext cx="5181600" cy="4525965"/></a:xfrm>'
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
+    + '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="Chart Placeholder 4"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr><p:ph type="chart" idx="3"/></p:nvPr></p:nvGraphicFramePr>'
+      '<p:xfrm><a:off x="457200" y="6126165"/><a:ext cx="2743200" cy="600000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+      '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId2"/></a:graphicData></a:graphic></p:graphicFrame>'
+    + ph_sp(6, "Date Placeholder 5", 'type="dt" sz="half" idx="10"', "22/10/2026", (838200, 6356350, 2743200, 365125))
+    + ph_sp(7, "Footer Placeholder 6", 'type="ftr" sz="quarter" idx="11"', "Chân trang", (4038600, 6356350, 4114800, 365125))
+    + ph_sp(8, "Slide Number Placeholder 7", 'type="sldNum" sz="quarter" idx="12"', "1", (8610600, 6356350, 2743200, 365125))
+    + sp(9, "Trang trí", None, [para(run("3T"))], (11277600, 0, 914400, 274638))
+    + '<p:grpSp><p:nvGrpSpPr><p:cNvPr id="10" name="Nhóm trang trí"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="274638"/>'
+      '<a:chOff x="0" y="0"/><a:chExt cx="914400" cy="274638"/></a:xfrm></p:grpSpPr>' + sp(11, "Hình nhóm A", None, [para(run("Nhóm A"))], (0, 0, 914400, 274638)) + '</p:grpSp>')
+variant("gdd-full-layout.pptx",
+    {"ppt/slideMasters/slideMaster1.xml": master.replace("</p:sldLayoutIdLst>", '<p:sldLayoutId id="2147483651" r:id="rId4"/></p:sldLayoutIdLst>'),
+     "ppt/slideMasters/_rels/slideMaster1.xml.rels": dict(parts)["ppt/slideMasters/_rels/slideMaster1.xml.rels"].replace("</Relationships>",
+        f'<Relationship Id="rId4" Type="{REL}slideLayout" Target="../slideLayouts/slideLayout3.xml"/></Relationships>')},
+    [("ppt/slideLayouts/slideLayout3.xml", layout3),
+     ("ppt/slideLayouts/_rels/slideLayout3.xml.rels", rels([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml"), ("rId2", "chart", "../charts/chart1.xml")]))],
+    [("/ppt/slideLayouts/slideLayout3.xml", PCT + "slideLayout+xml")])
 print("PPTX fixtures written to", D)
