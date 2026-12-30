@@ -107,6 +107,17 @@ class KeepUntouchedShapesTests(unittest.TestCase):
         self.assertIn('<p:spPr><a:xfrm><a:off x="1" y="2"/><a:ext cx="3" cy="4"/></a:xfrm></p:spPr>', slide)
         self.assertIn("gốc", slide)
 
+    def test_edited_placeholder_goes_back_to_the_layout_frame(self):
+        source = package(sp(2, "Title 1", "gốc", xfrm="", ph='<p:ph type="title" idx="4"/>') + sp(3, "Hình", "gốc"), "<c/>")
+        grown = '<a:xfrm><a:off x="100" y="-900"/><a:ext cx="300" cy="9000"/></a:xfrm>'
+        built = package(sp(7, "Title 1", "đã sửa", xfrm=grown, ph='<p:ph type="title"/>') + sp(8, "Hình", "đã sửa 2", xfrm=grown), "<c/>")
+        slide = read(patcher._restore_untouched_slides(built, source, fodp([["Title 1", "Title 1", "box"], ["Hình", "Hình", "box"]])))["ppt/slides/slide1.xml"]
+        self.assertNotIn("-900", slide)
+        self.assertIn('<p:ph type="title" idx="4"/>', slide)
+        self.assertIn('<p:spPr><a:xfrm><a:off x="100" y="200"/><a:ext cx="300" cy="400"/></a:xfrm></p:spPr>', slide)
+        self.assertIn("đã sửa 2", slide)
+        self.assertNotIn("gốc", slide)
+
     def test_uncertain_cases_keep_the_rebuilt_package(self):
         kept = [["Chữ", "Chữ", None]]
         other_layout = package(sp(5, "Chữ", "gốc"), "<c/>", layout="<p:sldLayout>khác</p:sldLayout>")

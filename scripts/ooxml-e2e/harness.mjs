@@ -8,14 +8,20 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 
 export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.random() * 20000), env = {}, log = false } = {}) {
   const child = spawn(process.env.PYTHON || "python3", [path.join(root, "scripts/ooxml-e2e/app_bridge.py"), "--app", app, "--port", String(port)], {
-    cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", log ? "inherit" : "ignore"],
+    cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
   });
+  let errorText = "";
+  child.stderr.on("data", data => { errorText = (errorText + data).slice(-3000); if (log) process.stderr.write(data); });
   await new Promise((resolve, reject) => {
+    setTimeout(() => { child.kill(); reject(new Error(`app_bridge chưa sẵn sàng sau 120 giây. ${errorText}`)); }, 120000).unref();
     child.stdout.on("data", data => { if (String(data).includes("READY")) resolve(); });
-    child.on("exit", code => reject(new Error(`app_bridge thoát với mã ${code}`)));
+    child.on("exit", code => reject(new Error(`app_bridge thoát với mã ${code}. ${errorText}`)));
   });
+  const progress = text => { if (process.env.CI) console.log(`[khởi động] ${text}`); };
+  progress("cầu nối sẵn sàng");
   const { chromium } = createRequire(import.meta.url)("playwright");
   const browser = await chromium.launch();
+  progress("Chromium đã chạy");
   const page = await browser.newPage({ viewport: { width: 1366, height: 820 } });
   const errors = [];
   page.on("crash", () => errors.push("trang hết bộ nhớ hoặc bị sập"));
@@ -41,6 +47,7 @@ export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.r
   await page.waitForFunction(() => window.__vnoAppInstance?.adapter);
   await page.evaluate(() => window.dispatchEvent(new Event("pywebviewready")));
   await connected;
+  progress("giao diện đã nối");
   return {
     page, errors,
     queueDialog: (...answers) => page.evaluate(list => fetch("/__api/__queue_dialog", { method: "POST", body: JSON.stringify(list) }).then(() => true), answers),

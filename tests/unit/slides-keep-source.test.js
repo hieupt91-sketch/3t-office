@@ -27,7 +27,7 @@ function opened() {
     for (const item of slide.shapes) {
       item._src = {
         ver: 1, slide: slide.srcSlide, name: item.name, size: JSON.stringify(canvas.slideSize), layout: "blank",
-        box: adapter._shapeBox(item), fp: adapter._shapeFingerprint(item)
+        box: adapter._shapeBox(item), turn: adapter._shapeTurn(item), fp: adapter._shapeFingerprint(item)
       };
     }
   }
@@ -52,7 +52,7 @@ export async function runSlidesKeepSourceTests() {
     canvas.slides[0].shapes[0].text = "đã sửa";
     const fodp = adapter.serializeToFodp();
     assert(JSON.stringify(pageAttr(fodp, "vno:src-untouched")) === JSON.stringify([null, "ppt/slides/slide2.xml", "ppt/slides/slide3.xml"]), "slide 2, 3 phải nguyên gốc");
-    assert(pageAttr(fodp, "vno:src-shapes")[0] === '[["Biểu đồ 1","Biểu đồ 1",null]]', `chỉ giữ biểu đồ: ${pageAttr(fodp, "vno:src-shapes")[0]}`);
+    assert(pageAttr(fodp, "vno:src-shapes")[0] === '[["Biểu đồ 1","Biểu đồ 1",null],["Chữ 1","Chữ 1","box"]]', `giữ biểu đồ, chữ đã sửa chỉ lấy lại khung: ${pageAttr(fodp, "vno:src-shapes")[0]}`);
   });
 
   await test("Kéo và đổi cỡ biểu đồ: vẫn giữ nội dung gốc, kèm vị trí mới theo EMU", () => {
@@ -79,7 +79,7 @@ export async function runSlidesKeepSourceTests() {
     const again = pageAttr(adapter.serializeToFodp(), "vno:src-untouched");
     assert(JSON.stringify(again) === JSON.stringify(["ppt/slides/slide1.xml", "ppt/slides/slide2.xml", "ppt/slides/slide3.xml"]), JSON.stringify(again));
     canvas.slides[0].shapes[0].text = "sửa sau khi lưu";
-    assert(adapter._untouchedShapeNames(canvas.slides[0]).length === 1, "hình còn nguyên sau lần lưu trước vẫn được giữ");
+    assert(adapter._untouchedShapeNames(canvas.slides[0]).filter(item => item[2] === null).length === 1, "hình còn nguyên sau lần lưu trước vẫn được giữ");
   });
 
   await test("Slide xóa trước khi lưu rồi hoàn tác sau khi lưu: dựng lại, không lấy nhầm slide khác", () => {
@@ -105,6 +105,20 @@ export async function runSlidesKeepSourceTests() {
     assert(adapter._textParagraphsXml("  a  b\tc d") === '<text:p><text:s text:c="2"/>a <text:s/>b<text:tab/>c d</text:p>', adapter._textParagraphsXml("  a  b\tc d"));
     const spans = adapter._spansToOdf([{ text: "a ", fmt: {} }, { text: " b", fmt: {} }], {}, adapter._newRichTextContext());
     assert(/a <text:s\/>b/.test(spans), `dấu cách nối hai đoạn chữ: ${spans}`);
+  });
+
+  await test("Dòng trống giữa các đoạn được đọc, hiện và lưu lại", () => {
+    const { adapter } = opened();
+    const xml = '<text:p>a</text:p><text:p text:style-name="P1"/><text:p><text:span text:style-name="T1"/></text:p><text:p>b</text:p>';
+    assert(adapter._paragraphsFromXml(xml).join("|") === "a|||b", `chữ thuần: ${adapter._paragraphsFromXml(xml).join("|")}`);
+    assert(adapter._paragraphsFromXml('<text:p/><text:p text:style-name="P1"></text:p>').length === 0, "khung không có chữ là rỗng");
+    const html = adapter._htmlFromOdfXml(xml, { text: new Map(), para: new Map(), list: new Map() });
+    assert(html === "<div>a</div><div><br></div><div><br></div><div>b</div>", html);
+    const count = source => (adapter._htmlToOdfXml(source, adapter._newRichTextContext()).match(/<text:p\b/g) || []).length;
+    assert(count("<div><b>a</b></div><div><br></div><div>b</div>") === 3, "Enter hai lần");
+    assert(count("<b>a</b><br><br>b") === 3, "hai <br> liền nhau");
+    assert(count("<div><b>a</b><br></div><div>b</div>") === 2, "<br> cuối đoạn không thêm dòng");
+    assert(count("<ul><li><b>a</b><br></li><li><br></li><li>c</li></ul>") === 3, "mỗi mục danh sách một đoạn");
   });
 
   await test("Bộ chuẩn hóa gõ không ghi lại chữ khi người dùng chưa gõ gì", () => {
