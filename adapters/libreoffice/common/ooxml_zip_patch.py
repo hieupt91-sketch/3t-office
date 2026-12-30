@@ -3770,6 +3770,7 @@ def _extract_fods_layout_metrics(
     Large sheets can contain hundreds of thousands of rows, so index styles
     once and resolve both layout maps while visiting each table.
     """
+    fods_xml = _without_embedded_objects(fods_xml)
     column_widths_by_style: dict[str, float] = {}
     row_heights_by_style: dict[str, float] = {}
     for style_match in re.finditer(
@@ -6531,6 +6532,8 @@ def _apply_accounting_number_formats_from_fods(
     # (xem phần ghi chú của nó) và lúc đó ta dùng lại đúng đường DOM cũ.
     records = None
     if isinstance(source_fods, str):
+        # Hàng của bảng dữ liệu nằm trong biểu đồ không phải hàng của sheet.
+        source_fods = _without_embedded_objects(source_fods)
         try:
             records = _fods_number_format_cells_scan(source_fods)
         except ValueError:
@@ -19823,6 +19826,74 @@ def _set_repeat(xml: str, attr: str, count: int) -> str:
     )
 
 
+def _embedded_object_end(xml: str, start: int) -> int:
+    """End of the `<draw:object>` opening at `start`, or -1 when it is not one (or is malformed).
+
+    An embedded chart carries a whole `<office:document>` whose own `<table:table name="local-table">`,
+    rows and cells must never be mistaken for the host sheet's.
+    """
+    opener, closer = "<draw:object", "</draw:object>"
+    boundary = start + len(opener)
+    if not xml.startswith(opener, start) or boundary >= len(xml) or xml[boundary] not in " \t\r\n>/":
+        return -1
+    opening_end = xml.find(">", boundary)
+    if opening_end < 0:
+        return -1
+    if xml[opening_end - 1] == "/":
+        return opening_end + 1
+    depth, cursor = 1, opening_end + 1
+    while True:
+        close_at = xml.find(closer, cursor)
+        if close_at < 0:
+            return -1
+        nested = xml.find(opener, cursor, close_at)
+        while nested >= 0:
+            after = xml[nested + len(opener)]
+            nested_end = xml.find(">", nested)
+            if after in " \t\r\n>/" and xml[nested_end - 1] != "/":
+                depth += 1
+            nested = xml.find(opener, nested_end, close_at)
+        depth -= 1
+        cursor = close_at + len(closer)
+        if depth == 0:
+            return cursor
+
+
+def _without_embedded_objects(xml: str) -> str:
+    """`xml` with the body of every embedded `<draw:object>` removed (the element itself stays)."""
+    pieces, cursor, search = [], 0, 0
+    while True:
+        start = xml.find("<draw:object", search)
+        if start < 0:
+            break
+        end = _embedded_object_end(xml, start)
+        if end < 0:
+            search = start + 1
+            continue
+        opening_end = xml.find(">", start)
+        if xml[opening_end - 1] != "/":
+            pieces.append(xml[cursor:opening_end + 1])
+            cursor = end - len("</draw:object>")
+        search = end
+    if not pieces:
+        return xml
+    pieces.append(xml[cursor:])
+    return "".join(pieces)
+
+
+def _find_outside_objects(xml: str, token: str, cursor: int) -> int:
+    """`xml.find(token, cursor)`, ignoring anything inside an embedded `<draw:object>`."""
+    while True:
+        found = xml.find(token, cursor)
+        if found < 0:
+            return -1
+        embedded = xml.find("<draw:object", cursor, found)
+        if embedded < 0:
+            return found
+        end = _embedded_object_end(xml, embedded)
+        cursor = end if end > 0 else embedded + 1
+
+
 def _flat_xml_blocks(xml: str, names: tuple[str, ...]):
     """Yield flat ODF element spans. Một lần tìm '<' — không find từng tên tới cuối hàng (O(ô × độ dài hàng))."""
     if not xml or not names:
@@ -19844,7 +19915,8 @@ def _flat_xml_blocks(xml: str, names: tuple[str, ...]):
                     matched_boundary = boundary
                     break
         if matched is None:
-            cursor = lt + 1
+            embedded_end = _embedded_object_end(xml, lt) if xml.startswith("<draw:object", lt) else -1
+            cursor = embedded_end if embedded_end > 0 else lt + 1
             continue
         opening_end = xml.find(">", matched_boundary)
         if opening_end < 0:
@@ -19853,7 +19925,7 @@ def _flat_xml_blocks(xml: str, names: tuple[str, ...]):
             end = opening_end + 1
         else:
             close = "</" + matched + ">"
-            close_at = xml.find(close, opening_end + 1)
+            close_at = _find_outside_objects(xml, close, opening_end + 1)
             if close_at < 0:
                 return
             end = close_at + len(close)
@@ -19882,6 +19954,12 @@ def _fast_sheet_xml_blocks(xml: str, names: tuple[str, ...]):
         if match is None:
             return
         start = match.start()
+        embedded = xml.find("<draw:object", cursor, start)
+        if embedded >= 0:
+            embedded_end = _embedded_object_end(xml, embedded)
+            if embedded_end > start:
+                cursor = embedded_end
+                continue
         name = names[0] if len(names) == 1 or xml.startswith("<" + names[0], start) else names[1]
         opening_end = xml.find(">", match.end())
         if opening_end < 0:
@@ -19889,7 +19967,7 @@ def _fast_sheet_xml_blocks(xml: str, names: tuple[str, ...]):
         if xml[opening_end - 1] == "/":
             end = opening_end + 1
         else:
-            close_at = xml.find("</" + name + ">", opening_end + 1)
+            close_at = _find_outside_objects(xml, "</" + name + ">", opening_end + 1)
             if close_at < 0:
                 return
             end = close_at + len(name) + 3
@@ -33885,7 +33963,7 @@ def _sub_fods_tables(fods_xml: str, process_table) -> str:
         if opening is None:
             position = start + 1
             continue
-        close_start = fods_xml.find("</table:table>", opening.end())
+        close_start = _find_outside_objects(fods_xml, "</table:table>", opening.end())
         if close_start < 0:
             break  # the regex finds no further match either (no closing tag after this opening)
         end = close_start + len("</table:table>")
