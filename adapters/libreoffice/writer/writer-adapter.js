@@ -1088,6 +1088,20 @@ export class WriterAdapter {
   }
 
   /**
+   * Enter trong đoạn đầu trang (sau một ngắt trang của tệp): trình duyệt chép cả "sang trang mới" cho đoạn mới, nên đoạn
+   * vừa gõ nhảy sang trang khác. Ngắt trang chỉ thuộc về đoạn trước. Đoạn người dùng tự đặt "ngắt trang trước" thì giữ.
+   */
+  _dropClonedPageBreak(selection = typeof window !== "undefined" ? window.getSelection?.() : null) {
+    const node = selection?.anchorNode;
+    const block = (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.("p,h1,h2,h3,h4,h5,h6");
+    const previous = block?.previousElementSibling;
+    const breaks = (element) => /(?:page-break-before|break-before)\s*:\s*(?:always|page)/i.test(element?.getAttribute?.("style") || "");
+    if (!block || !this.bodyDom?.contains?.(block) || !breaks(block) || !breaks(previous)
+      || block.hasAttribute("data-vno-flow-page-before") || block.hasAttribute("data-vno-page-break")) return;
+    block.setAttribute("style", block.getAttribute("style").replace(/(?:page-break-before|break-before)\s*:\s*(?:always|page)\s*;?\s*/gi, "").trim());
+  }
+
+  /**
    * Giữ hành vi nhập liên tục giống Writer/Word ở ranh giới một vùng vừa được định
    * dạng. Chromium đặt caret ở trong thẻ <b> khi người dùng chọn một đoạn, Ctrl+B,
    * nhấn mũi tên phải rồi gõ tiếp; nếu không can thiệp, chữ mới bị in đậm ngoài ý
@@ -1120,6 +1134,7 @@ export class WriterAdapter {
         this._insertParagraphFromListItem = false;
         this._promoteBareDivAfterListExit();
       }
+      if (event.inputType === "insertParagraph") this._dropClonedPageBreak?.();
       if (event.inputType !== "insertParagraph" || !this._normalizeParagraphAfterHeading) return;
       this._normalizeParagraphAfterHeading = false;
       try {
