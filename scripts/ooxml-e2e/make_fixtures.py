@@ -1,5 +1,5 @@
 """Tạo tệp mẫu (nội dung giả) cho sheet-save.mjs: python make_fixtures.py <thư-mục>. Cần openpyxl và soffice."""
-import pathlib, subprocess, sys
+import os, pathlib, subprocess, sys
 
 import openpyxl
 from openpyxl.styles import Font,PatternFill
@@ -18,4 +18,4 @@ c=BarChart(); c.add_data(Reference(a,min_col=2,min_row=1,max_row=10)); a.add_cha
 a.auto_filter.ref="A1:D40"; a.freeze_panes="B2"; a.column_dimensions["A"].width=20
 wb.save(OUT / "raw" / "base.xlsx")
 wb=openpyxl.Workbook(); a=wb.active; a["A1"]=1;a["A2"]=2; a["C1"]=ArrayFormula("C1:C2","=A1:A2*2"); a["D1"]="=A1+1"; wb.save(OUT / "raw" / "array.xlsx")
-subprocess.run(["soffice", "--headless", f"-env:UserInstallation=file://{OUT}/profile", "--convert-to", "xlsx", "--outdir", str(OUT), *map(str, sorted((OUT / "raw").glob("*.xlsx")))], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([os.environ.get("VNOFFICE_SOFFICE_PATH") or "soffice", "--headless", f"-env:UserInstallation={(OUT / 'profile').as_uri()}", "--convert-to", "xlsx", "--outdir", str(OUT), *map(str, sorted((OUT / "raw").glob("*.xlsx")))], check=True, stdout=subprocess.DEVNULL)
