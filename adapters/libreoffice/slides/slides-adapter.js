@@ -3510,10 +3510,18 @@ export class SlidesAdapter {
       const chartType = ["bar", "line", "pie", "area"].includes(shape.chartType) ? shape.chartType : "bar";
       const labels = Array.isArray(shape.labels) ? shape.labels.map(String) : [];
       const data = Array.isArray(shape.data) ? shape.data.map((value) => Number.isFinite(Number(value)) ? Number(value) : 0) : [];
-      const count = Math.max(labels.length, data.length);
+      const toNumber = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+      const more = Array.isArray(shape.series) && shape.series.length > 1
+        ? shape.series.slice(1).map(item => ({ name: String(item?.name || ""), data: (item?.data || []).map(toNumber) }))
+        : [];
+      const firstName = more.length ? this._escapeXml(shape.series[0]?.name || "") : null;
+      const count = Math.max(labels.length, data.length, ...more.map(item => item.data.length));
       const title = this._escapeXml(shape.title || "Biểu đồ dữ liệu");
-      const vnAttrs = ` vno:chart="true" vno:chart-type="${chartType}" vno:chart-title="${title}" vno:chart-labels="${this._escapeXml(JSON.stringify(labels))}" vno:chart-data="${this._escapeXml(JSON.stringify(data))}"`;
-      const rows = Array.from({ length: count }, (_, index) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${this._escapeXml(labels[index] || `Mục ${index + 1}`)}</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="${data[index] ?? 0}"><text:p>${data[index] ?? 0}</text:p></table:table-cell></table:table-row>`).join("");
+      const vnAttrs = ` vno:chart="true" vno:chart-type="${chartType}" vno:chart-title="${title}" vno:chart-labels="${this._escapeXml(JSON.stringify(labels))}" vno:chart-data="${this._escapeXml(JSON.stringify(data))}"${more.length ? ` vno:chart-series="${this._escapeXml(JSON.stringify([{ name: String(shape.series[0]?.name || ""), data }, ...more]))}"` : ""}`;
+      const numberCell = value => `<table:table-cell office:value-type="float" office:value="${value}"><text:p>${value}</text:p></table:table-cell>`;
+      // Cột B là dãy đầu, C, D... là các dãy sau (tối đa 25 dãy trong bảng cục bộ của biểu đồ).
+      const extra = more.slice(0, 24).map((item, index) => ({ ...item, column: String.fromCharCode(67 + index) }));
+      const rows = Array.from({ length: count }, (_, index) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${this._escapeXml(labels[index] || `Mục ${index + 1}`)}</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="${data[index] ?? 0}"><text:p>${data[index] ?? 0}</text:p></table:table-cell>${extra.map(item => numberCell(item.data[index] ?? 0)).join("")}</table:table-row>`).join("");
       const endRow = Math.max(2, count + 1);
       const axes = chartType === "pie" ? "" : `<chart:axis chart:dimension="x" chart:name="primary-x"><chart:categories table:cell-range-address="local-table.$A$2:.$A$${endRow}"/></chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"><chart:grid chart:class="major"/></chart:axis>`;
       return `
@@ -3523,8 +3531,8 @@ export class SlidesAdapter {
               <office:body><office:chart>
                 <chart:chart svg:width="${this._pxToOdf(shape.w)}" svg:height="${this._pxToOdf(shape.h)}" xlink:href="." xlink:type="simple" chart:class="chart:${chartType}">
                   <chart:title><text:p>${title}</text:p></chart:title><chart:legend chart:legend-position="end"/>
-                  <chart:plot-area>${axes}<chart:series chart:values-cell-range-address="local-table.$B$2:.$B$${endRow}" chart:label-cell-address="local-table.$B$1" chart:class="chart:${chartType}">${Array.from({ length: count }, () => "<chart:data-point/>").join("")}</chart:series></chart:plot-area>
-                  <table:table table:name="local-table"><table:table-header-columns><table:table-column/></table:table-header-columns><table:table-columns><table:table-column/></table:table-columns><table:table-header-rows><table:table-row><table:table-cell/><table:table-cell office:value-type="string"><text:p>${title}</text:p></table:table-cell></table:table-row></table:table-header-rows><table:table-rows>${rows}</table:table-rows></table:table>
+                  <chart:plot-area>${axes}<chart:series chart:values-cell-range-address="local-table.$B$2:.$B$${endRow}" chart:label-cell-address="local-table.$B$1" chart:class="chart:${chartType}">${Array.from({ length: count }, () => "<chart:data-point/>").join("")}</chart:series>${extra.map(item => `<chart:series chart:values-cell-range-address="local-table.$${item.column}$2:.$${item.column}$${endRow}" chart:label-cell-address="local-table.$${item.column}$1" chart:class="chart:${chartType}"/>`).join("")}</chart:plot-area>
+                  <table:table table:name="local-table"><table:table-header-columns><table:table-column/></table:table-header-columns><table:table-columns><table:table-column${extra.length ? ` table:number-columns-repeated="${extra.length + 1}"` : ""}/></table:table-columns><table:table-header-rows><table:table-row><table:table-cell/><table:table-cell office:value-type="string"><text:p>${firstName ?? title}</text:p></table:table-cell>${extra.map(item => `<table:table-cell office:value-type="string"><text:p>${this._escapeXml(item.name)}</text:p></table:table-cell>`).join("")}</table:table-row></table:table-header-rows><table:table-rows>${rows}</table:table-rows></table:table>
                 </chart:chart>
               </office:chart></office:body>
             </office:document>
@@ -4431,16 +4439,23 @@ export class SlidesAdapter {
       const supportedType = ["bar", "line", "pie", "area"].includes(chartClass) ? chartClass : "bar";
       const metadataLabels = this._unescapeXml(this._attr(attrs, "vno:chart-labels"));
       const metadataData = this._unescapeXml(this._attr(attrs, "vno:chart-data"));
-      let labels = [], data = [];
+      let labels = [], data = [], series = null;
+      try { series = JSON.parse(this._unescapeXml(this._attr(attrs, "vno:chart-series")) || "null"); } catch (_) { series = null; }
       try { labels = JSON.parse(metadataLabels || "[]"); } catch (_) { labels = []; }
       try { data = JSON.parse(metadataData || "[]"); } catch (_) { data = []; }
       if (!labels.length && /<table:table\b/i.test(inner)) {
-        const rows = this._parseTableCells(inner).slice(1);
+        const [head = [], ...rows] = this._parseTableCells(inner);
         labels = rows.map((row) => row[0] || "");
         data = rows.map((row) => Number(row[1]) || 0);
+        // Bảng cục bộ của LibreOffice: mỗi cột sau cột nhãn là một dãy số, tên dãy ở hàng đầu. Biểu đồ phân tán,
+        // bong bóng... có cột X riêng nên vẫn chỉ đọc dãy đầu.
+        const columns = (inner.match(/<chart:series\b/gi) || []).length;
+        if (columns > 1 && supportedType === chartClass) {
+          series = Array.from({ length: columns }, (_, index) => ({ name: String(head[index + 1] || ""), data: rows.map((row) => Number(row[index + 1]) || 0) }));
+        }
       }
       const xmlTitle = inner.match(/<chart:title\b[^>]*>[\s\S]*?<text:p\b[^>]*>([\s\S]*?)<\/text:p>/i)?.[1] || "";
-      return { ...base, type: "chart", chartType: supportedType, title: this._unescapeXml(this._attr(attrs, "vno:chart-title")) || this._unescapeXml(xmlTitle.replace(/<[^>]+>/g, "")).trim() || "Biểu đồ dữ liệu", labels, data, color: "transparent" };
+      return { ...base, type: "chart", chartType: supportedType, title: this._unescapeXml(this._attr(attrs, "vno:chart-title")) || this._unescapeXml(xmlTitle.replace(/<[^>]+>/g, "")).trim() || "Biểu đồ dữ liệu", labels, data, ...(Array.isArray(series) && series.length > 1 ? { series } : {}), color: "transparent" };
     }
 
     // soffice PPTX hop keeps <table:table> but injects a sibling <draw:image> preview

@@ -3978,6 +3978,7 @@ export class SlidesCanvasController {
     const shape = this.slides[this.currentSlideIndex]?.shapes?.find((item) => String(item.id) === String(shapeId));
     if (!shape || shape.type !== "chart") return false;
     const before = normalizeSlidesChart(shape);
+    delete shape.series;
     Object.assign(shape, normalizeSlidesChart(values));
     const after = normalizeSlidesChart(shape);
     if (recordHistory && JSON.stringify(before) !== JSON.stringify(after)) {
@@ -9339,6 +9340,7 @@ const startEditing = (initialText) => {
     } else if (action.type === "chart-edit") {
       const shape = this.slides[action.slideIndex]?.shapes?.find(item => String(item.id) === String(action.shapeId));
       if (!shape) return false;
+      delete shape.series;
       Object.assign(shape, this._cloneShapes([action.before])[0]);
       this.redoStack.push(action); this.selectSlide(action.slideIndex); this._renderShapesLayer(); return true;
     } else if (action.type === "diagram-node-move") {
@@ -9740,6 +9742,7 @@ const startEditing = (initialText) => {
     } else if (action.type === "chart-edit") {
       const shape = this.slides[action.slideIndex]?.shapes?.find(item => String(item.id) === String(action.shapeId));
       if (!shape) return false;
+      delete shape.series;
       Object.assign(shape, this._cloneShapes([action.after])[0]);
       this.undoStack.push(action); this.selectSlide(action.slideIndex); this._renderShapesLayer(); return true;
     } else if (action.type === "diagram-node-move") {

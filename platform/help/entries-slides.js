@@ -43,10 +43,11 @@ export const SLIDES_HELP_ENTRIES = [
     title: "Chèn biểu đồ",
     summary: "Chèn biểu đồ Cột, Đường, Tròn hoặc Miền vào trang đang mở. Nhập tiêu đề, nhãn và giá trị ngay trong hộp thoại; xem trước rồi Chèn. Nhấp đúp biểu đồ để sửa.",
     ribbon: { tab: "Chèn", tabId: "insert", group: "Minh họa" },
-    keywords: ["biểu đồ", "chart", "cột", "đường", "tròn", "miền", "chèn biểu đồ"],
+    keywords: ["biểu đồ", "chart", "cột", "đường", "tròn", "miền", "chèn biểu đồ", "nhiều dãy số", "series"],
     steps: [
       "Tab Chèn, nhóm Minh họa, nhấn Biểu đồ.",
       "Hộp thoại Chèn biểu đồ: nhập Tiêu đề; chọn kiểu Cột / Đường / Tròn / Miền. Bảng Nhãn | Giá trị cho phép sửa từng dòng, + Thêm dòng, hoặc × xóa dòng. Cần ít nhất một nhãn.",
+      "So sánh nhiều dãy số: nhấn + Thêm dãy số để có thêm một cột giá trị, gõ tên dãy ở đầu cột, × ở đầu cột để xóa dãy. Cột đứng cạnh nhau theo nhóm, có chú giải màu bên dưới. Biểu đồ Tròn chỉ vẽ dãy đầu tiên.",
       "Xem trước bên phải cập nhật khi gõ. Nhấn Chèn. Biểu đồ xuất hiện trên slide; kéo để đặt vị trí.",
       "Nhấp đúp biểu đồ để mở lại hộp Sửa biểu đồ (cùng các trường, nút Cập nhật). Ctrl+Z gỡ biểu đồ vừa chèn."
     ]
@@ -403,7 +404,7 @@ export const SLIDES_HELP_ENTRIES = [
     steps: [
       "Nhấp vào biểu đồ trên trang chiếu. Tab Thiết kế biểu đồ hiện bên phải ribbon. Chèn biểu đồ mới ở tab Chèn > nhóm Minh họa > Biểu đồ.",
       "Tab Thiết kế biểu đồ > Đổi kiểu biểu đồ: chọn Cột, Đường, Tròn hoặc Miền. Biểu đồ đổi ngay, dữ liệu và tiêu đề giữ nguyên. Ctrl+Z hoàn tác.",
-      "Sửa dữ liệu… (hoặc nhấp đúp vào biểu đồ, hoặc Enter khi biểu đồ đang chọn) mở hộp thoại để sửa tiêu đề, nhãn và giá trị."
+      "Sửa dữ liệu… (hoặc nhấp đúp vào biểu đồ, hoặc Enter khi biểu đồ đang chọn) mở hộp thoại để sửa tiêu đề, nhãn, giá trị và các dãy số. Biểu đồ nhiều dãy trong tệp PPTX hiện đủ các dãy."
     ]
   },
   {

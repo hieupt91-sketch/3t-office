@@ -73,5 +73,25 @@ export async function runSlidesChartTests() {
     if (!chart || chart.title !== "Sản lượng & kế hoạch" || chart.labels[1] !== "Tháng 2" || chart.data[1] !== 135) throw new Error(`Round-trip sai: ${JSON.stringify(chart)}`);
   });
 
+  await test("Slides Chart: nhiều dãy số vẽ đủ, sửa, hoàn tác và lưu FODP giữ mọi dãy", async () => {
+    const canvas = canvasController();
+    const series = [{ name: "Năm 2025", data: [1, 2, 3] }, { name: "Năm 2026", data: [4, 5] }];
+    const chart = await canvas.insertChart({ chartType: "bar", title: "So sánh", labels: ["A", "B", "C"], series });
+    if (chart.data.join() !== "1,2,3" || chart.series[1].data.join() !== "4,5,0") throw new Error(`Chuẩn hóa sai: ${JSON.stringify(chart)}`);
+    const svg = generateSlidesChartSvg(chart);
+    if ((svg.match(/<rect data-series-index=/g) || []).length !== 6 || (svg.match(/data-chart-legend/g) || []).length !== 2 || !svg.includes("Năm 2026")) throw new Error("SVG thiếu dãy hoặc chú giải");
+    const adapter = new SlidesAdapter(canvas);
+    const xml = adapter.serializeToFodp();
+    const read = text => adapter.parseFodp(text)[0].shapes.find(shape => shape.type === "chart");
+    if (read(xml).series?.[1]?.data.join() !== "4,5,0") throw new Error("Đọc lại từ thuộc tính VN mất dãy");
+    // LibreOffice bỏ thuộc tính vno: khi chuyển đổi, chỉ còn bảng cục bộ của biểu đồ.
+    const plain = read(xml.replace(/ vno:chart[\w-]*="[^"]*"/g, ""));
+    if (plain.series?.map(item => `${item.name}:${item.data}`).join("|") !== "Năm 2025:1,2,3|Năm 2026:4,5,0") throw new Error(`Đọc bảng cục bộ sai: ${JSON.stringify(plain.series)}`);
+    canvas.updateChart(chart.id, { chartType: "bar", title: "Một dãy", labels: ["A"], data: [9] });
+    if (chart.series) throw new Error("Đổi về một dãy phải bỏ series");
+    if (!canvas.undo() || chart.series?.length !== 2) throw new Error("Hoàn tác không trả lại các dãy");
+    if (!canvas.redo() || chart.series) throw new Error("Làm lại không bỏ series");
+  });
+
   return results;
 }

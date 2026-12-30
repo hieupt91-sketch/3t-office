@@ -2226,6 +2226,13 @@
 .vno-chart-data-table th { text-align: left; font-size: 12px; color: var(--vno-text-secondary, #475569); }
 .vno-chart-data-table td, .vno-chart-data-table th { padding: 4px; }
 .vno-chart-data-table td:last-child { width: 28px; }
+.vno-chart-dialog-columns > div:first-child { min-width: 0; }
+.vno-chart-data-scroll { overflow-x: auto; }
+.vno-chart-data-table input { min-width: 64px; }
+.vno-chart-series-head { display: flex; align-items: center; gap: 2px; }
+.vno-chart-data-table [data-chart-remove-series] { border: 0; background: transparent; color: var(--vno-brand-red, #dc2626); cursor: pointer; font-size: 16px; }
+.vno-chart-data-table [data-chart-remove-series]:focus-visible { outline: 2px solid var(--vno-border-focus, #3b82f6); outline-offset: 1px; }
+.vno-chart-pie-note { font-size: 12px; color: var(--vno-text-secondary, #475569); }
 .vno-chart-data-table [data-chart-remove-row] {
   border: 0;
   background: transparent;
