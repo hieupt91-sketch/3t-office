@@ -610,6 +610,11 @@ export async function runWriterFloatingImageImportTests() {
     const tab = '<span class="vno-tab-character" data-vno-tab-character="true" style="display:inline-block;width:40px">\t</span>';
     const out = new WriterAdapter(null)._tabCharactersForExport(`<p data-vno-pfx="pst=-">Họ\ntên${tab}Phòng</p><p>không tab</p>`);
     check(/<p[^>]*white-space:\s*pre-wrap[^>]*>Họ tên<span[^>]*>\t<\/span>Phòng<\/p>/.test(out), `Tab lost: ${out}`);
+    const tidy = (html) => new WriterAdapter(null)._tabCharactersForExport(html);
+    check(tidy("<p><b>một </b>hết.\n</p>") === "<p><b>một </b>hết.</p>", "Layout newline before </p> becomes an extra space");
+    check(tidy("<p>hết. <b>x \n</b>\n</p>") === "<p>hết. <b>x </b></p>", "Real trailing space must stay");
+    check(tidy('<p data-vno-pfx="pst=-">số 5.0 \nđường\n ba\nhết</p>') === '<p data-vno-pfx="pst=-">số 5.0  đường  ba\nhết</p>', "Two spaces split by a line break must stay two");
+    check(tidy("<p><br/>\n\n</p>") === "<p><br/>\n\n</p>", "Empty paragraph must not change");
     check(out.endsWith("<p>không tab</p>") && !out.includes("width:40px"), `Untouched parts changed: ${out}`);
   });
 

@@ -10,7 +10,7 @@ Ráp = ứng dụng gọi `ooxml-engine` cho phần mở, lưu XLSX. LibreOffice
 | Bản engine dựng sẵn trên GitHub Actions | có, x64, qua smoke test | có, Apple silicon và Intel; qua smoke test ở lượt của PR 71 |
 | Ứng dụng tìm và chạy engine | có, ẩn cửa sổ dòng lệnh | có |
 | Chép engine vào gói cài | `build-pilot.ps1 -OoxmlEngineDir` (**NOT RUN** trên Windows) | `ports/macos/scripts/install-ooxml-engine.sh`, chạy thử trên macOS ở CI |
-| Mở, sửa, lưu XLSX thật trong ứng dụng | **PASS** trên máy Windows của GitHub (36ac328a): 24/24 bài sửa và lưu, 50/50 tệp ngẫu nhiên đúng từng ô, 12/12 PPTX | **PASS** trên Linux và macOS 15 (GitHub, 47b87ae6): 24/24 bài sửa và lưu, 50/50 tệp ngẫu nhiên đúng từng ô |
+| Mở, sửa, lưu XLSX thật trong ứng dụng | **PASS** trên máy Windows của GitHub (e98ea5ac): 24/24 bài sửa và lưu, 50/50 tệp ngẫu nhiên đúng từng ô, 12/12 PPTX; DOCX 11/12, đã sửa tệp còn lại, chờ chạy lại | **PASS** trên Linux và macOS 15 (GitHub, e98ea5ac): 24/24 bài sửa và lưu, 50/50 tệp ngẫu nhiên đúng từng ô, 12/12 PPTX, 12/12 DOCX |
 
 ## Lỗi riêng của Windows đã gặp và đã sửa
 
