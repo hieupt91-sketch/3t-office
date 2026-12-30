@@ -343,34 +343,34 @@ extension XlsxAuthoringTests {
         try dataSheet.renameTableColumn(table: "Bang1", column: "Gia", to: "Đơn giá")
         XCTAssertEqual(dataSheet.tables[0].columns.map(\.name), ["Ten", "Đơn giá"])
         XCTAssertEqual(try dataSheet.value("B1"), .string("Đơn giá"))
-        // Mọi tham chiếu cột Gia được viết lại (trích dẫn vì tên có khoảng trắng);
+        // Mọi tham chiếu cột Gia được viết lại (khoảng trắng và dấu để nguyên, không bao nháy đơn);
         // tham chiếu cột khác, bảng khác, tên trần và cột không có thì giữ nguyên.
-        XCTAssertEqual(formula(kq, "A1"), "SUM(Bang1['Đơn giá'])")
-        XCTAssertEqual(formula(kq, "A2"), "SUM(Bang1[[#Data],['Đơn giá']])")
-        XCTAssertEqual(formula(kq, "A3"), "SUM(Bang1[[#Headers],['Đơn giá']])")
+        XCTAssertEqual(formula(kq, "A1"), "SUM(Bang1[Đơn giá])")
+        XCTAssertEqual(formula(kq, "A2"), "SUM(Bang1[[#Data],[Đơn giá]])")
+        XCTAssertEqual(formula(kq, "A3"), "SUM(Bang1[[#Headers],[Đơn giá]])")
         XCTAssertEqual(formula(kq, "A4"), "Bang1[[#Headers],[Ten]]")
         XCTAssertEqual(formula(kq, "A5"), "SUM(Bang1[#Data])")
-        XCTAssertEqual(formula(kq, "A8"), "ROWS(Bang1['Đơn giá'])")
-        XCTAssertEqual(formula(kq, "A10"), "INDEX(Bang1['Đơn giá'],2)")
+        XCTAssertEqual(formula(kq, "A8"), "ROWS(Bang1[Đơn giá])")
+        XCTAssertEqual(formula(kq, "A10"), "INDEX(Bang1[Đơn giá],2)")
         XCTAssertEqual(formula(kq, "A11"), "SUM(Bang1[Ten])")
-        XCTAssertEqual(formula(kq, "A12"), "SUM(Bang1[[#Totals],['Đơn giá']])")
+        XCTAssertEqual(formula(kq, "A12"), "SUM(Bang1[[#Totals],[Đơn giá]])")
         XCTAssertEqual(formula(kq, "A14"), "SUM(Bang1[KhongCo])")
         XCTAssertEqual(formula(kq, "A15"), "SUM(BangX[Gia])")
         XCTAssertEqual(formula(kq, "A16"), "SUM(Bang1)")
-        XCTAssertEqual(formula(kq, "A17"), "SUM(Bang1[[#Headers],[#Data],['Đơn giá']])")
-        XCTAssertEqual(formula(kq, "A18"), "SUM(Bang1[['Đơn giá'],[Ten]])")
-        XCTAssertEqual(formula(kq, "A19"), "Bang1[@'Đơn giá']")
+        XCTAssertEqual(formula(kq, "A17"), "SUM(Bang1[[#Headers],[#Data],[Đơn giá]])")
+        XCTAssertEqual(formula(kq, "A18"), "SUM(Bang1[[Đơn giá],[Ten]])")
+        XCTAssertEqual(formula(kq, "A19"), "Bang1[[#This Row],[Đơn giá]]")
         XCTAssertEqual(formula(kq, "A22"), "ROWS(Bang1[#Totals])")
-        XCTAssertEqual(formula(kq, "A23"), "SUM(Bang1[[#This Row],['Đơn giá']])")
-        XCTAssertEqual(formula(dataSheet, "D2"), "Bang1[@'Đơn giá']")
+        XCTAssertEqual(formula(kq, "A23"), "SUM(Bang1[[#This Row],[Đơn giá]])")
+        XCTAssertEqual(formula(dataSheet, "D2"), "Bang1[[#This Row],[Đơn giá]]")
         XCTAssertEqual(formula(dataSheet, "D3"), "Bang1[@Ten]")
-        XCTAssertEqual(formula(dataSheet, "D4"), "Bang1[[#This Row],['Đơn giá']]")
+        XCTAssertEqual(formula(dataSheet, "D4"), "Bang1[[#This Row],[Đơn giá]]")
         let saved = try wb.save()
         Fixtures.publishArtifact(saved, name: "gđc-table-rename-column.xlsx")
         let re = try Workbook(data: saved)
         let reKQ = try re.worksheet(named: "KQ")
-        XCTAssertEqual(formula(reKQ, "A1"), "SUM(Bang1['Đơn giá'])")
-        XCTAssertEqual(formula(reKQ, "A19"), "Bang1[@'Đơn giá']")
+        XCTAssertEqual(formula(reKQ, "A1"), "SUM(Bang1[Đơn giá])")
+        XCTAssertEqual(formula(reKQ, "A19"), "Bang1[[#This Row],[Đơn giá]]")
         try RoundTrip.verify(original: data, saved: saved,
                              allowedChanges: ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml",
                                               "xl/tables/table1.xml", "xl/workbook.xml",
@@ -379,6 +379,56 @@ extension XlsxAuthoringTests {
                                               "xl/sharedStrings.xml", "[Content_Types].xml",
                                               "xl/_rels/workbook.xml.rels"],
                              requireChanged: ["xl/tables/table1.xml"], name: "gđc-table-rename-column.xlsx")
+    }
+
+    func testStructuredNameEscaping() {
+        for (name, escaped) in [("Đơn giá", "Đơn giá"), ("a#b", "a'#b"), ("a[b]", "a'[b']"), ("it's", "it''s"), ("@c", "'@c"), ("a,b", "a,b")] {
+            XCTAssertEqual(Workbook.escapeStructuredName(name), escaped)
+            XCTAssertEqual(Workbook.unescapeStructuredName(escaped), name)
+        }
+    }
+
+    func testRenameColumnInGroupForms() {
+        func rename(_ group: String, _ old: String = "Gia", _ new: String = "Đơn giá") -> String? {
+            Workbook.renameColumnInGroup(group, old: old, new: new)
+        }
+        XCTAssertEqual(rename("Gia"), "Đơn giá")
+        XCTAssertEqual(rename("gia"), "Đơn giá", "Excel không phân biệt hoa/thường")
+        XCTAssertEqual(rename("@Gia"), "[#This Row],[Đơn giá]")
+        XCTAssertEqual(rename("@[Đơn giá]", "Đơn giá", "Gia"), "[#This Row],[Gia]")
+        XCTAssertEqual(rename("[Ten]:[Gia]"), "[Ten]:[Đơn giá]", "khoảng cột")
+        XCTAssertEqual(rename("[#Data], [Gia]"), "[#Data], [Đơn giá]")
+        XCTAssertEqual(rename("[#Data],[a'[b']]", "a[b]", "Gia"), "[#Data],[Gia]")
+        XCTAssertEqual(rename("Gia", "Gia", "Số #"), "Số '#")
+        XCTAssertNil(rename("#Data"))
+        XCTAssertNil(rename("[#Data],[Ten]"))
+        XCTAssertTrue(Workbook.groupReferencesColumn("[Ten]:[Gia]", column: "Gia"))
+        XCTAssertFalse(Workbook.groupReferencesColumn("[#Data],[Ten]", column: "Gia"))
+        // Ngoặc vuông đã thoát không kết thúc nhóm sớm.
+        XCTAssertEqual(Workbook.mapStructuredRefs(in: "SUM(Bang1[a'[b']])+1", table: "Bang1") { "X[\($0 ?? "")]" }, "SUM(X[a'[b']])+1")
+    }
+
+    /// Tên đã định nghĩa trỏ vào bảng phải được viết lại, kể cả khi bộ tính chưa hiểu công thức; thuộc tính khác giữ nguyên.
+    func testRenameTableRewritesDefinedNames() throws {
+        let wb = try Workbook(data: try Fixtures.data("xlsx/table-structured-ref.xlsx"))
+        let names = XElement(name: "definedNames")
+        for (name, formula) in [("TongGia", "SUM(Bang1[Gia])"), ("Gia?", "Bang1[Gia]"), ("Khac", "BangX[Gia]")] {
+            let e = XElement(name: "definedName", attributes: [XAttribute(name: "name", value: name), XAttribute(name: "hidden", value: "true"),
+                                                                XAttribute(name: "comment", value: "ghi chú")])
+            e.setText(formula)
+            names.append(e)
+        }
+        wb.document.root.insertChild(names, schemaOrder: Workbook.workbookOrder)
+        let ws = try wb.worksheet(named: "Data")
+        try ws.renameTableColumn(table: "Bang1", column: "Gia", to: "Đơn giá")
+        try ws.renameTable("Bang1", to: "BangMoi")
+        let saved = try wb.save()
+        XCTAssertEqual(try Workbook(data: saved).definedNames.map(\.formula), ["SUM(BangMoi[Đơn giá])", "BangMoi[Đơn giá]", "BangX[Gia]"])
+        let xml = try RoundTrip.partString(saved, "xl/workbook.xml")
+        XCTAssertEqual(xml.components(separatedBy: "hidden=\"true\"").count, 4, xml)
+        XCTAssertEqual(xml.components(separatedBy: "comment=\"ghi chú\"").count, 4, xml)
+        try ws.deleteColumns(at: 2)
+        XCTAssertEqual(wb.definedNames.map(\.formula), ["SUM(#REF!)", "#REF!", "BangX[Gia]"])
     }
 
     func testRenameTable() throws {
@@ -472,7 +522,7 @@ extension XlsxAuthoringTests {
         // Đặt hàm sum cho cột Thành tiền: công thức SUBTOTAL + giá trị đệm tính bằng Swift.
         try ws.setTableTotalsRowFunction(table: "BangKe", column: "Thành tiền", function: "sum")
         XCTAssertEqual(ws.tables[0].columns[4].totalsRowFunction, "sum")
-        XCTAssertEqual(formula(ws, "E7"), "SUBTOTAL(109,BangKe['Thành tiền'])")
+        XCTAssertEqual(formula(ws, "E7"), "SUBTOTAL(109,BangKe[Thành tiền])")
         XCTAssertEqual(try ws.value("E7"), .number(59840000))
         // Tắt hàng tổng: ref thu lại, hàm tổng biến mất, công thức "Tổng:" cũ về lại E7.
         try ws.setTableTotalsRowVisible("BangKe", visible: false)

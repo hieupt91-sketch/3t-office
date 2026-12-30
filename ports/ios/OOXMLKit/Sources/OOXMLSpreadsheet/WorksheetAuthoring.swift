@@ -713,7 +713,7 @@ extension Worksheet {
                 throw SpreadsheetError.invalidSetting("hàm tổng không hỗ trợ: \(fn) (sum, average, count, countNums, min, max, stdDev, var)")
             }
             colEl.setAttribute("totalsRowFunction", fn)
-            let formula = "SUBTOTAL(\(subtotal),\(tableName)[\(Workbook.quoteStructuredName(columnName))])"
+            let formula = "SUBTOTAL(\(subtotal),\(tableName)[\(Workbook.escapeStructuredName(columnName))])"
             let value = try computeTotalsValue(table: tableName, column: columnName, function: fn)
             try setFormula(formula, at: totalsCellRef.a1, cachedValue: value)
         } else {
@@ -881,22 +881,19 @@ extension Workbook {
                 if after < chars.count, chars[after] == "[" {
                     var depth = 0
                     var j = after
-                    var inQuote = false
                     while j < chars.count {
                         let c = chars[j]
-                        if c == "'" {
-                            if inQuote, j + 1 < chars.count, chars[j + 1] == "'" { j += 2; continue }
-                            inQuote.toggle()
-                        } else if !inQuote {
-                            if c == "[" { depth += 1 }
-                            else if c == "]" {
-                                depth -= 1
-                                if depth == 0 { break }
-                            }
+                        // `'` thoát ký tự ngay sau nó (`'[`, `']`, `'#`, `''`).
+                        if c == "'" { j += 2; continue }
+                        if c == "[" { depth += 1 }
+                        else if c == "]" {
+                            depth -= 1
+                            if depth == 0 { break }
                         }
                         j += 1
                     }
                     let end = min(j + 1, chars.count)
+                    guard j < chars.count else { out.append(contentsOf: chars[i...]); return out }
                     let group = String(chars[(after + 1)..<j])
                     if let replacement = handler(group) { out.append(replacement) }
                     else { out.append(String(chars[i..<end])) }
@@ -933,82 +930,94 @@ extension Workbook {
         ",)+-*/^&=<>%;".contains(c)
     }
 
-    /// Đổi tên cột trong một nhóm `[...]` (vd `Gia`, `@Gia`, `[#This Row],[Gia]`,
-    /// `['Gia ban']`). Trả về nhóm mới, hoặc nil nếu không đổi/không nhận dạng được.
+    /// Đổi tên cột trong một nhóm `[...]` (vd `Gia`, `@Gia`, `@[Gia ban]`,
+    /// `[#This Row],[Gia]`, `[Ten]:[Gia]`). Trả về nhóm mới, hoặc nil nếu không đổi/không nhận dạng được.
     static func renameColumnInGroup(_ group: String, old: String, new: String) -> String? {
-        // Dạng cột trần: toàn bộ nhóm là một tên cột (`Gia`, `@Gia`, `'Gia ban'`).
-        if !group.hasPrefix("[") {
-            let at = group.hasPrefix("@")
-            let rawName = at ? String(group.dropFirst()) : group
-            guard unquoteStructuredName(rawName) == old else { return nil }
-            return (at ? "@" : "") + quoteStructuredName(new)
-        }
-        var result = ""
-        var i = group.startIndex
-        var changed = false
-        while i < group.endIndex {
-            guard group[i] == "[" else { return nil }
-            guard let close = group[i...].firstIndex(of: "]") else { return nil }
-            let item = String(group[group.index(after: i)..<close])
-            if item.hasPrefix("#") {
-                result += "[\(item)]"
-            } else {
-                let at = item.hasPrefix("@")
-                let rawName = at ? String(item.dropFirst()) : item
-                let colName = Self.unquoteStructuredName(rawName)
-                if colName == old {
-                    result += "[\(at ? "@" : "")\(Self.quoteStructuredName(new))]"
-                    changed = true
-                } else {
-                    result += "[\(item)]"
-                }
-            }
-            i = group.index(after: close)
-            if i < group.endIndex, group[i] == "," {
-                result += ","
-                i = group.index(after: i)
-            } else if i < group.endIndex {
-                return nil
-            }
-        }
-        return changed ? result : nil
+        rewriteColumns(inGroup: group) { $0.caseInsensitiveCompare(old) == .orderedSame ? new : nil }
     }
 
-    /// Nhóm `[...]` có nhắc tới cột `column` không (kể cả dạng @, trích dẫn, #This Row).
+    /// Nhóm `[...]` có nhắc tới cột `column` không (kể cả dạng @, #This Row, đầu/cuối khoảng cột).
     static func groupReferencesColumn(_ group: String, column: String) -> Bool {
-        // Dạng cột trần: toàn bộ nhóm là một tên cột (`Gia`, `@Gia`, `'Gia ban'`).
-        if !group.hasPrefix("[") {
-            let rawName = group.hasPrefix("@") ? String(group.dropFirst()) : group
-            return unquoteStructuredName(rawName) == column
+        renameColumnInGroup(group, old: column, new: column) != nil
+    }
+
+    /// Áp `transform` lên từng tên cột (đã giải thoát) trong nhóm; nil = giữ cột đó.
+    /// Từ khóa (`#Data`…), dấu phẩy, dấu `:` và khoảng trắng giữ nguyên. Trả về nil khi không cột nào đổi.
+    private static func rewriteColumns(inGroup group: String, _ transform: (String) -> String?) -> String? {
+        if group.hasPrefix("@") {
+            var raw = String(group.dropFirst())
+            if raw.hasPrefix("["), raw.hasSuffix("]") { raw = String(raw.dropFirst().dropLast()) }
+            guard let new = transform(unescapeStructuredName(raw)) else { return nil }
+            // `@` chỉ là cách viết tắt trên giao diện; trong tệp phải là `[#This Row]` (LibreOffice báo Err:507 với `@`).
+            return "[#This Row],[" + escapeStructuredName(new) + "]"
         }
-        var i = group.startIndex
-        while i < group.endIndex {
-            guard group[i] == "[" else { return false }
-            guard let close = group[i...].firstIndex(of: "]") else { return false }
-            let item = String(group[group.index(after: i)..<close])
-            if !item.hasPrefix("#") {
-                let rawName = item.hasPrefix("@") ? String(item.dropFirst()) : item
-                if unquoteStructuredName(rawName) == column { return true }
+        let chars = Array(group)
+        guard chars.first(where: { $0 != " " }) == "[" else {
+            guard !group.hasPrefix("#") else { return nil }
+            return transform(unescapeStructuredName(group)).map(escapeStructuredName)
+        }
+        var out = ""
+        var changed = false
+        var i = 0
+        while i < chars.count {
+            guard chars[i] == "[" else {
+                guard ",: ".contains(chars[i]) else { return nil }
+                out.append(chars[i])
+                i += 1
+                continue
             }
-            i = group.index(after: close)
-            if i < group.endIndex, group[i] == "," { i = group.index(after: i) }
-            else if i < group.endIndex { return false }
+            var j = i + 1
+            while j < chars.count, chars[j] != "]" { j += chars[j] == "'" ? 2 : 1 }
+            guard j < chars.count else { return nil }
+            let item = String(chars[(i + 1)..<j])
+            if !item.hasPrefix("#"), let new = transform(unescapeStructuredName(item)) {
+                out += "[" + escapeStructuredName(new) + "]"
+                changed = true
+            } else {
+                out += "[" + item + "]"
+            }
+            i = j + 1
         }
-        return false
+        return changed ? out : nil
     }
 
-    /// Bỏ cặp nháy đơn bao ngoài (kèm giải thoát `''` → `'`).
-    static func unquoteStructuredName(_ s: String) -> String {
-        guard s.hasPrefix("'"), s.hasSuffix("'"), s.count >= 2 else { return s }
-        return String(s.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
+    /// Bỏ dấu thoát `'` đứng trước ký tự đặc biệt trong tên cột.
+    static func unescapeStructuredName(_ s: String) -> String {
+        var out = ""
+        var escaped = false
+        for c in s {
+            if c == "'", !escaped { escaped = true; continue }
+            out.append(c)
+            escaped = false
+        }
+        return out
     }
 
-    /// Trích dẫn tên cột khi chứa khoảng trắng/ký tự đặc biệt (thoát `'` thành `''`).
-    static func quoteStructuredName(_ name: String) -> String {
-        let needsQuote = name.isEmpty || name.hasPrefix("@")
-            || name.contains(where: { $0.isWhitespace || "[]#,@'".contains($0) })
-        guard needsQuote else { return name }
-        return "'" + name.replacingOccurrences(of: "'", with: "''") + "'"
+    /// Thoát tên cột theo ngữ pháp structure-reference (MS-OI29500 3.2.3.1.1): chỉ `'`, `[`, `]`, `#`
+    /// cần dấu `'` đứng trước; khoảng trắng và dấu tiếng Việt để nguyên. KHÔNG bao tên trong cặp nháy đơn:
+    /// `Bang1['Đơn giá']` là công thức hỏng (LibreOffice báo Err:507). `@` ở đầu cũng thoát để không lẫn với "hàng này".
+    static func escapeStructuredName(_ name: String) -> String {
+        var out = ""
+        for (i, c) in name.enumerated() {
+            if "'[]#".contains(c) || (i == 0 && c == "@") { out.append("'") }
+            out.append(c)
+        }
+        return out
+    }
+
+    /// Viết lại công thức của các tên đã định nghĩa ngay trên phần tử có sẵn: giữ nguyên mọi thuộc tính và không
+    /// đòi hỏi tên/công thức phải qua bộ kiểm của `defineName` (tệp thật có thể chứa cú pháp bộ tính chưa hiểu).
+    private func rewriteDefinedNames(_ transform: (String) -> String) -> Bool {
+        var changed = false
+        for element in document.root.firstChild(NS.s, "definedNames")?.children(NS.s, "definedName") ?? [] {
+            let formula = element.textContent
+            let rewritten = transform(formula)
+            guard rewritten != formula else { continue }
+            element.setText(rewritten)
+            changed = true
+        }
+        if changed { package.markModified(workbookPart) }
+        return changed
     }
 
     /// Viết lại mọi tham chiếu cấu trúc tới bảng `oldName` thành `newName`
@@ -1026,17 +1035,12 @@ extension Workbook {
             }
             if rewrote { changed = true }
         }
-        for dn in definedNames {
-            let newFormula = Self.mapStructuredRefs(in: dn.formula, table: oldName) { group in
+        if rewriteDefinedNames({ formula in
+            Self.mapStructuredRefs(in: formula, table: oldName) { group in
                 guard let g = group else { return newName }
                 return newName + "[" + g + "]"
             }
-            if newFormula != dn.formula {
-                let localSheet = dn.localSheetIndex.flatMap { sheets.indices.contains($0) ? sheets[$0].name : nil }
-                try defineName(dn.name, formula: newFormula, localSheet: localSheet, hidden: dn.hidden)
-                changed = true
-            }
-        }
+        }) { changed = true }
         if changed { invalidateCalcChain(); requestRecalculation() }
         return changed
     }
@@ -1056,18 +1060,13 @@ extension Workbook {
             }
             if rewrote { changed = true }
         }
-        for dn in definedNames {
-            let newFormula = Self.mapStructuredRefs(in: dn.formula, table: tableName) { group in
+        if rewriteDefinedNames({ formula in
+            Self.mapStructuredRefs(in: formula, table: tableName) { group in
                 guard let g = group else { return nil }
                 guard let renamed = Self.renameColumnInGroup(g, old: oldName, new: newName) else { return nil }
                 return tableName + "[" + renamed + "]"
             }
-            if newFormula != dn.formula {
-                let localSheet = dn.localSheetIndex.flatMap { sheets.indices.contains($0) ? sheets[$0].name : nil }
-                try defineName(dn.name, formula: newFormula, localSheet: localSheet, hidden: dn.hidden)
-                changed = true
-            }
-        }
+        }) { changed = true }
         if changed { invalidateCalcChain(); requestRecalculation() }
         return changed
     }
@@ -1091,8 +1090,8 @@ extension Workbook {
             }
             if rewrote { changed = true }
         }
-        for dn in definedNames {
-            let newFormula = Self.mapStructuredRefs(in: dn.formula, table: tableName) { group in
+        if rewriteDefinedNames({ formula in
+            Self.mapStructuredRefs(in: formula, table: tableName) { group in
                 guard let g = group else { return "#REF!" }
                 if let col = column {
                     guard Self.groupReferencesColumn(g, column: col) else { return nil }
@@ -1100,12 +1099,7 @@ extension Workbook {
                 }
                 return "#REF!"
             }
-            if newFormula != dn.formula {
-                let localSheet = dn.localSheetIndex.flatMap { sheets.indices.contains($0) ? sheets[$0].name : nil }
-                try defineName(dn.name, formula: newFormula, localSheet: localSheet, hidden: dn.hidden)
-                changed = true
-            }
-        }
+        }) { changed = true }
         if changed { invalidateCalcChain(); requestRecalculation() }
         return changed
     }
