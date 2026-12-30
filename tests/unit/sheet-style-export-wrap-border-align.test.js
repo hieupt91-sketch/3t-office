@@ -38,12 +38,12 @@ export async function runSheetStyleExportWrapBorderAlignTests() {
   });
   test("Viền chung `border` được xuất thành 4 cạnh fo:border-*", () => {
     const xml = fods({ border: "2px solid #0f172a" });
-    for (const side of ["left", "right", "top", "bottom"]) assert(xml.includes(`fo:border-${side}="1.5pt solid #0f172a"`), `thiếu fo:border-${side}`);
+    for (const side of ["left", "right", "top", "bottom"]) assert(xml.includes(`fo:border-${side}="1.76pt solid #0f172a"`), `thiếu fo:border-${side}`);
   });
   test("Viền theo cạnh riêng vẫn thắng viền chung", () => {
     const xml = fods({ border: "2px solid #0f172a", borderBottom: "1px solid #ff0000" });
     assert(xml.includes('fo:border-bottom="0.75pt solid #ff0000"'), "cạnh dưới riêng bị ghi đè");
-    assert(xml.includes('fo:border-top="1.5pt solid #0f172a"'), "cạnh trên mất viền chung");
+    assert(xml.includes('fo:border-top="1.76pt solid #0f172a"'), "viền 2px phải đủ 1,75pt để LibreOffice ghi thành viền vừa (medium)");
   });
   test("Hash kiểu đổi khi thêm viền chung (không còn bị coi là ô chưa sửa)", () => {
     const adapter = new SheetAdapter(null);
