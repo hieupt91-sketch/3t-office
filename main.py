@@ -4324,7 +4324,9 @@ class VnOfficeApi:
                 return None
             open_module = _load_local_module("vno_ooxml_engine_open", _OOXML_ENGINE_OPEN_PATH)
             client = client_module.EngineClient(engine_path)
-            session, reason = open_module.open_full_load_detailed(src_path, client=client)
+            session, reason = open_module.open_full_load_detailed(
+                src_path, client=client, read_head=_ooxml_zip_patch().sheet_head_fods_for_engine,
+            )
         except Exception as exc:
             _open_perf_log(
                 "sheet_open_stage", (time.perf_counter() - started) * 1000,

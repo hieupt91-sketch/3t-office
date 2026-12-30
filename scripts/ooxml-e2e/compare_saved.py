@@ -58,8 +58,19 @@ def read(path):
 def main():
     source, saved, expected = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
     before, old, _ = read(source)
-    after, new, _ = read(saved)
+    after, new, parts = read(saved)
     problems = []
+    # "@active": trang tính phải mở ra khi mở lại tệp; chỉ khi đó dấu tabSelected mới được phép đổi.
+    active = expected.pop("@active", None)
+    if active is not None:
+        names = [s.get("name") for s in ET.fromstring(after.read("xl/workbook.xml")).iter(f"{M}sheet")]
+        views = [int(v.get("activeTab", 0)) for v in ET.fromstring(after.read("xl/workbook.xml")).iter(f"{M}workbookView")]
+        if [names[v] for v in views] != [active]:
+            problems.append(f"trang mở ra: {views} trong {names}, chờ {active}")
+        for name, part in parts.items():
+            selected = any(v.get("tabSelected") in ("1", "true") for v in ET.fromstring(after.read(part)).iter(f"{M}sheetView"))
+            if selected != (name == active):
+                problems.append(f"tabSelected sai ở {name}")
     if set(before.namelist()) - set(after.namelist()) - {"xl/calcChain.xml"}:
         problems.append("mất phần: " + ", ".join(set(before.namelist()) - set(after.namelist())))
     for name in before.namelist():
@@ -69,6 +80,9 @@ def main():
     for part in [n for n in before.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)]:
         # So dạng chuẩn hóa: <a></a> và <a/> là một; <dimension> được phép nới khi thêm ô ngoài vùng cũ.
         strip = lambda data: ET.canonicalize(re.sub(rb"<(\w+:)?sheetData\b.*</(\w+:)?sheetData>|<(\w+:)?dimension[^>]*>", b"", data, flags=re.S).decode("utf-8"))
+        if active is not None:
+            plain = strip
+            strip = lambda data, plain=plain: plain(re.sub(rb'\s+tabSelected="[^"]*"', b"", data))
         if strip(before.read(part)) != strip(after.read(part)):
             problems.append(f"ngoài sheetData bị đổi: {part}")
     empty = (None, None, "0", "")

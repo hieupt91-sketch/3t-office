@@ -3087,6 +3087,92 @@ def parse_data_validations_from_fods(fods_xml: str | None) -> dict[str, list[dic
     return result
 
 
+_VALIDATION_TYPES = {"list", "whole", "decimal", "date", "time", "textLength", "custom"}
+
+
+def parse_data_validations_from_xlsx(xlsx_bytes: bytes) -> dict[str, list[dict]]:
+    """Đọc trọn quy tắc kiểm tra dữ liệu, gồm cả dạng x14 (danh sách lấy từ trang khác).
+
+    LibreOffice đổi nguồn vùng ô sang cú pháp riêng, bỏ giới hạn là công thức và không cho biết các vùng rời. Mỗi
+    vùng của ``sqref`` thành một quy tắc; ``base`` là ô mà tham chiếu tương đối trong công thức tính từ đó.
+    """
+    result: dict[str, list[dict]] = {}
+    for sheet_name, entry_path in _resolve_xlsx_sheet_entries(xlsx_bytes).items():
+        shell = _worksheet_shell(xlsx_bytes, entry_path)
+        for raw_attrs, body in re.findall(
+            r"<(?:\w+:)?dataValidation(?=[\s>/])((?:[^>\"']|\"[^\"]*\"|'[^']*')*?)(?:/>|>([\s\S]*?)</(?:\w+:)?dataValidation\s*>)", shell):
+            attrs = {key: _unescape_xml(value) for key, value in _xml_attrs(raw_attrs).items()}
+            kind = attrs.get("type", "none")
+            ranges = attrs.get("sqref", "").split() or _unescape_xml(
+                "".join(re.findall(r"<(?:\w+:)?sqref>([^<]*)</", body))).split()
+            if kind not in _VALIDATION_TYPES or not ranges:
+                continue
+
+            def operand(tag: str):
+                found = re.search(rf"<(?:\w+:)?{tag}\s*>([\s\S]*?)</(?:\w+:)?{tag}\s*>", body)
+                text = _unescape_xml(re.sub(r"<[^>]*>", "", found.group(1))).strip() if found else ""
+                if re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", text):
+                    number = float(text)
+                    return int(number) if number.is_integer() else number
+                return f"={text}" if text else None
+
+            first, second = operand("formula1"), operand("formula2")
+            if first is None:
+                continue
+            rule: dict = {"type": kind, "base": re.split(r":", ranges[0])[0].replace("$", "")}
+            if kind == "list":
+                literal = re.fullmatch(r'="((?:[^"]|"")*)"', str(first))
+                if literal:
+                    rule["values"] = [item.strip() for item in literal.group(1).replace('""', '"').split(",") if item.strip()]
+                else:
+                    rule["values"], rule["source"] = [], str(first) if str(first).startswith("=") else f"={first}"
+                if attrs.get("showDropDown") in ("1", "true"):
+                    rule["hideDropDown"] = True
+            elif kind == "custom":
+                rule.update(operator="equal", formula1=str(first) if str(first).startswith("=") else f"={first}")
+            else:
+                rule["operator"] = attrs.get("operator", "between")
+                rule["formula1"] = first
+                if rule["operator"] in ("between", "notBetween") and second is not None:
+                    rule["formula2"] = second
+                if kind == "whole" and rule["operator"] == "between" and not isinstance(first, str) and not isinstance(second, str) and second is not None:
+                    rule.update(type="numberRange", min=first, max=second)
+            rule["allowBlank"] = attrs.get("allowBlank") in ("1", "true")
+            rule["showInputMessage"] = attrs.get("showInputMessage") in ("1", "true")
+            rule["showErrorMessage"] = attrs.get("showErrorMessage") in ("1", "true")
+            rule["errorStyle"] = attrs.get("errorStyle", "stop")
+            for key, name in (("inputTitle", "promptTitle"), ("inputMessage", "prompt"), ("errorTitle", "errorTitle"), ("errorMessage", "error")):
+                rule[key] = attrs.get(name, "")
+            for ref in ranges:
+                result.setdefault(sheet_name, []).append({**rule, "sqref": ref.replace("$", "")})
+    return result
+
+
+def apply_data_validations_to_fods(fods_xml: str, validations_by_sheet: dict[str, list[dict]]) -> str:
+    """Thay khối ``content-validations`` của LibreOffice bằng quy tắc đọc thẳng từ XLSX."""
+    xml = re.sub(r"<table:content-validations\b[^>]*>[\s\S]*?</table:content-validations\s*>", "", fods_xml, count=1)
+    definitions = []
+    for sheet_name, rules in validations_by_sheet.items():
+        for rule in rules:
+            payload = {key: value for key, value in rule.items() if key != "sqref"}
+            definitions.append(
+                f'<table:content-validation table:name="vno_xlsx_validation_{len(definitions) + 1}" table:condition=""'
+                f' vno:validation-sheet="{_escape_xml(sheet_name)}" vno:validation-range="{_escape_xml(rule["sqref"])}"'
+                f' vno:validation-json="{_escape_xml(json.dumps(payload, ensure_ascii=False))}"/>'
+            )
+    if not definitions:
+        return xml
+    opening = re.search(r"<office:spreadsheet\b[^>]*>", xml)
+    if not opening:
+        return fods_xml
+    block = f'<table:content-validations>{"".join(definitions)}</table:content-validations>'
+    return xml[:opening.end()] + block + xml[opening.end():]
+
+
+def _overlay_data_validations_from_xlsx(xlsx_bytes: bytes, fods_xml: str) -> str:
+    return apply_data_validations_to_fods(fods_xml, parse_data_validations_from_xlsx(xlsx_bytes))
+
+
 def apply_data_validations_to_worksheet(sheet_xml: str, validations: list[dict]) -> str:
     """Replace worksheet data validations from explicit app metadata using string patches only."""
     xml = re.sub(
@@ -3120,7 +3206,7 @@ def apply_data_validations_to_worksheet(sheet_xml: str, validations: list[dict])
             f'sqref="{_escape_xml(sqref)}"',
         ]
         if validation_type == "list":
-            attrs.append('showDropDown="0"')
+            attrs.append(f'showDropDown="{1 if rule.get("hideDropDown") else 0}"')
         elif validation_type != "custom":
             attrs.append(f'operator="{operator_map.get(str(rule.get("operator") or "between"), "between")}"')
         if rule.get("showInputMessage"):
@@ -3134,12 +3220,13 @@ def apply_data_validations_to_worksheet(sheet_xml: str, validations: list[dict])
         if validation_type == "list":
             values = rule.get("values") if isinstance(rule.get("values"), list) else str(rule.get("formula1") or "").split(",")
             joined = ",".join(str(value).replace('"', '""') for value in values)
-            formula1 = f'"{joined}"'
+            source = str(rule.get("source") or "").lstrip("=")
+            formula1 = source or f'"{joined}"'
         elif validation_type == "custom":
             formula1 = str(rule.get("formula1") or "").lstrip("=")
         else:
-            formula1 = str(rule.get("formula1", rule.get("min", "")))
-        formula2 = str(rule.get("formula2", rule.get("max", ""))) if operator_map.get(str(rule.get("operator") or "between"), "between") in ("between", "notBetween") else ""
+            formula1 = str(rule.get("formula1", rule.get("min", ""))).lstrip("=")
+        formula2 = str(rule.get("formula2", rule.get("max", ""))).lstrip("=") if operator_map.get(str(rule.get("operator") or "between"), "between") in ("between", "notBetween") else ""
         children = f'<formula1>{_escape_xml(formula1)}</formula1>'
         if formula2:
             children += f'<formula2>{_escape_xml(formula2)}</formula2>'
@@ -8058,7 +8145,8 @@ def apply_page_setup_metadata_to_fods(fods_xml: str, metadata_by_sheet: dict[str
         for key, value in values.items():
             encoded = _escape_xml(value)
             if re.search(rf'\b{re.escape(key)}="', attrs, re.IGNORECASE):
-                attrs = re.sub(rf'\b{re.escape(key)}="[^"]*"', f'{key}="{encoded}"', attrs, count=1, flags=re.IGNORECASE)
+                attrs = re.sub(rf'\b{re.escape(key)}="[^"]*"', lambda _match: f'{key}="{encoded}"',  # hàm: "\\u…" trong JSON không phải mã thay thế
+                                attrs, count=1, flags=re.IGNORECASE)
             else:
                 attrs += f' {key}="{encoded}"'
         return f'<table:table{attrs}>'
@@ -17254,6 +17342,7 @@ def overlay_sheet_xlsx_fods(
     # inject <table:database-ranges> into FODS so parseFods can restore
     # the filter state.
     xml = _overlay_autofilter_from_xlsx(xlsx_bytes, xml)
+    xml = _overlay_data_validations_from_xlsx(xlsx_bytes, xml)
     xml = _overlay_sheet_layout_from_xlsx(xlsx_bytes, xml)
     xml = _overlay_sheet_cell_metadata_from_xlsx(
         xlsx_bytes,
@@ -17366,6 +17455,7 @@ def _overlay_sheet_xlsx_fods_p1_run(
     )
     xml = timed(structured_helper, overlay_sheet_xlsx_structured_formulas, xlsx_bytes, xml)
     xml = timed("overlay_autofilter", _overlay_autofilter_from_xlsx, xlsx_bytes, xml)
+    xml = timed("overlay_data_validations", _overlay_data_validations_from_xlsx, xlsx_bytes, xml)
     xml = timed("overlay_layout", _overlay_sheet_layout_from_xlsx, xlsx_bytes, xml)
     tab_colors = timed("parse_tab_colors", parse_tab_colors_from_xlsx, xlsx_bytes)
     if skeleton:
@@ -21530,6 +21620,85 @@ def overlay_sheet_xlsx_split_panes(xlsx_bytes: bytes, fods_xml: str | None) -> s
         if split:
             split_by_sheet[sheet_name] = split
     return apply_split_panes_to_fods(xml, split_by_sheet)
+
+
+def sheet_head_fods_for_engine(xlsx_bytes: bytes) -> dict:
+    """Phần KHÔNG phải ô của sổ XLSX cho đường mở bằng ooxml-engine.
+
+    Trả một FODS chỉ có các bảng rỗng, đã phủ đúng những bước mà đường LibreOffice phủ (tiêu đề in, lề, trang in, chia
+    khung, kịch bản, định dạng có điều kiện). Giao diện đọc nó bằng chính ``parseFods`` nên hai đường mở cho cùng
+    một mô hình. ``handled`` ghi theo sheet những tính năng đã đọc TRỌN; tính năng đọc sót thì không ghi để phía gọi
+    rơi về LibreOffice.
+    """
+    try:
+        entries = _resolve_xlsx_sheet_entries(xlsx_bytes)
+        no_footer = _escape_xml(json.dumps({"footer": {"center": ""}}))
+        tables = "".join(
+            # Không ghi gì thì chân trang trống như Excel, không phải "Trang &P / &N" mặc định của sổ mới.
+            f'<table:table table:name="{_escape_xml(name)}" vno:page-header-footer="{no_footer}"><table:table-column/><table:table-row><table:table-cell/>'
+            "</table:table-row></table:table>" for name in entries
+        )
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+            'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+            'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+            'xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" '
+            f'xmlns:vno="{SHEET_VNO_NS}" office:mimetype="application/vnd.oasis.opendocument.spreadsheet">'
+            f"<office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body></office:document>"
+        )
+        workbook = read_zip_entry(xlsx_bytes, XLSX_WORKBOOK_ENTRY)
+        if workbook:
+            titles = parse_print_titles_from_workbook(workbook.decode("utf-8", errors="replace"))
+            xml = apply_print_titles_to_fods(xml, titles)
+        for overlay in (overlay_page_margins_to_fods, overlay_sheet_xlsx_split_panes, overlay_sheet_xlsx_print_options,
+                        overlay_sheet_xlsx_page_setup, _overlay_scenarios_from_xlsx,
+                        _overlay_autofilter_from_xlsx, _overlay_data_validations_from_xlsx):
+            xml = overlay(xlsx_bytes, xml)
+        rules = parse_conditional_formatting_from_xlsx(xlsx_bytes)
+        xml = apply_conditional_formatting_to_fods(xml, rules)
+
+        tables_by_sheet = _parse_xlsx_tables(xlsx_bytes, entries)
+        handled: dict[str, list[str]] = {}
+        page_breaks: dict[str, dict[str, list[int]]] = {}
+        for name, entry_path in entries.items():
+            shell = _worksheet_shell(xlsx_bytes, entry_path)
+            features = []
+            # x14 (extLst) có luật mà bộ đọc trên bỏ qua: không nhận là đã đọc trọn.
+            if not re.search(r"<\w+:conditionalFormatting\b", shell) and _cf_rule_instances(shell) == len(rules.get(name, [])):
+                features.append("conditionalFormatting")
+            # Mọi dataValidation khác "any" đều đọc được nguyên văn.
+            features.append("dataValidations")
+            if len(tables_by_sheet.get(name, [])) == len(re.findall(r"<tablePart\b", shell)):
+                features.append("tableParts")
+            handled[name] = features
+            breaks = {
+                "rows": _page_break_starts(shell, "rowBreaks"), "cols": _page_break_starts(shell, "colBreaks"),
+            }
+            if breaks["rows"] or breaks["cols"]:
+                page_breaks[name] = breaks
+        return {"fods": xml, "handled": handled, "pageBreaks": page_breaks}
+    finally:
+        _clear_zip_entry_cache()
+
+
+def _cf_rule_instances(sheet_shell: str) -> int:
+    """Số luật định dạng có điều kiện × số vùng áp dụng, đúng cách ``parse_conditional_formatting_from_xlsx`` tách."""
+    total = 0
+    for attrs, body in re.findall(r"<conditionalFormatting\b([^>]*)>([\s\S]*?)</conditionalFormatting\s*>", sheet_shell):
+        total += len(_cf_attrs(attrs).get("sqref", "").split()) * len(re.findall(r"<cfRule\b", body))
+    return total
+
+
+def _page_break_starts(sheet_shell: str, tag: str) -> list[int]:
+    """Hàng/cột ĐẦU TIÊN của trang mới (``brk id`` của Excel là hàng/cột cuối của trang trước)."""
+    block = re.search(rf"<{tag}\b[^>]*>([\s\S]*?)</{tag}\s*>", sheet_shell)
+    starts = {
+        int(attrs["id"]) + 1 for attrs in map(_xml_attrs, re.findall(r"<brk\b([^>]*)>", block.group(1) if block else ""))
+        if attrs.get("id", "").isdigit() and attrs.get("man", "0") in ("1", "true")
+    }
+    return sorted(starts)
 
 
 def overlay_slides_pptx_fodp(pptx_bytes: bytes, fodp_xml: str | None) -> str:

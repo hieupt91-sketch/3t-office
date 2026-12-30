@@ -19,6 +19,7 @@ import {
   applyEngineWindow,
   buildEngineWorkbook,
   engineMissingRanges,
+  engineRowOutlineGroups,
   engineRangeIsLoaded,
 } from "./sheet-engine-mapper.js";
 import {
@@ -27,6 +28,7 @@ import {
   serializeSheetRangeToClipboard
 } from "../../../platform/clipboard/office-clipboard.js";
 import { extractSheetRangeData, extractSheetChartData } from "../../../apps/sheet/sheet-chart-data.js";
+import { translateFormulaRefs } from "../../../apps/sheet/formula-ref-shift.js";
 import { TABLE_STYLE_PRESETS, findTableStylePreset } from "../../../apps/sheet/cell-style-presets.js";
 import { parseInternalLink, formatInternalLink, toFodsHref, fromFodsHref } from "../../../apps/sheet/sheet-internal-link.js";
 import { showShapeGalleryDialog } from "../../../apps/sheet/sheet-shape-gallery.js";
@@ -3406,7 +3408,8 @@ export class SheetAdapter {
         ref: `${match[3]}${match[4]}:${match[5]}${match[6]}`,
         hasHeaders: get("table-headers") !== "false",
         style: preset.id,
-        excelStyle: preset.excelStyle || preset.id,
+        // Kiểu dựng sẵn của Excel mà ứng dụng chưa vẽ: hiện bằng kiểu mặc định nhưng lưu lại đúng tên cũ.
+        excelStyle: /^TableStyle(?:Light|Medium|Dark)\d+$/.test(rawStyle) ? rawStyle : preset.excelStyle || preset.id,
         showAutoFilter: get("table-show-autofilter") !== "false",
         showRowStripes: get("table-row-stripes") !== "false",
         showColumnStripes: get("table-column-stripes") === "true",
@@ -3418,6 +3421,11 @@ export class SheetAdapter {
       return "";
     });
     if (Object.keys(importedTablesBySheet).length) workbook.tablesBySheet = importedTablesBySheet;
+    this._paintImportedTables(workbook, importedTablesBySheet);
+  }
+
+  /** Phủ màu của kiểu bảng lên các ô của bảng (chỉ để hiển thị). */
+  _paintImportedTables(workbook, importedTablesBySheet) {
     for (const [sheetName, tables] of Object.entries(importedTablesBySheet)) {
       const cells = workbook.sheetsData?.[sheetName];
       if (!cells) continue;
@@ -3479,7 +3487,7 @@ export class SheetAdapter {
         const quotedSheet = /^[A-Za-z0-9_]+$/.test(sheetName) ? sheetName : `'${sheetName.replace(/'/g, "''")}'`;
         const address = `${quotedSheet}.${match[1]}${match[2]}:${quotedSheet}.${match[3]}${match[4]}`;
         const preset = findTableStylePreset(table.style || table.excelStyle);
-        const style = preset.excelStyle || table.excelStyle || table.style || "TableStyleMedium2";
+        const style = table.excelStyle || preset.excelStyle || table.style || "TableStyleMedium2";
         ranges.push(
           `<table:database-range table:name="${this._escapeXml(table.name)}"`
           + ` table:target-range-address="${this._escapeXml(address)}" table:display-filter-buttons="${table.showAutoFilter === false ? "false" : "true"}"`
@@ -3899,8 +3907,9 @@ export class SheetAdapter {
         const name = `vno_validation_${sheetIndex + 1}_${ruleIndex + 1}`;
         let condition = "";
         if (rule.type === "list") {
+          const source = rule.source ? this._formulaToOdf(rule.source).replace(/^of:=/, "") : "";
           const values = Array.isArray(rule.values) ? rule.values : String(rule.values || "").split(",");
-          const quoted = values.map(value => `&quot;${this._escapeXml(String(value).trim().replace(/"/g, '""'))}&quot;`).join(";");
+          const quoted = source ? this._escapeXml(source) : values.map(value => `&quot;${this._escapeXml(String(value).trim().replace(/"/g, '""'))}&quot;`).join(";");
           if (!quoted) return;
           condition = `of:cell-content-is-in-list(${quoted})`;
         } else if (rule.type === "custom") {
@@ -3908,9 +3917,11 @@ export class SheetAdapter {
           if (!formula) return;
           condition = `of:is-true-formula(${this._escapeXml(formula)})`;
         } else {
-          const first = Number(rule.formula1 ?? rule.min);
-          const second = Number(rule.formula2 ?? rule.max);
-          if (!Number.isFinite(first)) return;
+          const operand = value => String(value ?? "").startsWith("=")
+            ? this._escapeXml(this._formulaToOdf(value).replace(/^of:=/, "")) : Number(value);
+          const first = operand(rule.formula1 ?? rule.min);
+          const second = operand(rule.formula2 ?? rule.max);
+          if (Number.isNaN(first)) return;
           const typeGuard = {
             numberRange: "cell-content-is-whole-number()", whole: "cell-content-is-whole-number()",
             decimal: "cell-content-is-decimal-number()", date: "cell-content-is-date()",
@@ -4873,6 +4884,11 @@ ${pristineXlsxMarker}${docPropsMarker}
     const listMatch = raw.match(/cell-content-is-in-list\((.+)\)\s*$/i);
     if (listMatch) {
       const inner = listMatch[1];
+      // Nguồn là vùng ô hoặc tên vùng, không phải chuỗi trong ngoặc kép.
+      if (!/^\s*["']/.test(inner) || /^\s*'[^']*'[#$.!]/.test(inner)) {
+        const source = this._formulaFromOdf(`of:=${inner.trim()}`).replace(/((?:'(?:[^']|'')+'|[^'!:=(]+)!)([^:]+):\1/g, "$1$2:");
+        if (/[A-Za-z]/.test(source) && !source.includes(";")) return { type: "list", values: [], source };
+      }
       const parts = inner.includes(";") ? inner.split(";") : inner.split(",");
       const values = parts.map(part => part.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       return values.length ? { type: "list", values } : null;
@@ -4973,7 +4989,9 @@ ${pristineXlsxMarker}${docPropsMarker}
         condition: this._unescapeXml(attrs.match(/table:condition=["']([^"']*)["']/i)?.[1] || ""),
         base: this._unescapeXml(attrs.match(/table:base-cell-address=["']([^"']*)["']/i)?.[1] || ""),
         allowBlank: attrs.match(/table:allow-empty-cell=["']([^"']*)["']/i)?.[1] !== "false",
-        metadata
+        metadata,
+        sheet: this._unescapeXml(attrs.match(/vno:validation-sheet=["']([^"']*)["']/i)?.[1] || ""),
+        range: this._parseOdfTargetRange(attrs.match(/vno:validation-range=["']([^"']*)["']/i)?.[1], "")?.range || null
       });
       return "";
     });
@@ -5008,6 +5026,19 @@ ${pristineXlsxMarker}${docPropsMarker}
     for (const [name, definition] of definitions.entries()) {
       const parsed = definition.metadata || this._parseValidationCondition(definition.condition);
       if (!parsed) continue;
+      // Có vùng chính xác thì dùng: gộp các ô về một hình bao làm quy tắc nhiều vùng rời phủ cả ô ở giữa.
+      if (definition.metadata && definition.range && workbook.dataValidationsBySheet[definition.sheet]) {
+        const { base, ...rule } = parsed;
+        const start = definition.range.start;
+        const from = /^([A-Z]+)(\d+)$/.exec(base || "");
+        if (from) for (const key of ["formula1", "formula2", "source"]) {
+          if (String(rule[key] ?? "").startsWith("=")) {
+            rule[key] = translateFormulaRefs(rule[key], start.r - Number(from[2]), this._columnNumber(start.c) - this._columnNumber(from[1]));
+          }
+        }
+        workbook.dataValidationsBySheet[definition.sheet].push({ ...rule, id: `dv-import-${++dvIndex}`, range: definition.range });
+        continue;
+      }
       const hits = hitsByName.get(name) || [];
       const bySheet = new Map();
       for (const hit of hits) {
@@ -6232,6 +6263,7 @@ ${pristineXlsxMarker}${docPropsMarker}
     const openId = payload.openId || result?.openId || null;
     const options = { payload, numberFormatFromExcelCode };
     const workbook = buildEngineWorkbook(payload, this, { numberFormatFromExcelCode });
+    this._mergeEngineHead(workbook, payload.head);
     const windows = [];
     let totalRows = 0;
     for (const sheet of workbook.sheets) {
@@ -6251,6 +6283,11 @@ ${pristineXlsxMarker}${docPropsMarker}
       if (loaded?.ok !== true) throw new Error(loaded?.error || "Không nạp được cửa sổ dữ liệu.");
       return loaded;
     };
+    const outlineRows = {};
+    const noteOutline = (sheet, rows) => {
+      for (const row of rows || []) if (row.outlineLevel > 0) (outlineRows[sheet] ||= []).push(row);
+    };
+    noteOutline(payload.firstWindow?.sheet, payload.firstWindow?.rows);
     let loadedRows = 0;
     // Xin trước một khối trong lúc dựng khối hiện tại; đọc tuần tự nên engine không phải chạy song song.
     let next = windows.length ? read(windows[0]) : null;
@@ -6259,6 +6296,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       next = index + 1 < windows.length ? read(windows[index + 1]) : null;
       next?.catch(() => {});
       applyEngineWindow(workbook, windows[index][0], window, this, options);
+      noteOutline(windows[index][0], window.rows);
       loadedRows += windows[index][2] - windows[index][1] + 1;
       this.shell?.setStatus?.(`Đang nạp dữ liệu bảng tính… ${Math.round(loadedRows * 100 / totalRows)}%`);
     }
@@ -6271,6 +6309,10 @@ ${pristineXlsxMarker}${docPropsMarker}
         { data: workbook.sheetsData[sheet], mergedRanges: workbook.mergedRangesBySheet[sheet] },
       );
     }
+    if (workbook.tablesBySheet) this._paintImportedTables(workbook, workbook.tablesBySheet);
+    let outlineIndex = 0;
+    workbook.outlineGroupsBySheet = Object.fromEntries(workbook.sheets.map(sheet => [sheet,
+      engineRowOutlineGroups(outlineRows[sheet]).map(group => ({ id: `outline-import-${++outlineIndex}`, ...group }))]));
     // Sổ đã đủ: không để lại sổ đăng ký vùng thiếu nào cho lưới.
     workbook.engineLoadedRanges = null;
     workbook.engineMaterializedSheets = null;
@@ -6279,6 +6321,23 @@ ${pristineXlsxMarker}${docPropsMarker}
     const release = globalUnoBridge?.desktopApi?.sheet_engine_release;
     if (typeof release === "function") Promise.resolve(release(String(openId || ""))).catch(() => {});
     return true;
+  }
+
+  /**
+   * Phần không phải ô (trang in, chia khung, kịch bản, định dạng có điều kiện) đến dưới dạng FODS chỉ có bảng rỗng,
+   * đọc bằng chính `parseFods` để hai đường mở cho cùng một mô hình.
+   */
+  _mergeEngineHead(workbook, head) {
+    if (!head?.fods) return;
+    const parsed = this.parseFods(head.fods);
+    for (const key of ["pageSetupBySheet", "splitPanesBySheet", "scenariosBySheet", "conditionalFormattingBySheet", "dataValidationsBySheet",
+      "autoFilterBySheet", "tablesBySheet"]) {
+      if (parsed[key] !== undefined) workbook[key] = parsed[key];
+    }
+    workbook.pageBreaksBySheet = Object.fromEntries(workbook.sheets.map(name => {
+      const breaks = head.pageBreaks?.[name] || {};
+      return [name, { rows: [...(breaks.rows || [])], cols: (breaks.cols || []).map(column => this._columnName(column)) }];
+    }));
   }
 
   /** Gọi API cửa sổ của S3-1 qua cầu pywebview (hoặc hàm tiêm khi test). */

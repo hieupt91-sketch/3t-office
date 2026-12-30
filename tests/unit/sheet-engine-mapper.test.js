@@ -7,6 +7,7 @@ import {
   engineColumnWidthPx,
   engineDefaultColumnPx,
   engineMissingRanges,
+  engineRowOutlineGroups,
   engineRangeIsLoaded,
   mapEngineCell,
   mapEngineStyle,
@@ -398,6 +399,33 @@ export async function runSheetEngineMapperTests() {
     try { await localAdapter.loadFromEngineFully({ enginePayload: payload }); } catch (error) { message = error.message; }
     assertEqual(message, "hỏng", "lỗi được đẩy ra để rơi về LibreOffice");
     assertEqual(committed.length, 0, "không commit");
+  });
+
+  await test("S3-3: nhóm hàng dựng từ outlineLevel, nhóm trong trước nhóm ngoài", () => {
+    const rows = [[2, 1], [3, 2], [4, 2], [5, 1], [8, 1, true], [9, 1, true], [12, 1]].map(([r, outlineLevel, hidden]) => ({ r, outlineLevel, hidden }));
+    assertEqual(JSON.stringify(engineRowOutlineGroups([...rows.slice(3), ...rows.slice(0, 3)])), JSON.stringify([
+      { axis: "row", start: 3, end: 4, collapsed: false }, { axis: "row", start: 2, end: 5, collapsed: false },
+      { axis: "row", start: 8, end: 9, collapsed: true },
+    ]), "nhóm");
+  });
+
+  await test("S3-3 adapter: phần không phải ô (trang in, quy tắc, bảng, ngắt trang) lấy từ head", async () => {
+    const { payload, committed, localAdapter } = fullLoad();
+    const rules = JSON.stringify([{ type: "greaterThan", value: 1, range: { start: { c: "A", r: 1 }, end: { c: "A", r: 2 } } }]).replace(/"/g, "&quot;");
+    const footer = JSON.stringify({ footer: { center: "" } }).replace(/"/g, "&quot;");
+    payload.head = {
+      fods: `<office:document xmlns:office="o" xmlns:table="t" xmlns:vno="v"><office:body><office:spreadsheet><table:table table:name="Data" vno:page-header-footer="${footer}" vno:conditional-formatting="${rules}"><table:table-column/><table:table-row><table:table-cell/></table:table-row></table:table><table:table table:name="Phụ"><table:table-column/><table:table-row><table:table-cell/></table:table-row></table:table><table:database-ranges><table:database-range table:name="B" table:target-range-address="Data.A1:Data.A3" table:display-filter-buttons="true" vno:table-name="B" vno:table-style="TableStyleMedium2"/></table:database-ranges></office:spreadsheet></office:body></office:document>`,
+      pageBreaks: { Data: { rows: [5], cols: [3] } },
+    };
+    await localAdapter.loadFromEngineFully({ enginePayload: payload });
+    const [workbook] = committed;
+    assertEqual(workbook.conditionalFormattingBySheet.Data.length, 1, "định dạng có điều kiện");
+    assertEqual(workbook.pageSetupBySheet.Data.headerFooter.footer.center, "", "không tự thêm số trang ở chân trang");
+    assertEqual(JSON.stringify(workbook.pageBreaksBySheet), JSON.stringify({ Data: { rows: [5], cols: ["C"] }, "Phụ": { rows: [], cols: [] } }), "ngắt trang");
+    assertEqual(workbook.tablesBySheet.Data[0].ref, "A1:A3", "bảng");
+    assertEqual(workbook.autoFilterBySheet.Data, "A1:A3", "nút lọc của bảng");
+    assertEqual(workbook.sheetsData.Data.get("A1").style._fromTable, true, "màu kiểu bảng phủ lên ô");
+    assertEqual(workbook.sheetsData.Data.get("A2350").val, 2350, "dữ liệu ô vẫn từ engine");
   });
 
   return results;

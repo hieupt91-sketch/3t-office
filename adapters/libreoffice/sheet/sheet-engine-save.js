@@ -167,5 +167,5 @@ export function buildSaveDelta(adapter, baseline) {
   }
   if (!cells.length && !recalculated.length && !cleared.length) return refuse("nothing_changed");
   if (documentFrame(adapter) !== baseline.frame) return refuse("document_frame");
-  return { ok: true, delta: { cells, recalculated, cleared_cells: cleared } };
+  return { ok: true, delta: { cells, recalculated, cleared_cells: cleared, activeSheet: grid.activeSheet } };
 }

@@ -6042,6 +6042,11 @@ export class SheetGridController {
         if (item.ref) item.ref = this._rewriteSheetNameInText(item.ref, oldName, newName);
       });
     };
+    for (const rule of Object.values(this.dataValidationsBySheet || {}).flat()) {
+      for (const key of ["formula1", "formula2", "source"]) {
+        if (String(rule?.[key] ?? "").startsWith("=")) rule[key] = this._rewriteSheetNameInText(rule[key], oldName, newName);
+      }
+    }
     rewriteNamed(this.namedRangesWorkbook);
     Object.values(this.namedRangesBySheet || {}).forEach(rewriteNamed);
     Object.values(this.pivotTablesBySheet || {}).forEach(list => {
@@ -18092,6 +18097,7 @@ export class SheetGridController {
     this.tablesBySheet[snapshot.sheetName] = structuredClone(snapshot.tables || []);
     this.slicersBySheet[snapshot.sheetName] = (snapshot.slicers || []).map(normalizeTableSlicer);
     for (const entry of snapshot.crossSheet || []) {
+      if (entry.validations) { this.dataValidationsBySheet[entry.sheet] = structuredClone(entry.validations); continue; }
       const target = this.sheetsData[entry.sheet]?.get(entry.key);
       if (target) target.formula = entry.formula;
     }
@@ -18222,7 +18228,9 @@ export class SheetGridController {
     const cmp = value => direction > 0 ? value >= insertionPoint : value > insertionPoint;
     const shiftRange = range => this._shiftRange(range, axis, insertionPoint, direction);
     this.conditionalFormattingBySheet[sheet] = (this.conditionalFormattingBySheet[sheet] || []).map(rule => ({ ...rule, range: shiftRange(rule.range) }));
-    this.dataValidationsBySheet[sheet] = (this.dataValidationsBySheet[sheet] || []).map(rule => ({ ...rule, range: shiftRange(rule.range) }));
+    this.dataValidationsBySheet[sheet] = (this.dataValidationsBySheet[sheet] || []).map(rule => ({
+      ...this._shiftValidationFormulas(rule, sheet, axis, insertionPoint, direction), range: shiftRange(rule.range)
+    }));
     this.mergedRangesBySheet[sheet] = (this.mergedRangesBySheet[sheet] || []).flatMap(range => {
       if (direction > 0) return [shiftRange(range)];
       const normalized = this._normalizeRange(range);
@@ -18287,6 +18295,18 @@ export class SheetGridController {
     }
   }
 
+  /** Nguồn và giới hạn của quy tắc kiểm tra trỏ tới trang đang chèn/xóa hàng-cột phải đi theo; không đổi gì thì trả chính `rule`. */
+  _shiftValidationFormulas(rule, ownerSheet, axis, at, delta) {
+    let next = rule;
+    for (const key of ["formula1", "formula2", "source"]) {
+      const formula = rule[key];
+      if (typeof formula !== "string" || !formula.startsWith("=")) continue;
+      const shifted = shiftFormulaRefs(formula, { ownerSheet, targetSheet: this.activeSheet, axis, at, delta });
+      if (shifted !== formula) next = { ...next, [key]: shifted };
+    }
+    return next;
+  }
+
   /**
    * Công thức ở CÁC TRANG KHÁC trỏ tới trang đang chèn/xóa hàng-cột cũng phải đổi (như Excel).
    * Trả về danh sách thay đổi để hoàn tác: [{ sheet, key, before, after }].
@@ -18295,6 +18315,12 @@ export class SheetGridController {
     const changes = [];
     for (const sheet of this.sheets || []) {
       if (sheet === this.activeSheet) continue;
+      const rules = this.dataValidationsBySheet[sheet] || [];
+      const nextRules = rules.map(rule => this._shiftValidationFormulas(rule, sheet, axis, at, delta));
+      if (nextRules.some((rule, index) => rule !== rules[index])) {
+        changes.push({ sheet, validations: true, before: rules, after: nextRules });
+        this.dataValidationsBySheet[sheet] = nextRules;
+      }
       const map = this.sheetsData[sheet];
       if (!map) continue;
       for (const [key, item] of map.entries()) {
@@ -18309,8 +18335,11 @@ export class SheetGridController {
   _recordGridStructureHistory(before, crossSheet = []) {
     const after = this._snapshotGridStructure();
     if (crossSheet.length) {
-      before.crossSheet = crossSheet.map(change => ({ sheet: change.sheet, key: change.key, formula: change.before }));
-      after.crossSheet = crossSheet.map(change => ({ sheet: change.sheet, key: change.key, formula: change.after }));
+      const side = name => crossSheet.map(change => change.validations
+        ? { sheet: change.sheet, validations: change[name] }
+        : { sheet: change.sheet, key: change.key, formula: change[name] });
+      before.crossSheet = side("before");
+      after.crossSheet = side("after");
     }
     this._recordHistory({ type: "grid-structure", sheet: this.activeSheet, before, after });
   }
@@ -19561,9 +19590,44 @@ export class SheetGridController {
     return [...rules].reverse().find(rule => this._rangeContains(rule.range, col, row)) || null;
   }
 
+  /** Công thức của quy tắc viết theo ô đầu vùng; đổi sang ô đang xét như Excel. */
+  _validationFormulaAt(rule, formula, col, row) {
+    const start = this._normalizeRange(rule.range).start;
+    return translateFormulaRefs(formula, row - start.r, this._columnNumber(col) - this._columnNumber(start.c));
+  }
+
+  /** Các lựa chọn của quy tắc danh sách tại một ô; null khi nguồn là công thức không quy về được một vùng. */
+  validationListValues(rule, col = rule?.range?.start?.c, row = rule?.range?.start?.r) {
+    if (!rule?.source) return rule?.values || [];
+    const text = this._validationFormulaAt(rule, rule.source, col, row).slice(1);
+    const parsed = this.formulaEngine?._parseReference?.(text);
+    const match = /^([A-Z]+)(\d+)?(?::([A-Z]+)(\d+)?)?$/.exec(parsed?.ref || "");
+    const cells = parsed?.sheet ? this.sheetsData[parsed.sheet] : this.cellsData;
+    if (!match || !cells || (!match[2] && !match[3])) return null;
+    const first = this._columnNumber(match[1]), last = this._columnNumber(match[3] || match[1]);
+    const top = Number(match[2] || 1);
+    let bottom = Number(match[4] || (match[3] ? 1048576 : top));
+    if ((bottom - top + 1) * (last - first + 1) > cells.size) {
+      // Vùng cả cột: chỉ đi tới hàng cuối có dữ liệu.
+      let used = 0;
+      for (const key of cells.keys()) used = Math.max(used, Number(/\d+$/.exec(key)?.[0]) || 0);
+      bottom = Math.min(bottom, used);
+    }
+    const values = new Set();
+    for (let r = top; r <= bottom; r++) {
+      for (let c = first; c <= last; c++) {
+        const text = String(cells.get(`${this._columnLabel(c)}${r}`)?.val ?? "").trim();
+        if (text) values.add(text);
+      }
+    }
+    return [...values];
+  }
+
   validateCellValue(col, row, value = this.cellsData.get(`${col}${row}`)?.val ?? "") {
     const rule = this.getValidationForCell(col, row);
-    const result = validateDataRule(rule, value, formula => this.formulaEngine?.evaluate?.(formula));
+    const result = validateDataRule(rule, value,
+      formula => this.formulaEngine?.evaluate?.(this._validationFormulaAt(rule, formula, col, row)),
+      listRule => this.validationListValues(listRule, col, row));
     return { ...result, message: result.valid ? "" : defaultValidationMessage(rule) };
   }
 
@@ -19584,10 +19648,14 @@ export class SheetGridController {
       }
       const addPiece = (startCol, startRow, endCol, endRow) => {
         if (startCol > endCol || startRow > endRow) return;
-        pieces.push({ ...structuredClone(rule), id: `${rule.id}-part-${pieces.length + 1}`, range: {
+        const piece = { ...structuredClone(rule), id: `${rule.id}-part-${pieces.length + 1}`, range: {
           start: { c: this._columnLabel(startCol), r: startRow },
           end: { c: this._columnLabel(endCol), r: endRow }
-        } });
+        } };
+        for (const key of ["formula1", "formula2", "source"]) {
+          if (String(rule[key] ?? "").startsWith("=")) piece[key] = this._validationFormulaAt(rule, rule[key], piece.range.start.c, startRow);
+        }
+        pieces.push(piece);
       };
       addPiece(colNum(source.start.c), source.start.r, colNum(source.end.c), top - 1);
       addPiece(colNum(source.start.c), bottom + 1, colNum(source.end.c), source.end.r);
@@ -19651,14 +19719,16 @@ export class SheetGridController {
   _showValidationDropdown(cell, col, row) {
     if (!cell || typeof document === "undefined") return;
     const rule = this.getValidationForCell(col, row);
-    if (!rule || rule.type !== "list") return;
+    if (!rule || rule.type !== "list" || rule.hideDropDown) return;
+    const values = this.validationListValues(rule, col, row);
+    if (!values) return;
     const select = document.createElement("select");
     select.className = "vno-cell-validation-select";
     select.setAttribute("aria-label", t("sheetDialogs.selectCellValue", { col, row }) || `Chọn giá trị cho ô ${col}${row}`);
-    select.innerHTML = `<option value="">${t("sheetDialogs.chooseOption", "-- Chọn --")}</option>` + rule.values
+    select.innerHTML = `<option value="">${t("sheetDialogs.chooseOption", "-- Chọn --")}</option>` + values
       .map(value => `<option value="${this._escapeHtml(value)}">${this._escapeHtml(value)}</option>`).join("");
     const current = String(this.cellsData.get(`${col}${row}`)?.val ?? "");
-    if (rule.values.includes(current)) select.value = current;
+    if (values.includes(current)) select.value = current;
     select.addEventListener("click", event => event.stopPropagation());
     select.addEventListener("change", () => {
       this.setCellValue(col, row, select.value);

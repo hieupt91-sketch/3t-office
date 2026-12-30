@@ -41,5 +41,10 @@ Smoke phát hiện nhanh: thiếu DLL/runtime, sai kiến trúc, lỗi mã hóa 
   lịch sử thuế từ 3 năm. Còn lại là mua chứng thư OV/EV từ CA thương mại (hoặc đại lý trong nước), khóa
   bắt buộc nằm trong token phần cứng/HSM từ 06/2023 nên **không ký tự động trên CI bằng token USB được**.
   macOS: tài khoản tổ chức cần mã D-U-N-S, tên pháp nhân phải khớp bản ghi D&B. Chủ dự án quyết, chưa mua.
-- Chưa tích hợp vào quy trình đóng gói app (`bin/`): cần agent Windows/Mac nhận artifact vào bộ cài.
+- **Windows (30/12/2026):** `scripts/build-pilot.ps1 -OoxmlEngineDir <thư mục artifact>` chép engine vào
+  `app\bin\ooxml-engine`, tự loại ba DLL CRT nói trên rồi chạy smoke test trên bản đã chép. Bỏ trống tham số thì gói như
+  cũ, không có engine. Script chưa chạy thử trên Windows (**NOT RUN**). Engine khởi động ẩn cửa sổ console; thiếu DLL thì
+  thoát êm và app dùng LibreOffice.
+- macOS: vỏ `.app` hiện mới là bản phát triển, chưa có gói phát hành để chép engine vào. Khi chạy từ Xcode, đặt binary vào
+  `bin/ooxml-engine` ở gốc repo hoặc đặt `OOXML_ENGINE_PATH`.
 - Bộ đối chiếu Microsoft Office cho Mac (`tests/macos/oracle/engine_office_check.sh`) vẫn chặn ở quyền Automation (-1712); Windows chưa cho COM (#11). Chưa có kiểm bằng Office thật ở cả hai nền tảng.

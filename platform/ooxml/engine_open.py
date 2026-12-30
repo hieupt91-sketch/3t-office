@@ -19,7 +19,7 @@ import secrets
 import sys
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from xml.etree import ElementTree
 
 LOGGER = logging.getLogger("vnoffice.ooxml_engine_open")
@@ -50,6 +50,10 @@ _VOLATILE = re.compile(rb"\b(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY|OFFSET|INDIR
 #: Viền/nền của hàng, cột trống nằm sát vùng dữ liệu vẫn phải hiện; quá xa thì bỏ như đường FODS.
 _STYLE_TAIL_ROWS = 2000
 _STYLE_TAIL_COLUMNS = 64
+
+
+#: Lý do chỉ còn hiệu lực khi phía gọi không đọc phần không phải ô (``read_head``).
+_HEAD_REASONS = {"print_titles", "page_setup", "header_footer", "page_breaks", "scenarios"}
 
 
 class _Fallback(Exception):
@@ -168,6 +172,10 @@ def _scan_package_gate(
             reasons.append(f"page_setup:{sheet_name}")
         if b"<headerFooter" in data:
             reasons.append(f"header_footer:{sheet_name}")
+        if b"<rowBreaks" in data or b"<colBreaks" in data:
+            reasons.append(f"page_breaks:{sheet_name}")
+        if b"<scenarios" in data:
+            reasons.append(f"scenarios:{sheet_name}")
         if re.search(rb"<\w+:sheetData\b", data):  # các phép dò byte dưới đây chỉ biết thẻ không tiền tố
             reasons.append(f"prefixed_markup:{sheet_name}")
         # Excel tính lại lúc mở; giao diện chỉ hiện giá trị đệm nên phải để LibreOffice tính.
@@ -255,7 +263,8 @@ class EngineSession:
                  sheets: list[dict[str, Any]], styles: dict[str, Any],
                  layouts: dict[str, dict[str, Any]], active_sheet: str,
                  workbook_meta: dict[str, Any], ooxml_workbook_xml: str,
-                 doc_props: dict[str, str | None], first_window: dict[str, Any]):
+                 doc_props: dict[str, str | None], first_window: dict[str, Any],
+                 head: dict[str, Any] | None = None):
         self.open_id = secrets.token_urlsafe(32)
         self.client = client
         self.handle = handle
@@ -269,6 +278,7 @@ class EngineSession:
         self.ooxml_workbook_xml = ooxml_workbook_xml
         self.doc_props = doc_props
         self.first_window = first_window
+        self.head = head
         self._closed = False
 
     @property
@@ -303,6 +313,7 @@ class EngineSession:
             "activeSheet": self.active_sheet,
             "contentBoundsBySheet": self.content_bounds_by_sheet,
             "loadBoundsBySheet": {name: self._load_bounds(name) for name in self.layouts},
+            "head": self.head,
             "workbookMeta": self.workbook_meta,
             "sheets": self.sheets,
         }
@@ -368,9 +379,13 @@ def _require_ok(result: Any, reason: str) -> dict[str, Any]:
 
 
 def open_full_load_detailed(
-    path: str | Path, *, client: Any | None = None
+    path: str | Path, *, client: Any | None = None, read_head: Callable[[bytes], dict[str, Any]] | None = None
 ) -> tuple[EngineSession | None, str | None]:
-    """Như open_full_load nhưng trả thêm lý do fallback (None khi mở đạt)."""
+    """Như open_full_load nhưng trả thêm lý do fallback (None khi mở đạt).
+
+    ``read_head`` đọc phần không phải ô (trang in, định dạng có điều kiện…) và cho biết tính năng nào của từng sheet
+    đã đọc trọn; không có nó thì các tính năng đó rơi về LibreOffice.
+    """
     target = Path(path)
     handle = ""
     try:
@@ -409,8 +424,11 @@ def open_full_load_detailed(
         sheet_parts = _sheet_parts(package, workbook_meta)
         gate_reasons, tab_colors = _scan_package_gate(package, sheet_parts)
         package.close()
+        if read_head is not None:
+            gate_reasons = [reason for reason in gate_reasons if reason.split(":")[0] not in _HEAD_REASONS]
         if gate_reasons:
             raise _Fallback(gate_reasons[0])
+        head = read_head(raw) if read_head is not None else None
 
         opened = _require_ok(client.open(target, lazy=True), "open_failed")
         handle = str(opened.get("handle") or "")
@@ -446,6 +464,8 @@ def open_full_load_detailed(
             features = layout.get("unsupportedViewFeatures") or []
             for feature in features:
                 feature = str(feature)
+                if head and feature in head["handled"].get(name, ()):
+                    continue
                 if feature == "drawing":
                     raise _Fallback(f"drawing:{name}")
                 if feature in _BLOCKING_FEATURES:
@@ -502,7 +522,7 @@ def open_full_load_detailed(
             sheets=sheets, styles=styles, layouts=layouts,
             active_sheet=active_sheet, workbook_meta=workbook_meta,
             ooxml_workbook_xml=workbook_xml, doc_props=doc_props,
-            first_window=first_window,
+            first_window=first_window, head=head,
         )
         return session, None
     except _Fallback as fallback:

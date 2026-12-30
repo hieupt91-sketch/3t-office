@@ -410,7 +410,7 @@ export const SHEET_HELP_ENTRIES = [
     keywords: ["kiểm tra dữ liệu", "data validation", "danh sách", "số nguyên", "số thập phân", "ngày", "giờ", "độ dài văn bản", "công thức tùy chỉnh", "thông báo nhập", "cảnh báo lỗi", "khoanh dữ liệu sai"],
     steps: [
       "Bôi các ô cần giới hạn. Mở tab Dữ liệu, nhóm Công cụ dữ liệu, nhấn Kiểm tra dữ liệu (cột giữa, dưới Điền nhanh / Xóa trùng lặp).",
-      "Trong Thiết đặt, chọn loại: Số nguyên, Số thập phân, Danh sách lựa chọn, Ngày, Giờ, Độ dài văn bản hoặc Tùy chỉnh (công thức). Với số/ngày/giờ/độ dài, chọn toán tử giữa, không giữa, bằng, khác, lớn hơn, nhỏ hơn… rồi nhập một hoặc hai giới hạn. Danh sách nhận các mục cách nhau bằng dấu phẩy; công thức tùy chỉnh bắt đầu bằng dấu =.",
+      "Trong Thiết đặt, chọn loại: Số nguyên, Số thập phân, Danh sách lựa chọn, Ngày, Giờ, Độ dài văn bản hoặc Tùy chỉnh (công thức). Với số/ngày/giờ/độ dài, chọn toán tử giữa, không giữa, bằng, khác, lớn hơn, nhỏ hơn… rồi nhập một hoặc hai giới hạn. Danh sách nhận các mục cách nhau bằng dấu phẩy, hoặc một vùng ô nguồn bắt đầu bằng dấu = như =$A$1:$A$5 hay ='Danh mục'!$A$1:$A$20 (sửa ô nguồn thì danh sách đổi theo, ô trống được bỏ qua); công thức tùy chỉnh bắt đầu bằng dấu =.",
       "Mở phần Thông báo nhập, đánh dấu Hiện thông báo khi chọn ô rồi nhập Tiêu đề và Nội dung. Thông báo này hiện khi trỏ vào ô đã kiểm tra.",
       "Trong Cảnh báo lỗi, chọn Dừng để từ chối dữ liệu sai; Cảnh báo hoặc Thông tin để báo nhưng vẫn cho giữ giá trị. Có thể tự đặt tiêu đề và nội dung lỗi. Nhấn Đồng ý để áp dụng.",
       "Nhấn Khoanh vòng dữ liệu sai để đánh dấu các ô hiện có đang vi phạm. Nút Xóa tất cả gỡ quy tắc khỏi đúng vùng đang chọn, không xóa dữ liệu trong ô.",
@@ -2036,7 +2036,7 @@ export const SHEET_HELP_ENTRIES = [
       "Mở tệp như thường lệ bằng Tệp > Mở hoặc Ctrl+O rồi chọn tệp .xlsx. Sheet tự chọn cách mở phù hợp với tệp; bạn không cần chỉnh gì.",
       "Với tệp lớn, bản xem nhanh có thể hiện trước. Thanh trạng thái ở cuối cửa sổ ghi \"Đang nạp dữ liệu bảng tính…\" kèm phần trăm cho tới khi đủ dữ liệu.",
       "Khi nạp xong, bạn sửa, cuộn, chuyển trang tính và lưu như mọi tệp khác.",
-      "Nếu tệp có tính năng chưa thuộc diện mở nhanh (ví dụ biểu đồ, ảnh, định dạng có điều kiện) hoặc việc đọc nhanh gặp lỗi, Sheet tự mở bằng cách thông thường như trước; dữ liệu vẫn đầy đủ và bạn không cần làm gì thêm."
+      "Nếu tệp có tính năng chưa thuộc diện mở nhanh (ví dụ biểu đồ, ảnh, bảng tổng hợp) hoặc việc đọc nhanh gặp lỗi, Sheet tự mở bằng cách thông thường như trước; dữ liệu vẫn đầy đủ và bạn không cần làm gì thêm."
     ]
   },
   {

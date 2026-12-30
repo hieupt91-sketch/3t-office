@@ -239,6 +239,30 @@ export function mapEngineStyle(styleIndex, styles, adapter, options = {}) {
   return style;
 }
 
+/** Nhóm hàng (Dữ liệu > Nhóm) từ `outlineLevel` của từng hàng: mỗi cấp là các đoạn hàng liền nhau; nhóm trong đứng trước nhóm ngoài. */
+export function engineRowOutlineGroups(rows) {
+  const byRow = new Map((rows || []).filter(row => row.outlineLevel > 0).map(row => [Number(row.r), row]));
+  const numbers = [...byRow.keys()].sort((a, b) => a - b);
+  const groups = [];
+  const open = [];
+  const close = (level, end) => {
+    while (open.length > level) {
+      const { start, hidden } = open.pop();
+      if (end > start) groups.push({ axis: "row", start, end, collapsed: hidden });
+    }
+  };
+  let previous = 0;
+  for (const r of numbers) {
+    const { outlineLevel, hidden } = byRow.get(r);
+    close(r === previous + 1 ? outlineLevel : 0, previous);
+    while (open.length < outlineLevel) open.push({ start: r, hidden: true });
+    for (const group of open) group.hidden &&= Boolean(hidden);
+    previous = r;
+  }
+  close(0, previous);
+  return groups;
+}
+
 /** Style có ý nghĩa hiển thị ngoài mặc định (để quyết định vật chất hóa ô rỗng). */
 export function engineStyleIsMeaningful(style, styleIndex) {
   if (!style || typeof style !== "object") return false;

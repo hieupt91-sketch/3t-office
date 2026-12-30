@@ -96,6 +96,49 @@ def test_array_formula_sheet_is_only_saved_by_the_patch_path(tmp_path):
     assert run(tmp_path, FakeClient(path="patch"), sheet=sheet)["path"] == "patch"
 
 
+WORKBOOK = ('<workbook xmlns="m" xmlns:r="rel"><bookViews><workbookView xWindow="1"{tab}/></bookViews><sheets>'
+            '<sheet name="Một" r:id="r1"/><sheet name="A &amp; B" r:id="r2"/><sheet name="Ẩn" state="hidden" r:id="r3"/>'
+            '</sheets></workbook>')
+RELS = "<Relationships>" + "".join(f'<Relationship Id="r{n}" Target="worksheets/sheet{n}.xml"/>' for n in (1, 2, 3)) + "</Relationships>"
+
+
+def tabbed(path, tab="", view2='<sheetViews><sheetView workbookViewId="0"><pane/></sheetView></sheetViews>'):
+    sheets = ['<sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>', view2, view2]
+    with zipfile.ZipFile(path, "w") as package_file:
+        package_file.writestr("xl/workbook.xml", WORKBOOK.format(tab=tab))
+        package_file.writestr("xl/_rels/workbook.xml.rels", RELS)
+        for number, views in enumerate(sheets, 1):
+            package_file.writestr(f"xl/worksheets/sheet{number}.xml",
+                                  f'<worksheet>{views}<sheetData><c t="str"><v> tabSelected="1"</v></c></sheetData></worksheet>')
+    return path
+
+
+def test_the_open_sheet_is_kept(tmp_path):
+    path = tabbed(tmp_path / "t.xlsx")
+    engine_save._apply_active_sheet(str(path), "A & B")
+    with zipfile.ZipFile(path) as saved:
+        assert 'activeTab="1"' in saved.read("xl/workbook.xml").decode()
+        first, second, third = (saved.read(f"xl/worksheets/sheet{n}.xml").decode() for n in (1, 2, 3))
+    assert '<sheetView workbookViewId="0"/>' in first and '<sheetView workbookViewId="0" tabSelected="1"><pane/>' in second
+    assert first.count('tabSelected="1"') == 1 and third.count("tabSelected") == 1  # chữ trong ô không bị đụng tới
+    assert [item.name for item in tmp_path.iterdir()] == ["t.xlsx"]
+
+
+@pytest.mark.parametrize("name,tab", [("Một", ""), ("A & B", ' activeTab="1"'), ("Ẩn", ""), ("không có", ""), (None, "")])
+def test_the_file_is_untouched_when_the_open_sheet_needs_no_change(tmp_path, name, tab):
+    path = tabbed(tmp_path / "t.xlsx", tab)
+    before = path.read_bytes()
+    engine_save._apply_active_sheet(str(path), name)
+    assert path.read_bytes() == before
+
+
+def test_a_sheet_without_a_view_keeps_the_old_open_sheet(tmp_path):
+    path = tabbed(tmp_path / "t.xlsx", view2="")
+    before = path.read_bytes()
+    engine_save._apply_active_sheet(str(path), "A & B")
+    assert path.read_bytes() == before
+
+
 def test_far_apart_rows_are_read_in_separate_windows():
     assert engine_save._windows([5, 1, 40, 900, 901]) == [(1, 40), (900, 901)]
 
