@@ -14,7 +14,7 @@ import { getVnCommand } from "../common/command-dispatch-mapper.js";
 import { overlayFodsStructureProtection } from "./xlsx-workbook-protection.js";
 import { overlayActiveSheetToFods } from "./xlsx-active-sheet.js";
 import { buildSheetPayloadModel, toPlain as sheetPayloadToPlain } from "./sheet-payload-parser.js";
-import { buildSaveDelta, captureSaveBaseline } from "./sheet-engine-save.js";
+import { adoptSavedFormats, buildSaveDelta, captureSaveBaseline } from "./sheet-engine-save.js";
 import {
   applyEngineWindow,
   buildEngineWorkbook,
@@ -932,11 +932,18 @@ export class SheetAdapter {
    * Only includes properties that affect visual formatting: numberFormat, font, borders, fill, alignment.
    * Returns a simple string hash (not cryptographic).
    */
+  // Định dạng số chưa có mã Excel: tính cả số thập phân, ký hiệu tiền…, nếu không chỉ tăng giảm số thập phân bị coi là chưa sửa.
+  _numberFormatKey(format) {
+    if (!format?.category) return "";
+    const { category, odf, ...options } = format;
+    return Object.keys(options).length ? `${category} ${JSON.stringify(options)}` : category;
+  }
+
   _computeStyleHash(style) {
     if (!style || Object.keys(style).length === 0) return "";
     // Extract only visual formatting properties
     const visualProps = {
-      numberFormat: style.numberFormat?.excelCode || style.numberFormat?.code || style.numberFormat?.category || "",
+      numberFormat: style.numberFormat?.excelCode || style.numberFormat?.code || this._numberFormatKey(style.numberFormat),
       fontFamily: style.fontFamily || "",
       fontSize: style.fontSize || "",
       fontWeight: style.fontWeight || "",
@@ -7024,7 +7031,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       this._engineSaveReason = built.ok ? "" : built.reason;
       if (!built.ok) return null;
       const result = await api.save_sheet_cells_in_place(built.delta, this.sourceFilePath);
-      if (result?.status === "ok") return result;
+      if (result?.status === "ok") return { ...result, styled: built.styled };
       this._engineSaveReason = result?.reason || result?.status || "unknown";
     } catch (error) {
       this._engineSaveReason = "error";
@@ -7082,6 +7089,7 @@ ${pristineXlsxMarker}${docPropsMarker}
     if (result.status === "saved_copy") return true;
     if (result.status === "ok") {
       this.isDirty = false;
+      if (engineResult?.styled?.length && writtenState) adoptSavedFormats(this, writtenState, engineResult.styled, engineResult.styles);
       this._installEngineSaveBaseline(writtenState, Boolean(engineResult));
       const savedPath = result.path || this.sourceFilePath;
       if (savedPath) {

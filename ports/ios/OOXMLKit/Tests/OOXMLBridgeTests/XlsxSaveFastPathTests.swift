@@ -298,6 +298,53 @@ final class XlsxSaveFastPathTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(patchCount, 8, "xóa ô phải đi đường vá ở phần lớn sheet mẫu (patch=\(patchCount))")
     }
 
+    /// `styleOnly`: chỉ chỉ số định dạng đổi; giá trị, công thức, chữ có định dạng riêng giữ nguyên trên cả hai đường.
+    func testStyleOnlyCellsKeepTheirContentOnBothPaths() throws {
+        var checked = 0
+        for fixture in Self.fixtures {
+            let sourceData = try Fixtures.data(fixture)
+            let probe = try Workbook(data: sourceData)
+            guard (probe.styles?.cellFormatCount ?? 0) > 1 else { continue }
+            for (index, info) in probe.sheets.enumerated() where info.kind == .worksheet {
+                let cells = try probe.worksheet(at: index).cells
+                guard !cells.isEmpty else { continue }
+                let empty = CellReference(column: 2, row: (cells.map(\.reference.row).max() ?? 1) + 2)
+                let refs = cells.prefix(20).map(\.reference) + [empty]
+                var delta: [String: Any] = ["cells": refs.map { ["sheet": info.name, "ref": $0.a1, "styleIndex": 1, "styleOnly": true] }]
+                for dom in [false, true] {
+                    if dom { delta["structural_ops"] = [["op": "sheet.freezePanes", "args": ["sheet": info.name, "rows": 0, "cols": 1]]] }
+                    let label = "style-\(fixture.replacingOccurrences(of: "/", with: "_"))-\(index)-\(dom)"
+                    let (result, target, _) = try save(fixture, delta: delta, label: label)
+                    XCTAssertEqual(result["ok"] as? Bool, true, label)
+                    XCTAssertEqual(result["styleOnly"] as? Int, refs.count, label)
+                    let saved = try Data(contentsOf: target)
+                    let after = try Workbook(data: saved).worksheet(at: index)
+                    for cell in cells {
+                        let now = try after.cell(cell.reference)
+                        XCTAssertEqual(now?.value, cell.value, "\(label) \(cell.reference.a1)")
+                        XCTAssertEqual(now?.formula, cell.formula, "\(label) \(cell.reference.a1)")
+                        XCTAssertEqual(now?.styleIndex, refs.contains(cell.reference) ? 1 : cell.styleIndex, "\(label) \(cell.reference.a1)")
+                    }
+                    XCTAssertEqual(try after.cell(empty)?.styleIndex, 1, label)
+                    XCTAssertEqual(PackageValidator.validate(saved), PackageValidator.validate(sourceData), label)
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(checked, 8)
+    }
+
+    func testStyleOnlyRefusesContentAndMissingStyle() throws {
+        let fixture = "xlsx/rich-excel.xlsx"
+        let name = try Workbook(data: try Fixtures.data(fixture)).sheetNames[1]
+        for (index, extra) in [["value": 1, "type": "number", "styleIndex": 1], ["formula": "1+1", "styleIndex": 1], [:]].enumerated() {
+            let cell = (["sheet": name, "ref": "A1", "styleOnly": true] as [String: Any]).merging(extra as [String: Any]) { $1 }
+            let (result, target, _) = try save(fixture, delta: ["cells": [cell]], label: "style-bad-\(index)")
+            XCTAssertEqual(result["ok"] as? Bool, false, "\(cell)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        }
+    }
+
     /// Chỉ có `cleared_cells` (không ghi ô nào) cũng đi đường vá; vùng chạm quá nhiều hàng thì rơi về DOM.
     func testClearOnlyDeltaAndOversizedRangeFallback() throws {
         let fixture = "xlsx/rich-excel.xlsx"

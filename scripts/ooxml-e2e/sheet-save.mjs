@@ -35,11 +35,25 @@ const cases = [
   { name: "thay công thức bằng số", edit: g => g.setCellValue("C", 4, "7"), engine: true, expect: { [`${D}!C4`]: { f: "", v: 7 } } },
   { name: "chèn hàng", edit: g => g.insertRow(5), engine: false },
   { name: "chèn hàng rồi hoàn tác", edit: g => { g.insertRow(5); g.undo(); g.setCellValue("A", 47, "x"); }, engine: false },
-  { name: "in đậm", edit: g => { g.selectCell("B", 2); g.applyStyle ? g.applyStyle({ fontWeight: "bold" }) : (g.cellsData.get("B2").style.fontWeight = "bold"); }, engine: false },
+  { name: "in đậm", edit: g => { g.selectCell("B", 2); g.applyStyle ? g.applyStyle({ fontWeight: "bold" }) : (g.cellsData.get("B2").style.fontWeight = "bold"); }, engine: true,
+    expect: { [`${D}!B2`]: { fmt: { bold: true } } } },
+  { name: "đổi màu, cỡ chữ, nền và sửa cả nội dung", edit: g => {
+    Object.assign(g.cellsData.get("A3").style, { color: "#ff0000", fontSize: "20px" });
+    g.setCellValue("A", 47, "mới"); g.cellsData.get("A47").style = { ...g.cellsData.get("A47").style, backgroundColor: "#ffff00" };
+  }, engine: true, expect: { [`${D}!A3`]: { fmt: { color: { rgb: "FFFF0000" }, size: 15 } }, [`${D}!A47`]: { v: "mới", fmt: { fill: "FFFFFF00" } } } },
+  { name: "đổi định dạng hai lần, lưu hai lần", edit: g => { g.cellsData.get("B2").style.fontWeight = "bold"; },
+    again: g => { g.cellsData.get("B2").style.fontStyle = "italic"; g.cellsData.get("B3").style.fontWeight = "bold"; }, engine: true,
+    expect: { [`${D}!B2`]: { fmt: { bold: true, italic: true } }, [`${D}!B3`]: { fmt: { bold: true } } } },
+  { name: "đổi định dạng, lưu, hoàn tác, lưu", edit: g => { g.selectCell("B", 2); g.toggleStyle ? g.toggleStyle("fontWeight", "bold", "normal") : g.applyStyle({ fontWeight: "bold" }); },
+    again: g => { g.undo(); }, engine: true, expect: { [`${D}!B2`]: { fmt: { bold: false } } } },
   { name: "gộp ô", edit: g => { g.mergedRangesBySheet[g.activeSheet].push({ start: { c: "A", r: 50 }, end: { c: "B", r: 50 } }); g.setCellValue("A", 50, "gộp"); }, engine: false },
-  { name: "đổi rộng cột", edit: g => { g.setColumnWidths(222, ["B"], false); g.setCellValue("A", 47, "x"); }, engine: false },
+  { name: "đổi rộng cột", edit: g => { g.setColumnWidths(222, ["B"], false); g.setCellValue("A", 47, "x"); }, engine: true,
+    expect: { [`${D}!A47`]: { v: "x" }, "@widths": { [`${D}!2`]: 222 / 7 } } },
+  { name: "chỉ đổi rộng cột", edit: g => g.setColumnWidths(100, ["A", "D"], false), engine: true,
+    expect: { "@widths": { [`${D}!1`]: 100 / 7, [`${D}!4`]: 100 / 7 } } },
   { name: "đổi tên sheet", edit: g => g.renameSheet("Tổng hợp", "Khác"), engine: false },
-  { name: "nhập tiền (đổi định dạng số)", edit: g => g.setCellValue("A", 48, "15.000 ₫"), engine: false },
+  { name: "nhập tiền (đổi định dạng số)", edit: g => g.setCellValue("A", 48, "15.000 ₫"), engine: true,
+    expect: { [`${D}!A48`]: { v: 15000, fmt: { code: "#,##0 [$₫];-#,##0 [$₫];#,##0 [$₫];@" } } } },
   { name: "công thức mảng ở sheet: ô phụ thuộc", file: "array.xlsx", edit: g => g.setCellValue("A", 1, "5"), engine: false },
   { name: "ghi chú", edit: g => { g.commentsBySheet[g.activeSheet].A1 = { text: "ghi chú", author: "a" }; g.setCellValue("A", 47, "x"); }, engine: false },
   { name: "sửa trong lúc đang lưu không bị mất", edit: g => g.setCellValue("A", 47, "một"), during: g => g.setCellValue("A", 48, "hai"), engine: true,
@@ -54,7 +68,7 @@ try {
     const work = path.join(dir, `case-${index}.xlsx`);
     fs.copyFileSync(source, work);
     const opened = await openFile(session, work);
-    const result = await session.page.evaluate(async ([edit, during]) => {
+    const result = await session.page.evaluate(async ([edit, during, again]) => {
       const adapter = window.__vnoAppInstance.adapter;
       const baseline = Boolean(adapter._engineSaveBaseline);
       (0, eval)(`(${edit})`)(adapter.grid);
@@ -64,10 +78,11 @@ try {
       const pending = adapter.save();
       if (during) (0, eval)(`(${during})`)(adapter.grid);
       let saved = await pending;
+      if (again) { (0, eval)(`(${again})`)(adapter.grid); saved = saved && await adapter.save(); }
       const ms = Math.round(performance.now() - started);
       if (during) saved = saved && await adapter.save();
       return { baseline, saved, ms, engine: count() === before, reason: adapter._engineSaveReason };
-    }, [String(item.edit), item.during ? String(item.during) : null]);
+    }, [String(item.edit), item.during ? String(item.during) : null, item.again ? String(item.again) : null]);
     const problems = [];
     if (!opened.ok || !result.saved || !result.baseline) problems.push(`mở/lưu không thành: ${JSON.stringify({ opened, result })}`);
     if (result.engine !== item.engine) problems.push(`đi ${result.engine ? "engine" : "LibreOffice"} (${result.reason}), chờ ngược lại`);
