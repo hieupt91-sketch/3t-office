@@ -6295,6 +6295,8 @@ class VnOfficeApi:
                     saved = save_module.save_cells(client, source=target_path, target=out_path, delta=delta)
                 except save_module.EngineSaveFallback as exc:
                     return fallback(exc.reason)
+                # Windows không cho thay tệp khi tiến trình khác còn giữ nó: engine phải buông tệp gốc trước.
+                client.close()
 
                 def before_replace(dest):
                     self._raise_if_changed_on_disk(target_path)

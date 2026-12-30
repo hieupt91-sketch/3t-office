@@ -52,7 +52,7 @@ export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.r
   progress("giao diện đã nối");
   // Lưu/mở lỗi thì ứng dụng hiện hộp thoại chờ bấm: không có hạn giờ thì bài kiểm treo câm thay vì báo lỗi.
   const evaluate = page.evaluate.bind(page);
-  page.evaluate = (...args) => withTimeout({ page: { evaluate } }, evaluate(...args), Number(process.env.E2E_TIMEOUT_MS) || 180000, "chạy lệnh trong ứng dụng", () => errorText);
+  page.evaluate = (...args) => withTimeout({ page: { evaluate } }, evaluate(...args), Number(process.env.E2E_TIMEOUT_MS) || 90000, "chạy lệnh trong ứng dụng", () => errorText);
   return {
     page, errors,
     queueDialog: (...answers) => page.evaluate(list => fetch("/__api/__queue_dialog", { method: "POST", body: JSON.stringify(list) }).then(() => true), answers),
