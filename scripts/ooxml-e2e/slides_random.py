@@ -74,7 +74,7 @@ def make(seed, path):
                 data.add_series("S2", [3, 2, 1])
                 slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, *box(), data)
         if rnd.random() < 0.3:
-            slide.notes_slide.notes_text_frame.text = "Ghi chú  người nói"
+            slide.notes_slide.notes_text_frame.text = "Ghi chú  người nói\n\nđoạn sau dòng trống"
     deck.save(path)
 
 

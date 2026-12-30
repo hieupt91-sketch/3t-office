@@ -13692,7 +13692,7 @@ _PRESENTATION_NOTES_RE = re.compile(
     r"<presentation:notes\b([^>]*?)>([\s\S]*?)</presentation:notes\s*>",
     re.IGNORECASE,
 )
-_TEXT_P_RE = re.compile(r"<text:p\b[^>]*>([\s\S]*?)</text:p>", re.IGNORECASE)
+_TEXT_P_RE = re.compile(r"<text:p\b[^>]*?(?:/>|>([\s\S]*?)</text:p>)", re.IGNORECASE)
 _SLIDE_RELS_ENTRY_RE = re.compile(r"^ppt/slides/_rels/slide(\d+)\.xml\.rels$", re.IGNORECASE)
 _CONTENT_TYPES_ENTRY = "[Content_Types].xml"
 _NOTES_CONTENT_TYPE = (
@@ -13750,11 +13750,9 @@ def parse_notes_from_fodp(fodp_xml: str | None) -> dict[int, list[str]]:
         notes_body = notes_match.group(2)
         paragraphs: list[str] = []
         for tp_match in _TEXT_P_RE.finditer(notes_body):
-            raw = tp_match.group(1)
-            text = _strip_xml_tags(raw).strip()
-            if text:
-                paragraphs.append(text)
-        if paragraphs:
+            raw = tp_match.group(1) or ""
+            paragraphs.append(_strip_xml_tags(raw).strip())
+        if any(paragraphs):
             notes_by_slide[page_idx] = paragraphs
     return notes_by_slide
 

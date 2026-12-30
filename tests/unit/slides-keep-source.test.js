@@ -107,6 +107,20 @@ export async function runSlidesKeepSourceTests() {
     assert(/a <text:s\/>b/.test(spans), `dấu cách nối hai đoạn chữ: ${spans}`);
   });
 
+  await test("Dòng trống giữa các đoạn được đọc, hiện và lưu lại", () => {
+    const { adapter } = opened();
+    const xml = '<text:p>a</text:p><text:p text:style-name="P1"/><text:p><text:span text:style-name="T1"/></text:p><text:p>b</text:p>';
+    assert(adapter._paragraphsFromXml(xml).join("|") === "a|||b", `chữ thuần: ${adapter._paragraphsFromXml(xml).join("|")}`);
+    assert(adapter._paragraphsFromXml('<text:p/><text:p text:style-name="P1"></text:p>').length === 0, "khung không có chữ là rỗng");
+    const html = adapter._htmlFromOdfXml(xml, { text: new Map(), para: new Map(), list: new Map() });
+    assert(html === "<div>a</div><div><br></div><div><br></div><div>b</div>", html);
+    const count = source => (adapter._htmlToOdfXml(source, adapter._newRichTextContext()).match(/<text:p\b/g) || []).length;
+    assert(count("<div><b>a</b></div><div><br></div><div>b</div>") === 3, "Enter hai lần");
+    assert(count("<b>a</b><br><br>b") === 3, "hai <br> liền nhau");
+    assert(count("<div><b>a</b><br></div><div>b</div>") === 2, "<br> cuối đoạn không thêm dòng");
+    assert(count("<ul><li><b>a</b><br></li><li><br></li><li>c</li></ul>") === 3, "mỗi mục danh sách một đoạn");
+  });
+
   await test("Bộ chuẩn hóa gõ không ghi lại chữ khi người dùng chưa gõ gì", () => {
     const calls = [];
     const host = { _captureEditableHtml: el => el.innerHTML, updateShapeText: (...args) => calls.push(args) };

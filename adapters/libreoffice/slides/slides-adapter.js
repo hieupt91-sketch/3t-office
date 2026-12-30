@@ -1359,6 +1359,7 @@ export class SlidesAdapter {
     const blocks = [];
     let current = { texts: [], align: base?.align || null, lineHeight: null, indent: null, spaceBefore: null, list: null };
     let blockquoteDepth = 0;
+    let itemStart = 0;
     const formatStack = [base?.fmt ? { ...base.fmt } : {}];
     const currentFmt = () => Object.assign({}, ...formatStack);
     const flush = () => {
@@ -1390,16 +1391,18 @@ export class SlidesAdapter {
         if (tag === "ul") current.list = "bullet";
         if (tag === "ol") current.list = "number";
         if (tag === "br") {
-          flush();
+          // <br> đứng một mình (Enter hai lần, <div><br></div>) là một đoạn trống. Trong mục danh sách thì để </li> ghi.
+          if (current.texts.length) flush();
+          else if (!current.list) blocks.push({ ...current, texts: [], list: null });
           return;
         }
         if ((tag === "p" || tag === "div" || tag === "li") && current.texts.length) flush();
-        if (tag === "li") current.list = current.list || "bullet";
+        if (tag === "li") { current.list = current.list || "bullet"; itemStart = blocks.length; }
         formatStack.push(css);
       },
       close: (tag) => {
         if (tag === "li" || tag === "p" || tag === "div") {
-          if (current.texts.length || tag === "li") flush();
+          if (current.texts.length || (tag === "li" && blocks.length === itemStart)) flush();
           current.spaceBefore = null;
           current.indent = blockquoteDepth ? `${blockquoteDepth * 36}pt` : (base?.indent || null);
         }
@@ -1765,7 +1768,15 @@ export class SlidesAdapter {
         if (!listStack.length) closeList();
         continue;
       }
-      if (match[4] === undefined) continue; // <text:p/> rỗng: giữ hành vi cũ (không tạo đoạn)
+      const blank = !/\S/.test(String(match[4] || "").replace(/<(?!text:(?:s|tab|line-break)\b)[^>]+>/g, ""));
+      if (blank) {
+        // Dòng trống giữa các đoạn: PowerPoint không vẽ ký hiệu đầu dòng cho đoạn trống. Trong danh sách đánh số thì bỏ
+        // như cũ, vì tách danh sách làm số chạy lại từ 1.
+        if (listStack.length && openTag === "ol") continue;
+        closeList();
+        out += "<div><br></div>";
+        continue;
+      }
       if (listStack.length && !headerDepth) {
         const depth = listStack.length;
         const tag = listStack[depth - 1] === "number" ? "ol" : "ul";
@@ -1816,7 +1827,7 @@ export class SlidesAdapter {
       }
     }
     closeList();
-    return out;
+    return /<br>/.test(out) && !out.replace(/<[^>]+>/g, "").trim() ? "" : out;
   }
 
   _frameHtmlByClass(pageXml, className, maps) {
@@ -3988,18 +3999,19 @@ export class SlidesAdapter {
 
   _paragraphsFromXml(xml) {
     const paragraphs = [];
-    const regex = /<text:p\b[^>]*>([\s\S]*?)<\/text:p>/gi;
+    const regex = /<text:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/text:p>)/gi;
     let match;
     while ((match = regex.exec(xml)) !== null) {
-      let inner = match[1]
+      let inner = String(match[1] || "").trim()
         .replace(/<text:line-break\b[^>]*\/?>/gi, "\n")
         .replace(/<text:s\b[^>]*text:c=["'](\d+)["'][^>]*\/?>/gi, (_, c) => " ".repeat(parseInt(c, 10) || 1))
         .replace(/<text:s\b[^>]*\/?>/gi, " ")
         .replace(/<text:tab\b[^>]*\/?>/gi, "\t");
-      const clean = this._unescapeXml(inner.replace(/<[^>]+>/g, "")).trim();
-      if (clean && clean !== "<number>" && !clean.startsWith("<")) paragraphs.push(clean);
+      const clean = this._unescapeXml(inner.replace(/<[^>]+>/g, ""));
+      if (clean !== "<number>" && !clean.startsWith("<")) paragraphs.push(clean.trim() ? clean : "");
     }
-    return paragraphs;
+    // Dòng trống giữa các đoạn là của người dùng; khung không có chữ nào thì coi như rỗng.
+    return paragraphs.some(Boolean) ? paragraphs : [];
   }
 
   /**
