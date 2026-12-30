@@ -31000,7 +31000,9 @@ def mark_writer_spaces(source_html: str, mark: str) -> str:
             if token.startswith("<"):
                 if re.match(r"<br\b", token, re.IGNORECASE):
                     chars.append(None)
-                elif re.match(r"<(?:img|table|div|svg|math|object|input)\b", token, re.IGNORECASE):
+                elif re.match(r"<img\b", token, re.IGNORECASE):
+                    chars.append([number, [], "img"])
+                elif re.match(r"<(?:table|div|svg|math|object|input)\b", token, re.IGNORECASE):
                     chars.append([number, [], "x"])
                 continue
             for at, char in enumerate(token):
@@ -31020,6 +31022,17 @@ def mark_writer_spaces(source_html: str, mark: str) -> str:
                 layout.append(text.pop(0))
             if last and text and text[-1][2] == "\n":
                 layout.append(text.pop())
+            # LibreOffice luôn xuống dòng ngay sau <img>, và ngay trước <img> khi chữ đứng trước kết thúc bằng dấu cách.
+            kept: list[list] = []
+            for char in text:
+                if char[2] == "\n" and kept and kept[-1][2] == "img":
+                    layout.append(char)
+                    kept.append([-1, [], ""])
+                    continue
+                if char[2] == "img" and len(kept) > 1 and kept[-1][2] == "\n" and kept[-2][2] in (" ", "\n"):
+                    layout.append(kept.pop())
+                kept.append(char)
+            text = [char for char in kept if char[2]]
             if not any(char[2] not in " \n" for char in text):
                 return  # đoạn trống: giữ nguyên
             start = 0
