@@ -9,7 +9,7 @@ Không có engine ⇒ app giữ đường LibreOffice cũ (cờ `VNO_OOXML_ENGIN
 ## Bản dựng sẵn từ CI (`.github/workflows/engine-binaries.yml`, không phải cổng bắt buộc)
 | Nền tảng | Artifact | Cách dựng | Ghi chú |
 |---|---|---|---|
-| macOS | `ooxml-engine-macos-universal` | `swift build -c release --product ooxml-engine --arch arm64 --arch x86_64` | một tệp chạy cả Apple silicon lẫn Intel; dùng runtime Swift của hệ điều hành |
+| macOS | `ooxml-engine-macos-universal` | `swift build -c release --product ooxml-engine --arch arm64 --arch x86_64` | một tệp chạy cả Apple silicon lẫn Intel (artifact trước 31/12/2026 chỉ có Apple silicon do lấy nhầm tệp trung gian); dùng runtime Swift của hệ điều hành |
 | Windows x64 | `ooxml-engine-windows-x64` | `swift build -c release --product ooxml-engine --static-swift-stdlib` (Swift 6.1.3, `windows-latest`), rồi gom các DLL mà tiến trình thực sự nạp (đo bằng `Process.Modules`) cạnh exe | `continue-on-error` (thử nghiệm). **Đã đo ở CI:** exe 9,5 MB một mình KHÔNG chạy khi PATH sạch (0/6; `--static-swift-stdlib` không nhúng Foundation). Thư mục `dist` gồm exe + 16 DLL (Swift runtime, Foundation, ICU, dispatch, CRT Visual C++) = **63,7 MB** chạy **6/6 với PATH sạch** (chỉ thư mục hệ thống) — tức tự chứa. Artifact là một **thư mục**, không phải một tệp |
 Mỗi artifact kèm `*.sha256`. Mọi bản dựng chạy `scripts/ooxml_engine_smoke.py` (thao tác thật qua stdio trên fixture: mở lười, đọc `range`, bố cục + `contentBounds`, định dạng, `xlsx.save`, `docx.save`, đọc pptx, gồm tệp `<sst/>` tự đóng và tiền tố `x:`+BOM) trước khi tải lên.
 
@@ -45,6 +45,8 @@ Smoke phát hiện nhanh: thiếu DLL/runtime, sai kiến trúc, lỗi mã hóa 
   `app\bin\ooxml-engine`, tự loại ba DLL CRT nói trên rồi chạy smoke test trên bản đã chép. Bỏ trống tham số thì gói như
   cũ, không có engine. Script chưa chạy thử trên Windows (**NOT RUN**). Engine khởi động ẩn cửa sổ console; thiếu DLL thì
   thoát êm và app dùng LibreOffice.
-- macOS: vỏ `.app` hiện mới là bản phát triển, chưa có gói phát hành để chép engine vào. Khi chạy từ Xcode, đặt binary vào
-  `bin/ooxml-engine` ở gốc repo hoặc đặt `OOXML_ENGINE_PATH`.
+- **macOS (31/12/2026):** `ports/macos/scripts/install-ooxml-engine.sh --engine <ooxml-engine từ artifact> --app-root
+  <Versions/<phiên bản>/app>` kiểm mã băm, kiểm đủ hai kiến trúc, chạy smoke test rồi mới đặt vào `bin/ooxml-engine`. Engine hỏng
+  thì bản đang có giữ nguyên. CI chạy script này trên macOS thật ở mỗi lượt. Khi chạy từ Xcode, `--app-root` là gốc kho.
+  Gói `.pkg` phải ký lại engine cùng ứng dụng khi có tài khoản Apple.
 - Bộ đối chiếu Microsoft Office cho Mac (`tests/macos/oracle/engine_office_check.sh`) vẫn chặn ở quyền Automation (-1712); Windows chưa cho COM (#11). Chưa có kiểm bằng Office thật ở cả hai nền tảng.

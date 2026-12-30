@@ -8,10 +8,10 @@ name: Engine binaries (macOS, Windows)
 
 on:
   pull_request:
-    paths: ["ports/ios/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+    paths: ["ports/ios/**", "platform/ooxml/**", "ports/macos/scripts/install-ooxml-engine.sh", "scripts/ooxml-e2e/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
   push:
     branches: [vn-main]
-    paths: ["ports/ios/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+    paths: ["ports/ios/**", "platform/ooxml/**", "ports/macos/scripts/install-ooxml-engine.sh", "scripts/ooxml-e2e/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -31,15 +31,21 @@ jobs:
         run: |
           set -eo pipefail
           swift build -c release --product ooxml-engine --arch arm64 --arch x86_64
-          BIN="$(find .build -path '*Release*' -name ooxml-engine -type f | head -1)"
+          # Không dùng `find | head -1`: nó từng lấy nhầm tệp trung gian chỉ có arm64, máy Mac Intel không chạy được.
+          BIN="$(swift build -c release --product ooxml-engine --arch arm64 --arch x86_64 --show-bin-path)/ooxml-engine"
           echo "BIN=$BIN" >> "$GITHUB_ENV"
-          file "$BIN"; lipo -info "$BIN"
+          file "$BIN"; lipo "$BIN" -verify_arch arm64 x86_64
       - name: Kiểm chạy thật (smoke)
-        run: python3 scripts/ooxml_engine_smoke.py --engine "ports/ios/OOXMLKit/$BIN"
+        run: python3 scripts/ooxml_engine_smoke.py --engine "$BIN"
       - name: Đóng gói artifact
         run: |
-          mkdir -p dist && cp "ports/ios/OOXMLKit/$BIN" dist/ooxml-engine
+          mkdir -p dist && cp "$BIN" dist/ooxml-engine
           (cd dist && shasum -a 256 ooxml-engine > ooxml-engine.sha256 && cat ooxml-engine.sha256)
+      - name: Thử đưa engine vào gói ứng dụng
+        run: |
+          APP="$RUNNER_TEMP/Gói thử/app"; mkdir -p "$APP"; touch "$APP/main.py"
+          ports/macos/scripts/install-ooxml-engine.sh --engine dist/ooxml-engine --app-root "$APP"
+          "$APP/bin/ooxml-engine" < /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: ooxml-engine-macos-universal
@@ -118,3 +124,76 @@ jobs:
           name: ooxml-engine-windows-x64
           path: dist/
           if-no-files-found: ignore
+
+  # Ứng dụng thật (main.py + giao diện trong Chromium) với engine vừa dựng và LibreOffice thật, trên chính hệ điều hành đó.
+  app-macos:
+    needs: engine-macos
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      VNOFFICE_SOFFICE_PATH: /Applications/LibreOffice.app/Contents/MacOS/soffice
+      PYTHONUTF8: "1"
+    steps: &app-steps
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ runner.os == 'macOS' && 'ooxml-engine-macos-universal' || 'ooxml-engine-windows-x64' }}
+          path: engine-artifact
+          merge-multiple: true
+      - name: Cài LibreOffice, Chromium, thư viện kiểm thử
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then brew install --cask libreoffice; else choco install libreoffice-fresh -y --no-progress; fi
+          python -m pip install --quiet -r requirements.txt openpyxl pillow python-pptx
+          npm install --no-save --no-package-lock playwright
+          npx playwright install chromium
+          ls -la "$VNOFFICE_SOFFICE_PATH"
+      - name: Đặt engine vào chỗ ứng dụng tìm
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ports/macos/scripts/install-ooxml-engine.sh --engine engine-artifact/ooxml-engine --app-root "$PWD"
+          else
+            mkdir -p bin/ooxml-engine && cp engine-artifact/* bin/ooxml-engine/
+          fi
+      - name: Sửa và lưu XLSX qua engine
+        timeout-minutes: 12
+        shell: bash
+        env: { PYTHON: python, VNO_OOXML_ENGINE: "1" }
+        run: |
+          python scripts/ooxml-e2e/make_fixtures.py "$RUNNER_TEMP/e2e"
+          node scripts/ooxml-e2e/sheet-save.mjs "$RUNNER_TEMP/e2e"
+      - name: Mở, sửa, lưu tệp ngẫu nhiên, engine bật
+        timeout-minutes: 12
+        if: success() || failure()
+        shell: bash
+        env: { PYTHON: python, VNO_OOXML_ENGINE: "1", VNO_OOXML_ENGINE_OPEN: "1" }
+        run: node scripts/ooxml-e2e/open-fuzz.mjs 1 25
+      - name: Mở, sửa, lưu tệp ngẫu nhiên, engine tắt (mặc định)
+        timeout-minutes: 12
+        if: success() || failure()
+        shell: bash
+        env: { PYTHON: python }
+        run: node scripts/ooxml-e2e/open-fuzz.mjs 101 25
+      - name: Sửa và lưu PPTX ngẫu nhiên bốn lần liền
+        timeout-minutes: 12
+        if: success() || failure()
+        shell: bash
+        env: { PYTHON: python }
+        run: node scripts/ooxml-e2e/slides-save.mjs 201 12
+
+  app-windows:
+    needs: engine-windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    env:
+      VNOFFICE_SOFFICE_PATH: C:\Program Files\LibreOffice\program\soffice.exe
+      PYTHONUTF8: "1"
+    steps: *app-steps

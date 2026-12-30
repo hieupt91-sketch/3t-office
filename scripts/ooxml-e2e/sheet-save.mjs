@@ -93,7 +93,7 @@ try {
     if (result.engine !== item.engine) problems.push(`đi ${result.engine ? "engine" : "LibreOffice"} (${result.reason}), chờ ngược lại`);
     if (item.engine && result.engine) {
       try {
-        execFileSync("python3", [path.join(here, "compare_saved.py"), source, work, JSON.stringify(item.expect)], { encoding: "utf8" });
+        execFileSync(process.env.PYTHON || "python3", [path.join(here, "compare_saved.py"), source, work, JSON.stringify(item.expect)], { encoding: "utf8" });
       } catch (error) {
         problems.push(error.stdout || String(error));
       }

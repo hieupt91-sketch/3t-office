@@ -345,6 +345,7 @@ import { runSheetThemesTests } from "./unit/sheet-themes.test.js";
 import { run as runWriterWord2016Parity2Tests } from "./unit/writer-word2016-parity2.test.js";
 import { runSlidesFix2510Tests } from "./unit/slides-fix-2510.test.js";
 import { runSlidesP15SaveFidelityTests } from "./unit/slides-p15-save-fidelity.test.js";
+import { runSlidesKeepSourceTests } from "./unit/slides-keep-source.test.js";
 import { runDocumentFontStackTests } from "./unit/document-font-stack.test.js";
 import { runSlides23110Tests } from "./unit/slides-2-3110.test.js";
 import { runSlidesP19ViewTests } from "./unit/slides-p19-view.test.js";
@@ -708,6 +709,7 @@ async function runAll() {
     { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests },
     { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests },
     { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests },
+    { title: "282b. Unit Tests — Lưu PPTX giữ hình chưa sửa, lưu hai lần sau khi đổi thứ tự slide", runner: runSlidesKeepSourceTests },
     { title: "283. Unit Tests — U-L2 Bảng chọn Màu chữ (Split Color Picker) cho VN Writer", runner: runWriterFontColorPaletteTests },
     { title: "284. Unit Tests — U-L3 Bảng màu Tô sáng (Highlight Palette) cho VN Writer", runner: runWriterHighlightPaletteTests }
   ];
