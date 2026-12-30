@@ -2881,7 +2881,20 @@ def _sheet_fods_for_export(fods: str, target_format: str | None) -> str:
 _PRINT_NATIVE_FORMAT = {"writer": "docx", "sheet": "xlsx", "slides": "pptx"}
 
 
-def _write_save_source(content: str, app_kind: str, temp_dir: str, target_format: str) -> str:
+def _with_source_normal_font(fods: str, source_document_path: str | None) -> str:
+    """Ô chưa có phông riêng phải mang phông Normal của tệp XLSX đang sửa, không phải Arial 10 của LibreOffice."""
+    if not source_document_path or not str(source_document_path).lower().endswith(".xlsx"):
+        return fods
+    try:
+        with open(source_document_path, "rb") as handle:
+            return _ooxml_zip_patch().fods_with_source_normal_font(fods, handle.read())
+    except Exception:
+        return fods
+
+
+def _write_save_source(
+    content: str, app_kind: str, temp_dir: str, target_format: str, source_document_path: str | None = None,
+) -> str:
     """Write the same interchange file that the native Save pipeline consumes."""
     suffix = {"writer": "html", "sheet": "fods", "slides": "fodp"}.get(app_kind)
     if not suffix:
@@ -2890,7 +2903,7 @@ def _write_save_source(content: str, app_kind: str, temp_dir: str, target_format
     if app_kind == "writer":
         source = f"<html><head><meta charset='utf-8'></head><body>{content}</body></html>"
     elif app_kind == "sheet":
-        source = _sheet_fods_for_export(content, target_format)
+        source = _with_source_normal_font(_sheet_fods_for_export(content, target_format), source_document_path)
     else:
         source = content
     with open(source_path, "w", encoding="utf-8") as source_file:
@@ -2955,7 +2968,7 @@ def _write_print_source(
     if not target_format:
         raise ValueError(f"Loại ứng dụng không hợp lệ: {app_kind}")
     _stage_t = time.perf_counter()
-    interchange_path = _write_save_source(content, app_kind, temp_dir, target_format)
+    interchange_path = _write_save_source(content, app_kind, temp_dir, target_format, source_document_path)
     _open_perf_log("print_write_interchange", app=app_kind, ms=round((time.perf_counter() - _stage_t) * 1000, 1))
     _stage_t = time.perf_counter()
     _PRINT_CONTEXT.active = True
@@ -6306,7 +6319,7 @@ class VnOfficeApi:
             with tempfile.TemporaryDirectory(prefix="vnoffice_save_inplace_") as tmp:
                 stage_started = time.perf_counter()
                 build_format = _template_build_format(target_format)
-                src_path = _write_save_source(content, app_kind, tmp, build_format)
+                src_path = _write_save_source(content, app_kind, tmp, build_format, source_path)
                 if audit_timings is not None:
                     audit_timings["fodsWriteMs"] = round((time.perf_counter() - stage_started) * 1000, 1)
                     audit_timings["fodsBytes"] = os.path.getsize(src_path)
@@ -6455,7 +6468,7 @@ class VnOfficeApi:
                     # Mẫu .xltx: đi hết đường lưu .xlsx (giữ mọi bước hậu kỳ của VN Office)
                     # rồi chỉ đổi loại nội dung của sổ thành "template".
                     build_format = _template_build_format(target_format)
-                    src_path = _write_save_source(content, app_kind, tmp, build_format)
+                    src_path = _write_save_source(content, app_kind, tmp, build_format, source_path)
                     out_path = _convert_save_source_to_native(
                         src_path, app_kind, build_format, source_document_path=source_path,
                     )

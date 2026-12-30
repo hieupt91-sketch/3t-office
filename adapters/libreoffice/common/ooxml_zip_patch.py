@@ -4052,6 +4052,23 @@ def _extract_normal_font_xml_from_xlsx(xlsx_bytes: bytes) -> str | None:
     return first.group(0) if first else None
 
 
+def fods_with_source_normal_font(fods_xml: str, source_xlsx_bytes: bytes) -> str:
+    """Phông mặc định của FODS = phông Normal của XLSX gốc. Thiếu nó, ô trong lưới chưa có phông riêng (ô mới gõ, ô trống
+    vừa bấm Đậm) được LibreOffice ghi bằng phông mặc định của chính nó là Arial 10."""
+    start, stop = (fods_xml or "").find("<office:styles>"), (fods_xml or "").find("</office:styles>")
+    if start < 0 or stop < start or re.search(r"<style:default-style\b[^>]*table-cell", fods_xml[start:stop]):
+        return fods_xml
+    font = _extract_normal_font_from_xlsx(source_xlsx_bytes)
+    if not font or not font.get("name") or not font.get("size"):
+        return fods_xml
+    family = str(font["name"]).replace("'", "")  # lấy nguyên từ thuộc tính XML nên đã thoát ký tự
+    weight = ' fo:font-weight="bold"' if font.get("bold") else ""
+    style = (f'<style:default-style style:family="table-cell"><style:text-properties fo:font-family="\'{family}\'"'
+             f' fo:font-size="{float(font["size"]):g}pt"{weight}/></style:default-style>')
+    start += len("<office:styles>")
+    return fods_xml[:start] + style + fods_xml[start:]
+
+
 def _restore_normal_font_in_styles(styles_xml: str, original_font_xml: str) -> str:
     """Replace fonts[0] (the Normal style font) with the source workbook's element verbatim."""
     fonts_match = re.search(r"(<fonts\b[^>]*>)([\s\S]*?)(</fonts>)", styles_xml, re.IGNORECASE)
@@ -5042,10 +5059,75 @@ def _cell_attrs_r_s_t(raw: str) -> tuple[str | None, str, str]:
     return _parse_cell_rst_full(raw)
 
 
+_FODS_CELL_FORMULA_RE = re.compile(r'\s(?:vno|table):formula="')
+_FODS_CELL_VALUE_RE = re.compile(r'\soffice:value="([^"]*)"')
+_FODS_CELL_ANNOTATION_BLOCK_RE = re.compile(r"<office:annotation\b[\s\S]*?</office:annotation>")
+_FODS_CELL_TEXT_P_RE = re.compile(r"<text:p\b[^>]*?(?:/>|>([\s\S]*?)</text:p>)")
+_CELL_T_ATTR_RE = re.compile(r"""\st\s*=\s*(?:"[^"]*"|'[^']*')""")
+_UNSUPPORTED_RESULT_RE = re.compile(r"#NAME\?|Err:\d+")
+
+
+def _fods_formula_results(fods_xml: str | None) -> dict[str, dict[str, str]]:
+    """{sheet: {A1: giá trị lưới đang hiện}} của các ô công thức trong FODS mà app gửi để lưu."""
+    result: dict[str, dict[str, str]] = {}
+    if not fods_xml:
+        return result
+    for table_start, table_end in _flat_xml_blocks(fods_xml, ("table:table",)):
+        table_xml = fods_xml[table_start:table_end]
+        sheet_name = _unescape_xml(_xml_attrs(re.match(r"<[^>]+", table_xml).group(0)).get("table:name", ""))
+        values: dict[str, str] = {}
+        row_number = 1
+        for row_start, row_end in _flat_xml_blocks(table_xml, ("table:table-row",)):
+            row_xml = table_xml[row_start:row_end]
+            if _FODS_CELL_FORMULA_RE.search(row_xml):
+                col_number = 1
+                for cell_start, cell_end in _flat_xml_blocks(row_xml, ("table:table-cell", "table:covered-table-cell")):
+                    open_end = row_xml.find(">", cell_start) + 1
+                    opening = row_xml[cell_start:open_end]
+                    if _FODS_CELL_FORMULA_RE.search(opening):
+                        value = _FODS_CELL_VALUE_RE.search(opening)
+                        if value:
+                            text = _unescape_xml(value.group(1))
+                        else:
+                            # Ô ngày/giờ: app ghi số sê-ri gốc trong <text:p>.
+                            body = _FODS_CELL_ANNOTATION_BLOCK_RE.sub("", row_xml[open_end:cell_end])
+                            text = "\n".join(
+                                _unescape_xml(re.sub(r"<[^>]+>", "", part.group(1) or ""))
+                                for part in _FODS_CELL_TEXT_P_RE.finditer(body)
+                            )
+                        values[f"{_column_letter(col_number)}{row_number}"] = text
+                    col_number += _repeat_count(opening, "table:number-columns-repeated")
+            row_number += _repeat_count(row_xml[: row_xml.find(">") + 1], "table:number-rows-repeated")
+        if sheet_name and values:
+            result[sheet_name] = values
+    return result
+
+
+def _same_cached_result(left: str, right: str) -> bool:
+    """So hai kết quả đã tính, bỏ qua khác biệt cách viết (1E3 và 1000, TRUE và 1, khoảng trắng)."""
+    if left == right:
+        return True
+    booleans = {"TRUE": "1", "FALSE": "0"}
+    left = booleans.get(left.strip().upper(), left)
+    right = booleans.get(right.strip().upper(), right)
+    try:
+        a, b = float(left), float(right)
+    except ValueError:
+        return " ".join(left.split()) == " ".join(right.split())
+    return a == b or abs(a - b) <= 1e-9 * max(abs(a), abs(b))
+
+
 def _restore_formula_results_and_missing_errors_step(
-    xlsx_bytes: bytes, source_xlsx_bytes: bytes, replacements: dict[str, str], copier: "_SourceXfCopier | None"
+    xlsx_bytes: bytes, source_xlsx_bytes: bytes, replacements: dict[str, str], copier: "_SourceXfCopier | None",
+    source_fods: str | None = None,
 ) -> None:
-    """Preserve cached formula results and formula-error cells that LibreOffice drops."""
+    """Preserve cached formula results and formula-error cells that LibreOffice drops.
+
+    Công thức không đổi KHÔNG có nghĩa là kết quả không đổi: sửa E47 thì =D47*E47 phải mang kết quả mới.
+    Chỉ trả lại kết quả của tệp gốc khi lưới (``source_fods``) vẫn đang hiện đúng kết quả đó, hoặc khi cả
+    lưới lẫn LibreOffice không biết tính hàm (#NAME?).
+    """
+    grid_results: dict[str, dict[str, str]] | None = None
     out_entries = _resolve_xlsx_sheet_entries(xlsx_bytes); src_entries = _resolve_xlsx_sheet_entries(source_xlsx_bytes)
     cell_re = re.compile(r'<c\b((?:[^>/]|/(?!>))*)(?:/>|>([\s\S]*?)</c>)', re.IGNORECASE)
     source_repairs: dict[str, dict[str, dict]] = {}
@@ -5151,7 +5233,21 @@ def _restore_formula_results_and_missing_errors_step(
             formula = _CELL_F_BODY_RE.search(body)
             if not formula or _WS_RUN_RE.sub("", _unescape_xml(formula.group(1))).upper() != _WS_RUN_RE.sub("", _unescape_xml(item[1])).upper():
                 return None
+            current = _CELL_V_ANY_TEXT_RE.search(body)
+            source_value = _unescape_xml(item[2])
+            if source_fods and current and not _same_cached_result(_unescape_xml(current.group(1)), source_value):
+                nonlocal grid_results
+                if grid_results is None:
+                    grid_results = _fods_formula_results(source_fods)
+                shown = (_sheet_name_equivalent_value(grid_results, sheet_name) or {}).get(item[0]["r"].upper())
+                if shown is not None and not _UNSUPPORTED_RESULT_RE.fullmatch(shown.strip()) and not _same_cached_result(shown, source_value):
+                    return None
             next_body = _CELL_V_BLOCK_RE.sub(lambda _m: f"<v>{item[2]}</v>", body, count=1)
+            # Giá trị và kiểu đi cùng nhau: LibreOffice ghi t="str"/t="e" cho hàm nó không tính được,
+            # đặt số của tệp gốc vào đó mà giữ kiểu cũ thì 28 thành chữ "28".
+            source_type, output_type = item[0].get("t") or "n", _cell_attrs_r_s_t(attrs)[2] or "n"
+            if current and source_type != output_type and source_type in {"n", "b", "e", "str"}:
+                attrs = _CELL_T_ATTR_RE.sub("", attrs) + ("" if source_type == "n" else f' t="{source_type}"')
             return f"<c{attrs}>{next_body}</c>"
 
         locator = _OutputCellLocator(out_xml)
@@ -9796,7 +9892,7 @@ def postprocess_sheet_xlsx(
         # these compact, deterministic repairs first also keeps automation from
         # observing the transient LibreOffice-only file.
         early_copier = _SourceXfCopier(xlsx_bytes, source_xlsx_bytes)
-        _restore_formula_results_and_missing_errors_step(xlsx_bytes, source_xlsx_bytes, replacements, early_copier if early_copier.available else None)
+        _restore_formula_results_and_missing_errors_step(xlsx_bytes, source_xlsx_bytes, replacements, early_copier if early_copier.available else None, source_fods)
         _remove_spurious_center_continuous_merges_step(xlsx_bytes, source_xlsx_bytes, replacements)
         _restore_sheet_zoom_step(xlsx_bytes, source_xlsx_bytes, replacements)
         _restore_view_attributes_from_source_step(xlsx_bytes, source_xlsx_bytes, replacements)

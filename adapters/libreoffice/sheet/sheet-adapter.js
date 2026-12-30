@@ -3711,7 +3711,10 @@ export class SheetAdapter {
       if (!cssVal || cssVal === "none") return `${side}="none"`;
       const m = String(cssVal).match(/^([\d.]+)px\s+(solid|dashed|dotted|double)\s+(#[0-9a-fA-F]+|[\w]+)$/);
       if (!m) return `${side}="none"`;
-      const ptVal = Number((parseFloat(m[1]) * (72 / 96)).toFixed(2));
+      // LibreOffice chỉ ghi viền vừa từ 1,75pt và viền dày từ 2,49pt (đo 31/12): đổi thẳng 2px thành 1,5pt thì lưu xong thành viền mảnh.
+      const px = parseFloat(m[1]);
+      const heavy = m[2] === "solid" || m[2] === "dashed";
+      const ptVal = heavy && px >= 2 && px < 3 ? 1.76 : heavy && px >= 3 && px < 4 ? 2.5 : Number((px * (72 / 96)).toFixed(2));
       let style = m[2];
       if (style === "double") style = "double-thin";
       return `${side}="${ptVal}pt ${style} ${m[3]}"`;

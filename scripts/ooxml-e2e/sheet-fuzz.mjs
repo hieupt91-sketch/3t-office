@@ -106,7 +106,7 @@ try {
       const sameLine = /\/border\w+$/.test(item[0]) && line(item[2]) && line(item[2]) === line(wanted);
       (autoRow || keptEmpty || plainEmpty || sameLine || close || plainFont || same(item[2], wanted) || (blank(item[2]) && blank(wanted)) ? loss : all).push([...item, wanted]);
     }
-    if (process.env.LOSS && loss.length) console.log(`LibreOffice lệch màn hình, hạt giống ${seed}: ${loss.length} chỗ, ví dụ ${JSON.stringify(loss[0]).slice(0, 250)}`);
+    if (process.env.LOSS && loss.length) console.log(`LibreOffice lệch màn hình, hạt giống ${seed}: ${loss.length} chỗ: ${[...new Map(loss.map(item => [item[0].replace(/.*\/(cells|layout)\/[A-Z]*\d*/, "$1").replace(/\d+$/, "*"), item])).values()].slice(0, 6).map(item => JSON.stringify(item).slice(0, 180)).join("\n       ")}`);
     if (engine.saved.engine) byEngine++;
     else reasons.set(engine.saved.reason, (reasons.get(engine.saved.reason) || 0) + 1);
     if (!all.length && lo.saved.ok && engine.saved.ok) continue;

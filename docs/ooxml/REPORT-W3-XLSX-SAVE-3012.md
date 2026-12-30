@@ -50,4 +50,15 @@ Windows, macOS và Excel thật: NOT RUN.
 
 Mỗi lượt làm 2 đến 10 thao tác ngẫu nhiên, lưu hai lần bằng từng đường, mở lại rồi so. Chỗ hai tệp khác nhau thì tệp của
 engine phải khớp màn hình trước khi lưu. Phép kiểm này tìm ra lỗi đánh số định dạng ở trên. `LOSS=1` in cả những chỗ đường
-LibreOffice lệch màn hình; còn lại: ô trống vừa định dạng bị ghi phông Arial 10, viền vừa thành viền mảnh.
+LibreOffice lệch màn hình.
+
+### Đường LibreOffice (đang dùng mặc định): ba lỗi có sẵn tìm được nhờ phép kiểm trên, đã sửa
+
+- **Kết quả công thức cũ**: sửa một ô rồi lưu thì ô công thức phụ thuộc vẫn được ghi kết quả của tệp lúc mở, vì bước hậu
+  kỳ trả lại kết quả gốc cho mọi công thức không đổi chữ. Mở lại trong 3T hoặc trình xem không tự tính sẽ thấy tổng sai.
+  Nay chỉ trả lại khi lưới vẫn đang hiện đúng kết quả đó, hoặc khi hàm không tính được (`#NAME?`). Kiểu của ô đi theo giá
+  trị, nên số 28 không còn thành chữ "28". Chi phí: 1,4 giây cho 50.000 ô công thức, chỉ khi có kết quả khác tệp gốc.
+- **Viền vừa thành viền mảnh**: LibreOffice chỉ ghi viền vừa từ 1,75pt, viền dày từ 2,49pt.
+- **Ô chưa có phông riêng bị ghi Arial 10**: nay dùng phông Normal của tệp gốc.
+
+Còn lệch, ảnh hưởng nhỏ: mất trạng thái thu gọn của nhóm, mất mã số của ô trống có định dạng.
