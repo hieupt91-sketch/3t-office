@@ -26,6 +26,27 @@ class SheetFodsOptimizeTests(unittest.TestCase):
   </office:spreadsheet></office:body>
 </office:document>"""
 
+    def test_chart_inside_a_cell_does_not_lend_its_repeat_count_to_the_cell(self):
+        """Biểu đồ neo trong ô mang bảng riêng: ô chủ không được nhân lên theo số lặp của bảng đó."""
+        chart = ('<draw:frame><draw:object><office:document><office:body><office:chart><chart:chart><table:table table:name="local-table">'
+                 '<table:table-columns><table:table-column table:number-columns-repeated="4"/></table:table-columns>'
+                 '<table:table-row table:number-rows-repeated="2"><table:table-cell table:style-name="inner" table:number-columns-repeated="3" '
+                 'office:value-type="string"><text:p>n</text:p></table:table-cell></table:table-row></table:table></chart:chart></office:chart>'
+                 '</office:body></office:document></draw:object></draw:frame>')
+        cell = lambda value, extra="": (f'<table:table-cell office:value-type="float" office:value="{value}"><text:p>{value}</text:p>{extra}</table:table-cell>')
+        empty = f'<table:table-cell table:style-name="ce1">{chart}</table:table-cell>'
+        body = f'<table:table-row>{cell(13)}{cell(26, chart)}{cell(39)}{empty}{cell(2)}</table:table-row>'
+        for optimize in (self.patcher.optimize_fods_streaming, self.patcher.optimize_fods_streaming_legacy):
+            with self.subTest(optimize.__name__):
+                out = optimize(self._simple_fods(body))
+                self.assertEqual(out.count('table:number-columns-repeated="3"'), 2)
+                self.assertEqual(out.count(chart), 2)
+                hosts = [out[a:out.index(">", a) + 1] for a, _ in self.patcher._flat_xml_blocks(out, ("table:table-cell",))]
+                self.assertEqual(len(hosts), 5)
+                self.assertFalse([host for host in hosts if "repeated" in host])
+        split = self.patcher._set_repeat(cell(26, chart), "table:number-columns-repeated", 1)
+        self.assertEqual(split, cell(26, chart))
+
     def test_merge_consecutive_empty_styled_cells(self):
         """Consecutive empty cells with same style should be merged with number-columns-repeated."""
         table_body = (

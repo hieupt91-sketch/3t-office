@@ -3670,7 +3670,8 @@ def parse_print_titles_from_fods(fods_xml: str | None) -> list[tuple[str, str, s
         name = re.search(r'table:name="([^"]*)"', attrs, re.IGNORECASE)
         rows = re.search(r'vno:print-title-rows="([^"]*)"', attrs, re.IGNORECASE)
         cols = re.search(r'vno:print-title-cols="([^"]*)"', attrs, re.IGNORECASE)
-        if name:
+        # Bảng riêng của biểu đồ nhúng không phải trang tính: đếm nó là tiêu đề in của các trang sau sang nhầm trang.
+        if name and name.group(1) != "local-table":
             result.append((_unescape_xml(name.group(1)), _unescape_xml(rows.group(1)) if rows else "", _unescape_xml(cols.group(1)) if cols else ""))
         pos = end + 1
     return result
@@ -3793,7 +3794,104 @@ def _resolve_xlsx_sheet_entries(xlsx_bytes: bytes) -> dict[str, str]:
                 target = posixpath.normpath(posixpath.join("xl", target))
             target_by_rid[id_match.group(1)] = target
 
-    return {name: target_by_rid[rid] for name, rid in rid_by_sheet.items() if rid in target_by_rid}
+    left_out = getattr(xlsx_bytes, "left_out", ())
+    return {name: target_by_rid[rid] for name, rid in rid_by_sheet.items() if rid in target_by_rid and name not in left_out}
+
+
+class _SourceCells(bytes):
+    """Tệp gốc dùng cho các bước sửa THEO TOẠ ĐỘ Ô: bỏ qua trang mà người dùng đã dời ô (chèn, xóa hàng cột...).
+
+    Ở những trang đó ô B5 của tệp gốc không còn là ô B5 của tệp đang ghi: đặt lại theo toạ độ cũ sẽ sinh ô lỗi, liên kết,
+    hàng ẩn nằm sai chỗ. Các bước theo tên (phông, chủ đề, tên vùng) vẫn đọc tệp gốc đầy đủ."""
+
+    left_out: frozenset = frozenset()
+
+    @classmethod
+    def without(cls, source: bytes, names) -> bytes:
+        if not names:
+            return source
+        view = cls(source)
+        view.left_out = frozenset(names)
+        return view
+
+
+def _fods_sheet_moves(fods_xml: str | None) -> dict[str, list[str]]:
+    """{trang: ["row:3:1", "col:2:-1", "any"]}: các lần dời ô kể từ lần mở hoặc lưu gần nhất, do app gửi qua vno:moved."""
+    result: dict[str, list[str]] = {}
+    if fods_xml and " vno:moved=" in fods_xml:
+        for match in re.finditer(r"<table:table\b[^>]*\svno:moved=[^>]*>", fods_xml):
+            attrs = _xml_attrs(match.group(0)[len("<table:table"):-1])
+            result[attrs.get("table:name", "")] = attrs.get("vno:moved", "").split()
+    return result
+
+
+def _fods_known_hidden_rows(fods_xml: str | None) -> dict[str, set[int]]:
+    """{trang: hàng ẩn mà lưới đã thấy lúc mở hoặc lưu gần nhất}: người dùng bỏ ẩn thì KHÔNG được ẩn lại theo tệp gốc."""
+    result: dict[str, set[int]] = {}
+    if fods_xml and " vno:known-hidden-rows=" in fods_xml:
+        for match in re.finditer(r"<table:table\b[^>]*\svno:known-hidden-rows=[^>]*>", fods_xml):
+            attrs = _xml_attrs(match.group(0)[len("<table:table"):-1])
+            rows: set[int] = set()
+            for part in attrs.get("vno:known-hidden-rows", "").split():
+                first, _, last = part.partition("-")
+                if first.isdigit() and (last or first).isdigit():
+                    rows.update(range(int(first), min(int(last or first), 1048576) + 1))
+            result[attrs.get("table:name", "")] = rows
+    return result
+
+
+def _shift_ref_by_moves(ref: str, moves: list[str]) -> str | None:
+    """"B2:C5" sau các lần chèn/xóa cả hàng, cả cột; None nếu đã bị xóa hết hoặc không diễn tả được ("any")."""
+    match = re.fullmatch(r"\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?", ref.strip().upper())
+    if not match:
+        return None
+    first_col, first_row = _column_index(match.group(1)), int(match.group(2))
+    last_col, last_row = (_column_index(match.group(3)), int(match.group(4))) if match.group(3) else (first_col, first_row)
+    span = {"row": [first_row, last_row], "col": [first_col, last_col]}
+    for move in moves:
+        parts = re.fullmatch(r"(row|col):(\d+):(-?1)", move)
+        if not parts:
+            return None
+        axis, at = span[parts.group(1)], int(parts.group(2))
+        if parts.group(3) == "1":
+            axis[:] = [value + 1 if value >= at else value for value in axis]
+        else:
+            axis[:] = [axis[0] - 1 if axis[0] > at else axis[0], axis[1] - 1 if axis[1] >= at else axis[1]]
+            if axis[1] < axis[0]:
+                return None
+    start = f"{_column_letter(span['col'][0])}{span['row'][0]}"
+    end = f"{_column_letter(span['col'][1])}{span['row'][1]}"
+    return start if start == end else f"{start}:{end}"
+
+
+def _shift_hyperlinks(hyperlinks_xml: str, moves: list[str]) -> str:
+    def shift(match: re.Match[str]) -> str:
+        ref = re.search(r'\bref="([^"]*)"', match.group(0))
+        moved = _shift_ref_by_moves(ref.group(1), moves) if ref else None
+        return match.group(0).replace(ref.group(0), f'ref="{moved}"', 1) if moved else ""
+
+    return re.sub(r"<hyperlink\b[^>]*?(?:/>|>[\s\S]*?</hyperlink>)", shift, hyperlinks_xml)
+
+
+def _shift_drawing_anchors(drawing_xml: str, moves: list[str]) -> str:
+    """Dời chỗ neo trong drawing gốc theo các lần chèn/xóa hàng cột, để ảnh giữ nguyên hiệu ứng mà vẫn đi theo ô."""
+    for move in moves:
+        match = re.fullmatch(r"(row|col):(\d+):(-?1)", move)
+        if not match:
+            continue
+        axis, at, delta = match.group(1), int(match.group(2)) - 1, int(match.group(3))
+
+        def shift(found: re.Match[str]) -> str:
+            index = int(found.group(2))
+            moved = index + delta if (index >= at if delta > 0 else index > at) else index
+            return f"{found.group(1)}{moved}{found.group(3)}"
+
+        drawing_xml = re.sub(
+            r"<(?:\w+:)?(?:from|to)>[\s\S]*?</(?:\w+:)?(?:from|to)>",
+            lambda corner: re.sub(rf"(<(?:\w+:)?{axis}>\s*)(\d+)(\s*</)", shift, corner.group(0)),
+            drawing_xml,
+        )
+    return drawing_xml
 
 
 def _extract_fods_column_widths_cm(fods_xml: str) -> dict[str, dict[str, float]]:
@@ -4269,6 +4367,7 @@ def _restore_hidden_columns_and_rows_step(
     xlsx_bytes: bytes,
     source_xlsx_bytes: bytes,
     replacements: dict[str, str],
+    known_hidden_rows: dict[str, set[int]] | None = None,
 ) -> None:
     """Extract source worksheet XMLs and restore hidden column ranges and hidden rows (S9)."""
     sheet_entries = _resolve_xlsx_sheet_entries(xlsx_bytes)
@@ -4285,7 +4384,7 @@ def _restore_hidden_columns_and_rows_step(
             source_sheet_bytes = read_zip_entry(source_xlsx_bytes, source_sheet_entries[sheet_name])
             if source_sheet_bytes:
                 sheet_xml = _restore_hidden_columns_and_rows_from_source(
-                    sheet_xml, source_sheet_bytes.decode("utf-8", errors="replace")
+                    sheet_xml, source_sheet_bytes.decode("utf-8", errors="replace"), (known_hidden_rows or {}).get(sheet_name)
                 )
             if sheet_xml != orig_sheet_xml:
                 replacements[entry_path] = sheet_xml
@@ -5533,6 +5632,7 @@ def _restore_missing_hyperlinks_step(
     xlsx_bytes: bytes,
     source_xlsx_bytes: bytes,
     replacements: dict[str, str | bytes],
+    sheet_moves: dict[str, list[str]] | None = None,
 ) -> None:
     """Restore hyperlinks and their relationships from source XLSX if dropped."""
     try:
@@ -5557,6 +5657,10 @@ def _restore_missing_hyperlinks_step(
             src_hl_xml = hl_match.group(0)
             # Strip non-standard extension attributes (e.g. xr:uid) to prevent unbound prefix errors
             src_hl_xml = re.sub(r'\s*xr:\w+="[^"]*"', '', src_hl_xml)
+            if (sheet_moves or {}).get(sheet_name):
+                src_hl_xml = _shift_hyperlinks(src_hl_xml, sheet_moves[sheet_name])
+                if "<hyperlink " not in src_hl_xml:
+                    continue
 
             tgt_xml_str = replacements.get(tgt_entry)
             if tgt_xml_str is None:
@@ -5694,8 +5798,12 @@ def _remove_spurious_center_continuous_merges_step(xlsx_bytes: bytes, source_xls
             replacements[out_path] = out_xml
 
 
-def _restore_hidden_columns_and_rows_from_source(sheet_xml: str, source_sheet_xml: str) -> str:
-    """Restore hidden columns (including ranges up to XFD/16384) and empty hidden rows from source XLSX (S9)."""
+def _restore_hidden_columns_and_rows_from_source(
+    sheet_xml: str, source_sheet_xml: str, known_hidden_rows: set[int] | None = None,
+) -> str:
+    """Restore hidden columns (including ranges up to XFD/16384) and empty hidden rows from source XLSX (S9).
+
+    Hàng nằm trong ``known_hidden_rows`` thì lưới đã biết là ẩn, nên trạng thái lưới gửi về mới là đúng."""
     # --- 1. Hidden columns ---
     orig_hidden_cols = []
     for m in re.finditer(r'<col\b([^>]*)/?>', source_sheet_xml, re.IGNORECASE):
@@ -5764,7 +5872,7 @@ def _restore_hidden_columns_and_rows_from_source(sheet_xml: str, source_sheet_xm
         attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
         if attrs.get("hidden") in ("1", "true"):
             r = int(attrs.get("r", "0"))
-            if r > 0:
+            if r > 0 and r not in (known_hidden_rows or ()):
                 orig_hidden_rows[r] = attrs
 
     if orig_hidden_rows:
@@ -9875,6 +9983,7 @@ def postprocess_sheet_xlsx(
     _apply_indirect_excel_compatibility(xlsx_bytes, replacements)
     _prefix_excel_2016_unsupported_functions(xlsx_bytes, replacements)
     source_xlsx_bytes = normalize_source_xlsx(source_xlsx_bytes)  # S23: XLSX gốc có tiền tố x: (lan23)
+    source_cells = _SourceCells.without(source_xlsx_bytes, _fods_sheet_moves(source_fods)) if source_xlsx_bytes else source_xlsx_bytes
 
 
     # Extract original font and sheetFormatPr from source XLSX if available
@@ -9892,13 +10001,13 @@ def postprocess_sheet_xlsx(
         # these compact, deterministic repairs first also keeps automation from
         # observing the transient LibreOffice-only file.
         early_copier = _SourceXfCopier(xlsx_bytes, source_xlsx_bytes)
-        _restore_formula_results_and_missing_errors_step(xlsx_bytes, source_xlsx_bytes, replacements, early_copier if early_copier.available else None, source_fods)
-        _remove_spurious_center_continuous_merges_step(xlsx_bytes, source_xlsx_bytes, replacements)
+        _restore_formula_results_and_missing_errors_step(xlsx_bytes, source_cells, replacements, early_copier if early_copier.available else None, source_fods)
+        _remove_spurious_center_continuous_merges_step(xlsx_bytes, source_cells, replacements)
         _restore_sheet_zoom_step(xlsx_bytes, source_xlsx_bytes, replacements)
         _restore_view_attributes_from_source_step(xlsx_bytes, source_xlsx_bytes, replacements)
-        _restore_autofilter_filter_columns_step(xlsx_bytes, source_xlsx_bytes, replacements)
+        _restore_autofilter_filter_columns_step(xlsx_bytes, source_cells, replacements)
         _restore_missing_defined_names_step(xlsx_bytes, source_xlsx_bytes, replacements)
-        _restore_missing_hyperlinks_step(xlsx_bytes, source_xlsx_bytes, replacements)
+        _restore_missing_hyperlinks_step(xlsx_bytes, source_xlsx_bytes, replacements, _fods_sheet_moves(source_fods))
         if source_fods:
             _restore_untouched_drawings_step(xlsx_bytes, source_fods, source_xlsx_bytes, replacements)
     if source_fods:
@@ -10001,7 +10110,7 @@ def postprocess_sheet_xlsx(
             # A table part we could not parse is left alone rather than failing the save.
             pass
         if source_xlsx_bytes:
-            _restore_autofilter_filter_columns_step(xlsx_bytes, source_xlsx_bytes, replacements)
+            _restore_autofilter_filter_columns_step(xlsx_bytes, source_cells, replacements)
 
     validations_by_sheet = parse_data_validations_from_fods(source_fods)
     if validations_by_sheet:
@@ -10135,7 +10244,7 @@ def postprocess_sheet_xlsx(
     if source_xlsx_bytes and source_fods:
         try:
             _restore_normal_font_and_layout(
-                xlsx_bytes, source_fods, source_xlsx_bytes,
+                xlsx_bytes, source_fods, source_cells,
                 original_font, original_sheet_format_pr, original_digit_width,
                 replacements
             )
@@ -10146,7 +10255,7 @@ def postprocess_sheet_xlsx(
     # Restore hidden columns and rows from original XLSX (S9)
     if source_xlsx_bytes:
         try:
-            _restore_hidden_columns_and_rows_step(xlsx_bytes, source_xlsx_bytes, replacements)
+            _restore_hidden_columns_and_rows_step(xlsx_bytes, source_cells, replacements, _fods_known_hidden_rows(source_fods))
         except Exception:
             # Never fail the save due to hidden columns/rows restoration issues
             pass
@@ -10154,7 +10263,7 @@ def postprocess_sheet_xlsx(
     # S14: ô giá trị lỗi thuần (t="e", không công thức) không được thành công thức "=#N/A"
     if source_xlsx_bytes:
         try:
-            _restore_literal_error_cells_step(xlsx_bytes, source_xlsx_bytes, replacements)
+            _restore_literal_error_cells_step(xlsx_bytes, source_cells, replacements)
         except Exception:
             pass
 
@@ -10185,8 +10294,8 @@ def postprocess_sheet_xlsx(
             if xf_copier is None:
                 xf_copier = _SourceXfCopier(xlsx_bytes, source_xlsx_bytes)
             active_copier = xf_copier if xf_copier.available else None
-            _restore_empty_string_cells_step(xlsx_bytes, source_xlsx_bytes, replacements, active_copier)
-            _restore_lost_leading_newlines_step(xlsx_bytes, source_xlsx_bytes, replacements, active_copier)
+            _restore_empty_string_cells_step(xlsx_bytes, source_cells, replacements, active_copier)
+            _restore_lost_leading_newlines_step(xlsx_bytes, source_cells, replacements, active_copier)
             # The copier rewrites the complete fonts block from its original
             # snapshot. Reapply fonts[0] afterwards so Excel uses the same MDW
             # that column-width restoration used (lan09 hidden sheets).
@@ -11021,6 +11130,24 @@ def _has_simple_text_p(cell_xml: str) -> bool:
 
 _OPT_CLOSE_CELL_RE = re.compile(r"</table:(?:covered-)?table-cell\s*>\s*$")
 _OPT_EMPTY_P_RE = re.compile(r"<text:p\s*/>|<text:p\b[^>]*>\s*</text:p>")
+
+
+def _opening_tag(xml: str) -> str:
+    """Thẻ mở của một ô/hàng. Biểu đồ nhúng trong ô mang bảng riêng (`local-table`) với các thuộc tính
+    `number-columns-repeated`, `value-type`… của nó: đọc quá thẻ mở là lấy nhầm số lặp của biểu đồ cho ô chủ."""
+    end = xml.find(">")
+    return xml if end < 0 else xml[: end + 1]
+
+
+def _edit_opening_tag(xml: str, edit, *args) -> str:
+    end = xml.find(">")
+    if end < 0:
+        return edit(xml, *args)
+    return edit(xml[: end + 1], *args) + xml[end + 1 :]
+
+
+def _without_col_repeat(opening: str) -> str:
+    return _P1_COL_REPEAT_WITH_WS_RE.sub("", opening)
 
 
 def _strip_repeat_attrs(xml: str, attr: str) -> str:
@@ -16951,6 +17078,8 @@ def _restore_untouched_drawings_step(
     out_sheet_entries = _resolve_xlsx_sheet_entries(xlsx_bytes)
     source_sheet_entries = _resolve_xlsx_sheet_entries(source_xlsx_bytes)
 
+    sheet_moves = _fods_sheet_moves(source_fods)
+
     # 4. For each sheet, check if untouched
     for sheet_name, source_anchors in source_drawing_images.items():
         fods_ids = fods_image_ids.get(sheet_name, [])
@@ -17031,7 +17160,7 @@ def _restore_untouched_drawings_step(
         source_drawing_bytes = read_zip_entry(source_xlsx_bytes, source_drawing_path)
         if not source_drawing_bytes:
             continue
-        source_drawing_xml = source_drawing_bytes.decode("utf-8", errors="replace")
+        source_drawing_xml = _shift_drawing_anchors(source_drawing_bytes.decode("utf-8", errors="replace"), sheet_moves.get(sheet_name, []))
 
         source_drawing_rels_path = source_drawing_path.replace("/drawings/", "/drawings/_rels/") + ".rels"
         source_drawing_rels_bytes = read_zip_entry(source_xlsx_bytes, source_drawing_rels_path)
@@ -20007,7 +20136,7 @@ def _strip_first_repeat_attr(xml: str, attr: str) -> str:
 
 def _set_repeat(xml: str, attr: str, count: int) -> str:
     """Set a row/cell repeat count inside its opening tag, before a self-close slash."""
-    xml = _strip_first_repeat_attr(xml, attr)
+    xml = _edit_opening_tag(xml, _strip_first_repeat_attr, attr)
     if count <= 1:
         return xml
     return _insert_repeat_before_end(
@@ -34366,23 +34495,23 @@ def optimize_fods_streaming_legacy(fods_xml: str, max_style_only_col_repeat: int
     cell_visual_styles = _parse_fods_cell_visual_styles(fods_xml)
 
     def _get_cell_style(cell_xml: str) -> str:
-        value = _quoted_attr(cell_xml, "table:style-name")
+        value = _quoted_attr(_opening_tag(cell_xml), "table:style-name")
         return value if value is not None else ""
 
     def _get_cell_col_repeat(cell_xml: str) -> int:
-        value = _attr_digits(cell_xml, "table:number-columns-repeated")
+        value = _attr_digits(_opening_tag(cell_xml), "table:number-columns-repeated")
         return 1 if value is None else value
 
     def _get_row_repeat(row_xml: str) -> int:
-        value = _attr_digits(row_xml, "table:number-rows-repeated")
+        value = _attr_digits(_opening_tag(row_xml), "table:number-rows-repeated")
         return 1 if value is None else value
 
     def _cell_has_content(cell_xml: str) -> bool:
         if "office:value-type" in cell_xml:
-            value_type = _quoted_attr(cell_xml, "office:value-type")
+            value_type = _quoted_attr(_opening_tag(cell_xml), "office:value-type")
             if value_type is not None and value_type != "void":
                 return True
-        if "table:formula" in cell_xml and _quoted_attr(cell_xml, "table:formula") is not None:
+        if "table:formula" in cell_xml and _quoted_attr(_opening_tag(cell_xml), "table:formula") is not None:
             return True
         if "<office:annotation" in cell_xml:
             return True
@@ -34422,13 +34551,13 @@ def optimize_fods_streaming_legacy(fods_xml: str, max_style_only_col_repeat: int
         # Chèn thuộc tính TRƯỚC "/>" hoặc ">" của thẻ mở — bản đầu thay ">" đầu tiên nên ô tự
         # đóng thành `<table:table-cell .../ table:number-columns-repeated="61">` (XML hỏng,
         # đo VAT.xlsx: 3148 ô hỏng).
-        cell_xml = _strip_repeat_attrs(cell_xml, "table:number-columns-repeated")
+        cell_xml = _edit_opening_tag(cell_xml, _strip_repeat_attrs, "table:number-columns-repeated")
         if count <= 1:
             return cell_xml
         return _insert_repeat_before_end(cell_xml, ("<table:table-cell", "<table:covered-table-cell"), "table:number-columns-repeated", count)
 
     def _set_row_repeat(row_xml: str, count: int) -> str:
-        row_xml = _strip_repeat_attrs(row_xml, "table:number-rows-repeated")
+        row_xml = _edit_opening_tag(row_xml, _strip_repeat_attrs, "table:number-rows-repeated")
         if count <= 1:
             return row_xml
         return _insert_repeat_before_end(row_xml, ("<table:table-row",), "table:number-rows-repeated", count)
@@ -34560,7 +34689,7 @@ def optimize_fods_streaming_legacy(fods_xml: str, max_style_only_col_repeat: int
         pieces.append(table_body[cursor:])
         return table_open + "".join(pieces) + table_close
 
-    return _FODS_TABLE_RE.sub(process_table, fods_xml)
+    return _sub_fods_tables(fods_xml, process_table)
 
 
 def _p1_split_fods_row_chunks(table_body: str, count: int) -> list[str]:
@@ -34590,21 +34719,21 @@ def _p1_split_fods_row_chunks(table_body: str, count: int) -> list[str]:
 
 
 def _p1_opt_cell_style(cell_xml: str) -> str:
-    match = _STYLE_NAME_ATTR_RE.search(cell_xml)
+    match = _STYLE_NAME_ATTR_RE.search(_opening_tag(cell_xml))
     return match.group(2) if match else ""
 
 
 def _p1_opt_cell_repeat(cell_xml: str) -> int:
-    match = _COL_REPEAT_ATTR_RE.search(cell_xml)
+    match = _COL_REPEAT_ATTR_RE.search(_opening_tag(cell_xml))
     return int(match.group(2)) if match else 1
 
 
 def _p1_opt_cell_has_content(cell_xml: str) -> bool:
     if "office:value-type" in cell_xml:
-        value_type = _VALUE_TYPE_ATTR_RE.search(cell_xml)
+        value_type = _VALUE_TYPE_ATTR_RE.search(_opening_tag(cell_xml))
         if value_type and value_type.group(2) != "void":
             return True
-    if "table:formula" in cell_xml and _FORMULA_ATTR_RE.search(cell_xml):
+    if "table:formula" in cell_xml and _FORMULA_ATTR_RE.search(_opening_tag(cell_xml)):
         return True
     if "<office:annotation" in cell_xml:
         return True
@@ -34648,7 +34777,7 @@ def _p1_opt_style_only(
 def _p1_opt_set_cell_repeat(cell_xml: str, count: int) -> str:
     if count <= 1 and "table:number-columns-repeated" not in cell_xml:
         return cell_xml
-    cell_xml = _P1_COL_REPEAT_WITH_WS_RE.sub("", cell_xml)
+    cell_xml = _edit_opening_tag(cell_xml, _without_col_repeat)
     if count <= 1:
         return cell_xml
     return _insert_repeat_before_end(
@@ -34804,19 +34933,19 @@ def optimize_fods_streaming(fods_xml: str, max_style_only_col_repeat: int = 64) 
     cell_visual_styles = _parse_fods_cell_visual_styles(fods_xml)
 
     def cell_style(cell_xml: str) -> str:
-        match = _STYLE_NAME_ATTR_RE.search(cell_xml)
+        match = _STYLE_NAME_ATTR_RE.search(_opening_tag(cell_xml))
         return match.group(2) if match else ""
 
     def cell_repeat(cell_xml: str) -> int:
-        match = _COL_REPEAT_ATTR_RE.search(cell_xml)
+        match = _COL_REPEAT_ATTR_RE.search(_opening_tag(cell_xml))
         return int(match.group(2)) if match else 1
 
     def cell_has_content(cell_xml: str) -> bool:
         if "office:value-type" in cell_xml:
-            value_type = _VALUE_TYPE_ATTR_RE.search(cell_xml)
+            value_type = _VALUE_TYPE_ATTR_RE.search(_opening_tag(cell_xml))
             if value_type and value_type.group(2) != "void":
                 return True
-        if "table:formula" in cell_xml and _FORMULA_ATTR_RE.search(cell_xml):
+        if "table:formula" in cell_xml and _FORMULA_ATTR_RE.search(_opening_tag(cell_xml)):
             return True
         if "<office:annotation" in cell_xml:
             return True
@@ -34855,7 +34984,7 @@ def optimize_fods_streaming(fods_xml: str, max_style_only_col_repeat: int = 64) 
     def set_cell_repeat(cell_xml: str, count: int) -> str:
         if count <= 1 and "table:number-columns-repeated" not in cell_xml:
             return cell_xml
-        cell_xml = _P1_COL_REPEAT_WITH_WS_RE.sub("", cell_xml)
+        cell_xml = _edit_opening_tag(cell_xml, _without_col_repeat)
         if count <= 1:
             return cell_xml
         return _insert_repeat_before_end(

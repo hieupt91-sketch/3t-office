@@ -125,6 +125,7 @@ import { runSheetSpellcheckViTests } from "./unit/sheet-spellcheck-vi.test.js";
 import { runSheetFormulasTabTests } from "./unit/sheet-formulas-tab.test.js";
 import { runSheetClearNotesLinksTests } from "./unit/sheet-clear-notes-links.test.js";
 import { runSheetStructureEditTests } from "./unit/sheet-structure-edit.test.js";
+import { runSheetStructureShiftTests } from "./unit/sheet-structure-shift.test.js";
 import { runFormulaRefShiftTests } from "./unit/formula-ref-shift.test.js";
 import { runDesktopLaunchContextTests } from "./unit/desktop-launch-context.test.js";
 import { runSheetCfValidationFodsRoundTripTests } from "./unit/sheet-cf-validation-fods-roundtrip.test.js";
@@ -467,6 +468,7 @@ async function runAll() {
     { title: "74. Behavioral & Unit Tests — VN Sheet Real Formulas Tab (Function Library, Defined Names, Auditing, Calculation Mode)", runner: runSheetFormulasTabTests },
   { title: "Behavioral & Unit Tests — VN Sheet Xóa ghi chú / Xóa siêu liên kết (undo, redo)", runner: runSheetClearNotesLinksTests },
   { title: "Behavioral & Unit Tests — VN Sheet chèn/xóa hàng cột: công thức mọi trang, hoàn tác, sắp xếp", runner: runSheetStructureEditTests },
+  { title: "Behavioral & Unit Tests — VN Sheet chèn/xóa hàng cột: bảng, bộ lọc, tên vùng, biểu đồ, nhóm, tiêu đề in", runner: runSheetStructureShiftTests },
   { title: "Unit Tests — dịch tham chiếu công thức khi chèn/xóa/sao chép (EXCEL-E2)", runner: runFormulaRefShiftTests },
     { title: "75. Desktop Launch Context — Single App & Web Suite Mode", runner: runDesktopLaunchContextTests },
     { title: "76. Round-trip Tests — VN Sheet CF & Data Validation Save FODS", runner: runSheetCfValidationFodsRoundTripTests },

@@ -3,7 +3,7 @@
 /** Chạy trong trang: rút phần của mô hình mà người dùng thấy hoặc phép lưu dùng tới. */
 export function snapshot(firstRow, lastRow) {
   const { grid } = window.__vnoAppInstance.adapter;
-  const plain = map => map instanceof Map ? Object.fromEntries(map) : map instanceof Set ? [...map].sort((a, b) => a - b) : map;
+  const plain = map => map instanceof Map ? Object.fromEntries(map) : map instanceof Set ? [...map].sort((a, b) => typeof a === "number" ? a - b : String(a).localeCompare(String(b))) : map;
   const drop = new Set(["odf", "styleHashAtImport", "excelCodeInferred"]);
   const clean = value => {
     if (!value || typeof value !== "object") return value;
@@ -42,7 +42,8 @@ export function snapshot(firstRow, lastRow) {
   }
   return { sheets, active: grid.activeSheet, themeId: grid.workbookThemeExplicit ? grid.workbookTheme : "",
     calc: [grid.calculationMode, grid.iterativeCalculation, grid.maxIterations, grid.precisionAsDisplayed, grid.date1904], cellCount: Object.values(grid.sheetsData).reduce((sum, map) => sum + map.size, 0),
-    lastRow: Math.max(1, ...grid.sheets.map(name => { let last = 1; for (const ref of grid.sheetsData[name].keys()) last = Math.max(last, Number(ref.replace(/^[A-Z]+/, ""))); return last; })), names: (grid.namedRangesWorkbook || []).map(item => item.name).sort() };
+    lastRow: Math.max(1, ...grid.sheets.map(name => { let last = 1; for (const ref of grid.sheetsData[name].keys()) last = Math.max(last, Number(ref.replace(/^[A-Z]+/, ""))); return last; })), names: (grid.namedRangesWorkbook || []).map(item => `${item.name}=${item.sheet}!${item.ref}`).sort(),
+    charts: Object.fromEntries(grid.sheets.map(name => [name, (grid.chartsBySheet?.[name] || []).map(chart => [chart.type, chart.range, chart.data])])) };
 }
 
 export function* differences(a, b, at = "") {

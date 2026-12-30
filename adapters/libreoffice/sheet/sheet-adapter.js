@@ -28,7 +28,7 @@ import {
   serializeSheetRangeToClipboard
 } from "../../../platform/clipboard/office-clipboard.js";
 import { extractSheetRangeData, extractSheetChartData } from "../../../apps/sheet/sheet-chart-data.js";
-import { translateFormulaRefs } from "../../../apps/sheet/formula-ref-shift.js";
+import { splitFormulaStrings, translateFormulaRefs } from "../../../apps/sheet/formula-ref-shift.js";
 import { TABLE_STYLE_PRESETS, findTableStylePreset } from "../../../apps/sheet/cell-style-presets.js";
 import { parseInternalLink, formatInternalLink, toFodsHref, fromFodsHref } from "../../../apps/sheet/sheet-internal-link.js";
 import { showShapeGalleryDialog } from "../../../apps/sheet/sheet-shape-gallery.js";
@@ -1887,13 +1887,13 @@ export class SheetAdapter {
     // A deleted reference is `#REF!` in Excel syntax but `[#REF!]` in ODF. Written bare,
     // LibreOffice cannot parse the formula and saves `=#N/A` (legacy06.xls, 9 cells).
     // Only outside "string literals" — a quoted "#REF!" is user text.
-    expression = expression.split(/("(?:[^"]|"")*")/).map((part, index) => (
+    expression = splitFormulaStrings(expression).map((part, index) => (
       index % 2 === 1 ? part : part.replace(/(^|[^\w\]])#REF!/g, (_, before) => {
         references.push("[#REF!]");
         return `${before}__VNO_REF_${references.length - 1}__`;
       })
     )).join("");
-    expression = expression.split(/("(?:[^"]|"")*")/).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'[^']+'|[A-Za-z0-9_À-ỹ ]+)!)?(\$?[A-Z]+\$?\d+):(\$?[A-Z]+\$?\d+)/g, (_, sheet, start, end) => {
+    expression = splitFormulaStrings(expression).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'(?:[^']|'')+'|[A-Za-z0-9_À-ỹ ]+)!)?(\$?[A-Z]+\$?\d+):(\$?[A-Z]+\$?\d+)/g, (_, sheet, start, end) => {
       const prefix = sheet ? `$${sheet.slice(0, -1)}.` : ".";
       references.push(`[${prefix}${start}:${prefix}${end}]`);
       return `__VNO_REF_${references.length - 1}__`;
@@ -1902,12 +1902,12 @@ export class SheetAdapter {
     // reference, LibreOffice writes rows 1..1048576. Left as Excel syntax the
     // sheet part became `'giá cost1' $A:$C` in the saved XLSX and Excel refused
     // to open the workbook (measured on xét lương công ty.xlsx).
-    expression = expression.split(/("(?:[^"]|"")*")/).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'[^']+'|[A-Za-z0-9_À-ỹ ]+)!)?(?<![A-Za-z0-9_.\]])(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})(?![A-Za-z0-9_(])/g, (_, sheet, startAbs, startCol, endAbs, endCol) => {
+    expression = splitFormulaStrings(expression).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'(?:[^']|'')+'|[A-Za-z0-9_À-ỹ ]+)!)?(?<![A-Za-z0-9_.\]])(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})(?![A-Za-z0-9_(])/g, (_, sheet, startAbs, startCol, endAbs, endCol) => {
       const prefix = sheet ? `$${sheet.slice(0, -1)}.` : ".";
       references.push(`[${prefix}${startAbs}${startCol}$1:${prefix}${endAbs}${endCol}$1048576]`);
       return `__VNO_REF_${references.length - 1}__`;
     })).join("");
-    expression = expression.split(/("(?:[^"]|"")*")/).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'[^']+'|[A-Za-z0-9_À-ỹ ]+)!)?(\$?[A-Z]+\$?\d+)/g, (_, sheet, cell) => {
+    expression = splitFormulaStrings(expression).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'(?:[^']|'')+'|[A-Za-z0-9_À-ỹ ]+)!)?(\$?[A-Z]+\$?\d+)/g, (_, sheet, cell) => {
       const prefix = sheet ? `$${sheet.slice(0, -1)}.` : ".";
       references.push(`[${prefix}${cell}]`);
       return `__VNO_REF_${references.length - 1}__`;
@@ -4463,7 +4463,7 @@ export class SheetAdapter {
       const chartsXml = this._serializeChartsXml(sheetName);
       const sparklinesXml = this._serializeSparklinesXml(sheetName);
       const shapesXml = this._serializePageAnchoredImagesXml(pageAnchoredImages);
-      return `<table:table table:name="${this._escapeXml(sheetName)}"${pageAttrs}${printRangeAttr}${clearPrintAreaAttr}${protectedAttr}>${chartsXml}${shapesXml}${columnsXml}${rowsXml}${localNames ? `<table:named-expressions>${localNames}</table:named-expressions>` : ""}${conditionalXml ? `<calcext:conditional-formats>${conditionalXml}</calcext:conditional-formats>` : ""}${sparklinesXml}</table:table>`;
+      return `<table:table table:name="${this._escapeXml(sheetName)}"${pageAttrs}${printRangeAttr}${clearPrintAreaAttr}${protectedAttr}${this._sourceTrackingAttrs(sheetName)}>${chartsXml}${shapesXml}${columnsXml}${rowsXml}${localNames ? `<table:named-expressions>${localNames}</table:named-expressions>` : ""}${conditionalXml ? `<calcext:conditional-formats>${conditionalXml}</calcext:conditional-formats>` : ""}${sparklinesXml}</table:table>`;
     }).join("");
 
     const dataPilotTables = [];
@@ -6603,6 +6603,8 @@ ${pristineXlsxMarker}${docPropsMarker}
         this.grid.sheetStates[sheetName].filterRange = autoFilterRef;
       }
     }
+    this.grid.forgetCellMoves?.();
+    this.grid.knownHiddenRowsBySheet = Object.fromEntries(workbook.sheets.map(name => [name, new Set(this.grid.userHiddenRowsBySheet[name])]));
     // S3-2 móc 1 (§2): biên cuộn + sổ đăng ký vùng đã nạp của đường engine.
     // Đặt trước switchSheet để lưới biết vùng nào đã có dữ liệu ngay lần vẽ đầu;
     // workbook FODS/payload không mang các trường này nên trạng thái engine cũ
@@ -7078,6 +7080,35 @@ ${pristineXlsxMarker}${docPropsMarker}
       : written;
   }
 
+  /** Cho phép lưu biết trang nào đã dời ô và hàng ẩn nào lưới đã biết, để không đặt lại nội dung tệp gốc vào chỗ cũ. */
+  _sourceTrackingAttrs(sheetName) {
+    const moves = this.grid.cellMovesBySheet?.[sheetName] || [];
+    const known = this.grid.knownHiddenRowsBySheet?.[sheetName];
+    const spans = [];
+    for (const row of [...(known || [])].sort((a, b) => a - b)) {
+      const last = spans[spans.length - 1];
+      if (last && last[1] === row - 1) last[1] = row; else spans.push([row, row]);
+    }
+    return `${moves.length ? ` vno:moved="${this._escapeXml(moves.join(" "))}"` : ""}${spans.length ? ` vno:known-hidden-rows="${spans.map(([a, b]) => a === b ? a : `${a}-${b}`).join(" ")}"` : ""}`;
+  }
+
+  /** Trạng thái dời ô và hàng ẩn tại lúc ghi; áp dụng khi lưu xong vì tệp vừa ghi trở thành tệp gốc của lần sau. */
+  _captureSourceTracking() {
+    const grid = this.grid || {};
+    return {
+      moves: Object.fromEntries(Object.entries(grid.cellMovesBySheet || {}).map(([sheet, moves]) => [sheet, moves.length])),
+      hidden: Object.fromEntries((grid.sheets || []).map(name => [name, new Set([
+        ...(grid.userHiddenRowsBySheet?.[name] || []), ...(name === grid.activeSheet ? grid.hiddenRows || [] : grid.sheetStates?.[name]?.hiddenRows || []),
+      ])])),
+    };
+  }
+
+  _adoptSourceTracking(tracking) {
+    if (!this.grid) return;
+    this.grid.forgetCellMoves?.(tracking.moves);
+    this.grid.knownHiddenRowsBySheet = tracking.hidden;
+  }
+
   /**
    * Lưu bảng tính:
    * - Nếu bảng tính đã có đường dẫn gốc (sourceFilePath): Ctrl+S / Lưu lưu thẳng vào tệp đó,
@@ -7094,8 +7125,10 @@ ${pristineXlsxMarker}${docPropsMarker}
     }
 
     const savedState = this._captureEngineSaveBaseline();
+    const savedTracking = this._captureSourceTracking();
     const engineResult = await this._trySaveThroughEngine();
     const writtenState = engineResult ? savedState : this._captureEngineSaveBaseline();
+    const tracking = engineResult ? savedTracking : this._captureSourceTracking();
     const result = engineResult || await saveInPlaceCheckingExternalChange(
       "sheet",
       this.serializeToFods(),
@@ -7110,6 +7143,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       if (engineResult?.styled?.length && writtenState) adoptSavedFormats(this, writtenState, engineResult.styled, engineResult.styles);
       if (!engineResult) this._trackSavedFormats(result.sourceXf);
       this._installEngineSaveBaseline(writtenState, Boolean(engineResult));
+      this._adoptSourceTracking(tracking);
       const savedPath = result.path || this.sourceFilePath;
       if (savedPath) {
         const savedFileName = savedPath.split(/[/\\]/).pop();
@@ -7142,6 +7176,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       this.grid?.recalculateAll?.();
     }
     const writtenState = this._captureEngineSaveBaseline();
+    const tracking = this._captureSourceTracking();
     const fodsContent = this.serializeToFods();
     const currentName = this.sourceFileName || "BangTinh";
     const originalSuggestedName = this.sourceFilePath
@@ -7176,6 +7211,7 @@ ${pristineXlsxMarker}${docPropsMarker}
         this.sourceFilePath = savedPath;
         this._trackSavedFormats(result.sourceXf);
         this._installEngineSaveBaseline(writtenState);
+        this._adoptSourceTracking(tracking);
         const savedFileName = savedPath.split(/[/\\]/).pop();
         if (savedFileName) {
           this.sourceFileName = savedFileName.replace(/\.[^/.]+$/, "");

@@ -88,6 +88,51 @@ class RecalculatedResultTests(unittest.TestCase):
         self.assertFalse(same("2002", "1404000") or same("", "0") or same("a", "b"))
 
 
+class MovedCellsTests(unittest.TestCase):
+    """Người dùng đã chèn/xóa hàng cột: không được đặt nội dung tệp gốc vào toạ độ cũ."""
+
+    FODS = ('<office:document><table:table table:name="Data" vno:moved="col:1:-1 row:2:1" vno:known-hidden-rows="3 5-6">'
+            "</table:table></office:document>")
+
+    def test_metadata_from_the_grid(self):
+        self.assertEqual(patcher._fods_sheet_moves(self.FODS), {"Data": ["col:1:-1", "row:2:1"]})
+        self.assertEqual(patcher._fods_known_hidden_rows(self.FODS), {"Data": {3, 5, 6}})
+        self.assertEqual(patcher._fods_sheet_moves("<table:table table:name='A'>"), {})
+
+    def test_moved_sheet_is_left_out_of_coordinate_repairs(self):
+        source = package('<c r="F1" t="e"><f>1/0</f><v>#DIV/0!</v></c>')
+        output = package('<c r="E1" t="e"><f>1/0</f><v>#DIV/0!</v></c>')
+        for moved, expected in ((False, 2), (True, 1)):
+            replacements = {}
+            view = patcher._SourceCells.without(source, ["Data"] if moved else [])
+            patcher._restore_formula_results_and_missing_errors_step(output, view, replacements, None)
+            xml = replacements.get("xl/worksheets/sheet1.xml") or patcher.read_zip_entry(output, "xl/worksheets/sheet1.xml").decode()
+            self.assertEqual(xml.count("<c "), expected)
+
+    def test_refs_follow_inserted_and_deleted_rows_and_columns(self):
+        shift = patcher._shift_ref_by_moves
+        self.assertEqual(shift("D2", ["row:1:1"]), "D3")
+        self.assertEqual(shift("B2:D9", ["row:9:-1", "col:3:1"]), "B2:E8")
+        self.assertIsNone(shift("B5", ["row:5:-1"]))
+        self.assertIsNone(shift("B5", ["any"]))
+
+    def test_hyperlinks_and_drawing_anchors_follow_the_cells(self):
+        links = '<hyperlinks><hyperlink ref="D2" r:id="rId1"/><hyperlink ref="A7" location="x"/></hyperlinks>'
+        self.assertEqual(patcher._shift_hyperlinks(links, ["row:7:-1", "row:1:1"]), '<hyperlinks><hyperlink ref="D3" r:id="rId1"/></hyperlinks>')
+        drawing = ("<xdr:from><xdr:col>1</xdr:col><xdr:colOff>9</xdr:colOff><xdr:row>4</xdr:row></xdr:from>"
+                   "<xdr:to><xdr:col>3</xdr:col><xdr:row>8</xdr:row></xdr:to>")
+        moved = patcher._shift_drawing_anchors(drawing, ["row:6:1", "col:1:1", "any"])
+        self.assertEqual([int(n) for n in re.findall(r">(\d+)<", moved)], [2, 9, 4, 4, 9])
+
+    def test_rows_the_user_unhid_stay_visible(self):
+        source = '<sheetData><row r="3" hidden="1"/><row r="9" hidden="1"/></sheetData>'
+        output = '<sheetData><row r="3"><c r="A3"/></row></sheetData>'
+        out = patcher._restore_hidden_columns_and_rows_from_source(output, source, {3})
+        self.assertIn('<row r="3">', out)
+        self.assertIn('r="9"', out)
+        self.assertIn('hidden="true" r="3"', patcher._restore_hidden_columns_and_rows_from_source(output, source))
+
+
 class SourceNormalFontTests(unittest.TestCase):
     STYLES = ('<styleSheet><fonts count="1"><font><sz val="12"/><name val="Times New Roman"/></font></fonts>'
               '<cellStyleXfs count="1"><xf fontId="0"/></cellStyleXfs><cellXfs count="1"><xf fontId="0" xfId="0"/></cellXfs>'
@@ -102,6 +147,14 @@ class SourceNormalFontTests(unittest.TestCase):
         source = package("", styles=self.STYLES)
         for text in ('<office:styles><style:default-style style:family="table-cell"/></office:styles>', "<a/>"):
             self.assertEqual(patcher.fods_with_source_normal_font(text, source), text)
+
+
+class PrintTitlesWithChartsTests(unittest.TestCase):
+    def test_embedded_chart_table_is_not_counted_as_a_sheet(self):
+        chart = '<draw:object><table:table table:name="local-table"><table:table-row/></table:table></draw:object>'
+        source = (f'<table:table table:name="A">{chart}</table:table>'
+                  '<table:table table:name="B" vno:print-title-rows="4"></table:table>')
+        self.assertEqual(patcher.parse_print_titles_from_fods(source), [("A", "", ""), ("B", "4", "")])
 
 
 if __name__ == "__main__":
