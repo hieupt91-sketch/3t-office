@@ -25317,6 +25317,13 @@ def _restore_writer_page_breaks(converted_xml: str, source_xml: str) -> str:
     for i, (src_elem, conv_elem) in enumerate(zip(source_elements, converted_elements)):
         if src_elem['type'] != conv_elem['type'] or _flow_text(src_elem) != _flow_text(conv_elem):
             continue
+        # Hai đoạn trống trùng chỉ số chưa chắc là một: chữ trong hộp làm lệch chỉ số. Cần đoạn trước hoặc sau cũng khớp.
+        if not _flow_text(src_elem) and not any(
+            _flow_text(source_elements[i + step]) == _flow_text(converted_elements[i + step])
+            for step in (-1, 1)
+            if 0 <= i + step < min(len(source_elements), len(converted_elements))
+        ):
+            continue
         # W40b: chỉ ngắt trang THỦ CÔNG (br page / pageBreakBefore); sectPr không phải ngắt trang của chính đoạn đó
         # (d03/d23: đoạn mang sectPr nextPage/continuous bị gắn pageBreakBefore → 1 trang thành 2). Section đã được
         # W40 trả lại đúng thứ tự/kiểu nên Word tự xử lý ranh giới section.
@@ -25563,6 +25570,15 @@ def _restore_edited_writer_textboxes(converted_xml: str, original_xml: str, sour
             r"<w:p\b[^>]*>\s*(?:<w:pPr\b[^>]*/>|<w:pPr\b[^>]*>[\s\S]*?</w:pPr\s*>)?", result[target:], re.IGNORECASE
         )
         at = target + head.end()
+        # Giữ thứ tự các neo trong đoạn: lần lưu sau tìm hộp theo số thứ tự neo của tệp vừa lưu.
+        owner_start = next((start for start, end in _writer_body_paragraph_ranges(original_xml)
+                            if start <= source_range[0] < end), source_range[0])
+        before_box = len(_writer_outer_anchor_blocks(original_xml[owner_start:source_range[0]]))
+        target_end = next(end for start, end in _writer_body_paragraph_ranges(result) if start == target)
+        runs = [end for start, end in _xml_element_ranges(result[target:target_end], "w:r")
+                if _writer_outer_anchor_blocks(result[target + start:target + end])]
+        if before_box and runs:
+            at = target + runs[min(before_box, len(runs)) - 1]
         converted_xml = (result[:at] + restored + result[at:]).replace("\x1d", "")
     return converted_xml
 

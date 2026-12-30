@@ -8156,7 +8156,7 @@ export class WriterAdapter {
       previousFloatEnd = end;
       // Dòng mới có thể nằm trong thẻ chữ ngay trước hình: "8.1 ⏎</b></font>⏎[ảnh]".
       const inner = headHtml.match(/(\s*\n\s*)((?:<\/\w+>)+)$/);
-      if (!(before + after).includes("\n") || !head.trim() || !tail.trim()) return;
+      if (!(inner || (before + after).includes("\n")) || !head.trim() || !tail.trim()) return;
       const gap = flowText().match(new RegExp(`${loose(head.trim().slice(-12))}( *)${inline ? "\\uFFFC( *)" : "()"}${loose(tail.trim().slice(0, 3))}`));
       if (!gap) return;
       const left = inner ? "" : " ".repeat(Math.max(0, gap[1].length - head.match(/\s*$/)[0].length));
@@ -8202,6 +8202,7 @@ export class WriterAdapter {
       if (!(at >= 0) || pairedAnchors.has(at) || anchors[at].sourceGroup) return;
       pairedAnchors.add(at);
       imageAnchorBySpan.set(sIdx, at);
+      floats.push([sp.startPos, sp.endPos]);
     });
     for (const bare of src.matchAll(/<img\b[^>]*\bname="([^"]*)"[^>]*>/gi)) {
       const at = anchorsByName.get(decodeAttr(bare[1]));
@@ -15322,7 +15323,8 @@ export class WriterAdapter {
             .replace(/^((?:\s*<[^>]*>)*)\n[ \t]*/, "$1")
             .replace(/\n[ \t]*((?:<\/[^>]*>\s*)*)$/, "$1")
             .replace(/(<(?:img|br)\b[^>]*>)\n[ \t]*/gi, "$1")
-            .replace(/[ \t]*\n[ \t]*/g, " ");
+            // LibreOffice xuống dòng THAY cho một dấu cách, nên dấu cách đứng cạnh dòng mới là dấu cách thật.
+            .replace(/\n\t*/g, " ");
         }
         const styled = /\bstyle=(["'])([^"']*)\1/i.test(attrs)
           ? attrs.replace(/\bstyle=(["'])([^"']*)\1/i, (m, quote, value) => `style=${quote}${value.replace(/;?\s*$/, "")}; white-space: pre-wrap${quote}`)
