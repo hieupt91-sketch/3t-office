@@ -41,6 +41,17 @@ _BLOCKING_FEATURES = {
 }
 
 
+_FORMULA_TEXT = re.compile(rb"<f\b[^>]*>([^<]*)</f>")
+_FORMULA_WITHOUT_CACHE = re.compile(rb"(?:</f>|<f\b[^>]*/>)\s*</c>")
+#: openpyxl ghi `<f>…</f><v/>`; còn `t="str"` với `<v></v>` là kết quả chữ rỗng thật của Excel.
+_FORMULA_EMPTY_CACHE = re.compile(
+    rb"<c\b(?![^>]*\bt=[\"']str[\"'])[^>]*>\s*<f\b(?:[^>]*/>|[^>]*>[^<]*</f>)\s*(?:<v\s*/>|<v>\s*</v>)")
+_VOLATILE = re.compile(rb"\b(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY|OFFSET|INDIRECT|CELL|INFO)\s*\(", re.IGNORECASE)
+#: Viền/nền của hàng, cột trống nằm sát vùng dữ liệu vẫn phải hiện; quá xa thì bỏ như đường FODS.
+_STYLE_TAIL_ROWS = 2000
+_STYLE_TAIL_COLUMNS = 64
+
+
 class _Fallback(Exception):
     """Lý do nội bộ để rơi về FODS; không thoát khỏi module này."""
 
@@ -130,7 +141,9 @@ def _scan_package_gate(
     workbook_bytes = b""
     if "xl/workbook.xml" in names:
         workbook_bytes = package.read("xl/workbook.xml")
-    if b"workbookProtection" in workbook_bytes:
+    # Thẻ rỗng `<workbookProtection/>` (openpyxl, LibreOffice hay ghi) không khóa gì cả.
+    protection = re.search(rb"<(?:\w+:)?workbookProtection\b([^>]*)", workbook_bytes)
+    if protection and re.search(rb"password|hashValue|lock\w*\s*=\s*[\"'](?:1|true)[\"']", protection.group(1), re.IGNORECASE):
         reasons.append("workbook_protection")
     if b"Print_Titles" in workbook_bytes:
         reasons.append("print_titles")
@@ -155,7 +168,14 @@ def _scan_package_gate(
             reasons.append(f"page_setup:{sheet_name}")
         if b"<headerFooter" in data:
             reasons.append(f"header_footer:{sheet_name}")
-        if re.search(rb"<col[^>]*\boutlineLevel\s*=", data):
+        if re.search(rb"<\w+:sheetData\b", data):  # các phép dò byte dưới đây chỉ biết thẻ không tiền tố
+            reasons.append(f"prefixed_markup:{sheet_name}")
+        # Excel tính lại lúc mở; giao diện chỉ hiện giá trị đệm nên phải để LibreOffice tính.
+        if _FORMULA_WITHOUT_CACHE.search(data) or _FORMULA_EMPTY_CACHE.search(data):
+            reasons.append(f"formula_no_cache:{sheet_name}")
+        if any(_VOLATILE.search(match) for match in _FORMULA_TEXT.findall(data)):
+            reasons.append(f"volatile_formula:{sheet_name}")
+        if re.search(rb"<col[^>]*\boutlineLevel\s*=\s*[\"'][1-9]", data):
             reasons.append(f"column_outline:{sheet_name}")
         color = _tab_color(data[:16384])
         if color is not None:
@@ -258,6 +278,21 @@ class EngineSession:
             for name, layout in self.layouts.items()
         }
 
+    def _load_bounds(self, sheet: str) -> dict[str, int]:
+        """Vùng phải nạp: phần có nội dung cộng phần chỉ có định dạng nằm sát nó."""
+        layout = self.layouts[sheet]
+        bounds = layout.get("contentBounds") or {}
+        last_row, last_column = int(bounds.get("lastRow") or 0), int(bounds.get("lastColumn") or 0)
+        corner = re.match(r"^(?:[A-Z]{1,3}\d+:)?([A-Z]{1,3})(\d+)$", str(layout.get("dimension") or ""))
+        used_column = 0
+        for letter in corner.group(1) if corner else "":
+            used_column = used_column * 26 + ord(letter) - 64
+        used_row = max(int(corner.group(2)) if corner else 0, int(layout.get("lastRow") or 0))
+        return {
+            "lastRow": max(last_row, min(used_row, last_row + _STYLE_TAIL_ROWS)),
+            "lastColumn": max(last_column, min(used_column, last_column + _STYLE_TAIL_COLUMNS)),
+        }
+
     def payload(self) -> dict[str, Any]:
         """enginePayload theo §3.2 bước 7 (map sang model UI làm ở JS, lát S3-2)."""
         return {
@@ -267,6 +302,7 @@ class EngineSession:
             "firstWindow": self.first_window,
             "activeSheet": self.active_sheet,
             "contentBoundsBySheet": self.content_bounds_by_sheet,
+            "loadBoundsBySheet": {name: self._load_bounds(name) for name in self.layouts},
             "workbookMeta": self.workbook_meta,
             "sheets": self.sheets,
         }
@@ -280,7 +316,7 @@ class EngineSession:
         r0 = max(1, int(r0))
         r1 = max(r0, int(r1))
         bounds = self.layouts[sheet].get("contentBounds") or {}
-        last_column = int(bounds.get("lastColumn") or 0)
+        last_column = max(int(bounds.get("lastColumn") or 0), self._load_bounds(sheet)["lastColumn"])
         if last_column <= 0:
             return {"ok": True, "sheet": sheet, "r0": r0, "r1": r1,
                     "cells": [], "styleRuns": [], "rows": [],

@@ -2028,16 +2028,15 @@ export const SHEET_HELP_ENTRIES = [
     id: "sheet.file.fastEngineOpen",
     app: "sheet",
     commandIds: ["common.file.open"],
-    title: "Mở tệp XLSX lớn nhanh hơn: dữ liệu nạp dần khi bạn xem",
-    summary: "Với một số tệp .xlsx đủ điều kiện, Sheet hiển thị ngay phần đầu bảng tính rồi tự nạp thêm dữ liệu khi bạn cuộn xuống, chuyển trang tính hoặc nhảy tới một ô xa, thay vì chờ nạp toàn bộ tệp mới hiện lưới.",
+    title: "Mở tệp XLSX lớn nhanh hơn",
+    summary: "Với các tệp .xlsx đủ điều kiện, Sheet đọc thẳng dữ liệu trong tệp nên mở nhanh hơn. Toàn bộ các hàng và trang tính được nạp xong rồi mới cho sửa, nên tính tổng, tìm kiếm, lưu, in và xuất PDF luôn dùng đủ dữ liệu.",
     ribbon: { tab: "Tệp", tabId: "file", group: "Mở" },
-    keywords: ["mở nhanh", "tệp lớn", "xlsx lớn", "nạp dần", "cuộn", "chuyển trang tính", "đến ô xa", "mở tệp"],
+    keywords: ["mở nhanh", "tệp lớn", "xlsx lớn", "nạp dữ liệu", "phần trăm", "mở tệp"],
     steps: [
-      "Mở tệp như thường lệ bằng Tệp > Mở hoặc Ctrl+O rồi chọn tệp .xlsx. Nếu tệp thuộc diện mở nhanh, lưới hiện ngay với các hàng đầu tiên của trang tính đang hoạt động; bạn không cần bật thêm tùy chọn nào.",
-      "Cuộn xuống hoặc sang vùng chưa xem: Sheet tự nạp thêm đúng vùng đó trong lúc bạn xem. Ô trống trong vùng vừa nạp là ô trống thật của tệp; vùng chưa nạp sẽ được nạp khi bạn cuộn tới.",
-      "Chuyển sang trang tính khác bằng tab trang tính ở cuối cửa sổ, hoặc nhảy tới ô xa bằng Ctrl+G (Đến) hay hộp Tên ở đầu thanh công thức: Sheet nạp vùng quanh ô đích rồi hiển thị tại đó.",
-      "Nếu tệp có tính năng chưa thuộc diện mở nhanh (ví dụ biểu đồ, ảnh, định dạng có điều kiện), Sheet tự mở bằng cách thông thường như trước; toàn bộ dữ liệu vẫn đầy đủ và bạn không cần làm gì thêm.",
-      "Nếu vùng dữ liệu tiếp theo không nạp được, thanh trạng thái sẽ báo để bạn thử cuộn lại hoặc mở lại tệp; nội dung đã hiển thị vẫn giữ nguyên."
+      "Mở tệp như thường lệ bằng Tệp > Mở hoặc Ctrl+O rồi chọn tệp .xlsx. Sheet tự chọn cách mở phù hợp với tệp; bạn không cần chỉnh gì.",
+      "Với tệp lớn, bản xem nhanh có thể hiện trước. Thanh trạng thái ở cuối cửa sổ ghi \"Đang nạp dữ liệu bảng tính…\" kèm phần trăm cho tới khi đủ dữ liệu.",
+      "Khi nạp xong, bạn sửa, cuộn, chuyển trang tính và lưu như mọi tệp khác.",
+      "Nếu tệp có tính năng chưa thuộc diện mở nhanh (ví dụ biểu đồ, ảnh, định dạng có điều kiện) hoặc việc đọc nhanh gặp lỗi, Sheet tự mở bằng cách thông thường như trước; dữ liệu vẫn đầy đủ và bạn không cần làm gì thêm."
     ]
   },
   {

@@ -173,7 +173,7 @@ export async function runSheetEngineMapperTests() {
     assertEqual(style.borderDiagonalUp, "1px solid #000000", "chéo lên");
     assertEqual(style.textAlign, "center", "căn ngang");
     assertEqual(style.verticalAlign, "middle", "căn dọc");
-    assertEqual(style.whiteSpace, "pre-wrap", "bọc chữ");
+    assertEqual(style.whiteSpace, "normal", "bọc chữ");
     assertEqual(style.indentLevel, 2, "thụt lề");
     assertEqual(style.textRotation, 45, "xoay chữ");
     assertEqual(style.shrinkToFit, true, "co vừa ô");
@@ -185,7 +185,7 @@ export async function runSheetEngineMapperTests() {
     assertEqual(style.origXf, 1, "origXf");
     assertEqual(style.styleHashAtImport, adapter._computeStyleHash(style), "hash cùng hàm FODS");
     const rotated = mapEngineStyle(2, STYLES, adapter, options);
-    assertEqual(rotated.textRotation, -90, "rotation 255 = chữ dọc");
+    assertEqual(rotated.textRotation, 255, "rotation 255 = chữ dọc");
     assertEqual(rotated.fillPattern, "gray125", "pattern không đặc");
     assertEqual(rotated.fillPatternColor, "#445566", "màu pattern");
     assertEqual(rotated.textDecoration, "line-through", "gạch ngang");
@@ -343,6 +343,61 @@ export async function runSheetEngineMapperTests() {
     assert(fakeGrid.rendered >= 1, "vẽ lại sau khi điền");
     const again = await localAdapter.ensureEngineWindow("Data", 240, 260);
     assert(again && calls.length === 1, "đã nạp thì không gọi lại");
+  });
+
+  await test("S3-2 mapper: hướng viền chéo và khóa ô theo tệp; engine cũ không báo hướng thì vẽ cả hai", () => {
+    const base = STYLES.formats[1];
+    const styled = extra => mapEngineStyle(1, { count: 2, formats: [STYLES.formats[0], { ...base, ...extra }] }, adapter, options);
+    const up = styled({ border: { ...base.border, diagonalUp: true, diagonalDown: false }, protection: { locked: false, formulaHidden: true } });
+    assertEqual(up.borderDiagonalUp, "1px solid #000000", "chéo lên");
+    assertEqual(up.borderDiagonalDown, undefined, "không vẽ chéo xuống");
+    assertEqual(up.locked, false, "ô mở khóa");
+    assertEqual(up.formulaHidden, true, "ẩn công thức");
+    const old = styled({});
+    assert(old.borderDiagonalUp && old.borderDiagonalDown, "bản engine cũ: cả hai nét");
+    assertEqual(old.locked, undefined, "mặc định khóa thì không ghi");
+  });
+
+  const fullLoad = (failAt = null) => {
+    const payload = fixturePayload();
+    payload.contentBoundsBySheet.Data.lastRow = 2300;
+    payload.loadBoundsBySheet = { Data: { lastRow: 2350, lastColumn: 3 }, "Phụ": { lastRow: 5, lastColumn: 2 } };
+    payload.xlsxLayouts = { Data: { columns: {}, rows: {} } };
+    const calls = [];
+    const committed = [];
+    let running = 0;
+    const localAdapter = new SheetAdapter({ sheets: [], sheetsData: {} }, {
+      sheetEngineWindow: async (openId, sheet, r0, r1) => {
+        assertEqual(++running, 1, "không gọi engine song song");
+        calls.push([sheet, r0, r1]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        running--;
+        if (failAt === calls.length) return { ok: false, error: "hỏng" };
+        return { ok: true, sheet, r0, r1, styleRuns: [], rows: [],
+          cells: [r0, r1].map(row => ({ ref: `A${row}`, value: { t: "n", v: row }, style: 0 })) };
+      },
+    });
+    localAdapter._commitWorkbook = workbook => { committed.push(workbook); return true; };
+    return { payload, calls, committed, localAdapter };
+  };
+
+  await test("S3-3 adapter: loadFromEngineFully nạp đủ mọi hàng, mọi trang trước khi commit", async () => {
+    const { payload, calls, committed, localAdapter } = fullLoad();
+    assertEqual(await localAdapter.loadFromEngineFully({ enginePayload: payload }), true, "nạp thành công");
+    assertEqual(JSON.stringify(calls), JSON.stringify([["Data", 201, 1200], ["Data", 1201, 2200], ["Data", 2201, 2350], ["Phụ", 1, 5]]), "các khối đã đọc");
+    assertEqual(committed.length, 1, "chỉ commit một lần, sau cùng");
+    const [workbook] = committed;
+    for (const row of [201, 1200, 1201, 2200, 2201, 2350]) assertEqual(workbook.sheetsData.Data.get(`A${row}`).val, row, `ô A${row}`);
+    assertEqual(workbook.sheetsData["Phụ"].get("A5").val, 5, "trang ẩn cũng đủ");
+    assertEqual(workbook.engineLoadedRanges, null, "lưới không còn sổ đăng ký vùng thiếu");
+  });
+
+  await test("S3-3 adapter: một khối đọc lỗi thì không commit sổ thiếu dữ liệu", async () => {
+    const { payload, committed, localAdapter } = fullLoad(2);
+    let message = "";
+    try { await localAdapter.loadFromEngineFully({ enginePayload: payload }); } catch (error) { message = error.message; }
+    assertEqual(message, "hỏng", "lỗi được đẩy ra để rơi về LibreOffice");
+    assertEqual(committed.length, 0, "không commit");
   });
 
   return results;

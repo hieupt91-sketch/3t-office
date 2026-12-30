@@ -4340,13 +4340,23 @@ class VnOfficeApi:
                 phase="engine_open_failed", reason=reason or "fallback",
             )
             return None
+        try:
+            with open(src_path, "rb") as source_file:
+                xlsx_layouts = _ooxml_zip_patch()._xlsx_sheet_layouts(source_file.read())
+        except Exception as exc:
+            session.close()
+            _open_perf_log(
+                "sheet_open_stage", (time.perf_counter() - started) * 1000,
+                phase="engine_open_failed", reason=f"layout_error:{type(exc).__name__}",
+            )
+            return None
         self._register_sheet_engine_session(session)
         payload = {
             "status": "ok",
             "sourcePath": src_path,
             "fileName": Path(src_path).name,
             "format": target_ext,
-            "enginePayload": session.payload(),
+            "enginePayload": {**session.payload(), "xlsxLayouts": xlsx_layouts},
             "openId": session.open_id,
         }
         if session.ooxml_workbook_xml:
@@ -4391,6 +4401,14 @@ class VnOfficeApi:
             return result
         except Exception as exc:
             return {"ok": False, "error": str(exc)[:300]}
+
+    def sheet_engine_release(self, open_id):
+        """Giao diện đã nạp xong toàn bộ sổ: đóng phiên để trả lại bộ nhớ của engine."""
+        with self._sheet_open_session_lock:
+            session = self._sheet_engine_sessions.pop(str(open_id), None)
+        if session is not None:
+            session.close()
+        return {"ok": True}
 
     def sheet_engine_fallback(self, open_id):
         """S3-2: mở lại tệp của phiên engine bằng đường FODS khi JS map lỗi.

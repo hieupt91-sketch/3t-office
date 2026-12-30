@@ -18,6 +18,7 @@ export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.r
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1366, height: 820 } });
   const errors = [];
+  page.on("crash", () => errors.push("trang hết bộ nhớ hoặc bị sập"));
   page.on("pageerror", error => errors.push(String(error)));
   page.on("console", message => { if (log) console.log("[trang]", message.text().slice(0, 300)); });
   await page.addInitScript(() => {

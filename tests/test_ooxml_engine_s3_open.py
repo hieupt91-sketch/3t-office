@@ -318,12 +318,42 @@ def test_engine_timeout_falls_back(open_module, client_module, tmp_path, monkeyp
     ({"sheet1_extra": '<cols><col min="1" max="1" outlineLevel="1"/></cols>'}, "column_outline:Bang1"),
     ({"sheet1_extra": '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><rPr><b/></rPr><t>a</t></r><r><t>b</t></r></is></c></row></sheetData>'}, "rich_text:Bang1"),
     ({"workbook_extra": '<definedName name="_xlnm.Print_Titles" localSheetId="0">Bang1!$1:$1</definedName>'}, "print_titles"),
+    ({"sheet1_extra": '<sheetData><row r="2"><c r="A2"><f>1+1</f></c></row></sheetData>'}, "formula_no_cache:Bang1"),
+    ({"sheet1_extra": '<sheetData><row r="2"><c r="A2"><f>1+1</f><v /></c></row></sheetData>'}, "formula_no_cache:Bang1"),
+    ({"sheet1_extra": '<x:sheetData xmlns:x="u"/>'}, "prefixed_markup:Bang1"),
+    ({"sheet1_extra": '<sheetData><row r="2"><c r="A2"><f>YEAR(today())</f><v>2026</v></c></row></sheetData>'}, "volatile_formula:Bang1"),
     ({"shared_strings": '<sst><si><r><rPr><b/></rPr><t>a</t></r><r><t>b</t></r></si></sst>'}, "rich_text"),
 ])
 def test_feature_gate_byte_scans_fall_back(open_module, client_module, tmp_path, monkeypatch, xlsx_kwargs, expected_prefix):
     session, reason = open_session(open_module, client_module, tmp_path, monkeypatch, **xlsx_kwargs)
     assert session is None
     assert reason.startswith(expected_prefix), reason
+
+
+@pytest.mark.parametrize("extra", [
+    '<cols><col min="1" max="1" outlineLevel="0"/></cols>',
+    '<sheetData><row r="2"><c r="A2"><f>1+1</f><v>2</v></c></row></sheetData>',
+    '<sheetData><row r="2"><c r="A2" t="str"><f>IF(1,"","")</f><v></v></c></row></sheetData>',
+    '<sheetData><row r="2"><c r="A2"><f>MYTODAY</f><v>2</v></c></row></sheetData>',
+])
+def test_harmless_markup_does_not_fall_back(open_module, client_module, tmp_path, monkeypatch, extra):
+    session, reason = open_session(open_module, client_module, tmp_path, monkeypatch, sheet1_extra=extra)
+    assert session is not None, reason
+    session.close()
+
+
+def test_load_bounds_keep_styled_tail_but_not_the_whole_grid(open_module, client_module, tmp_path, monkeypatch):
+    session, reason = open_session(open_module, client_module, tmp_path, monkeypatch)
+    assert session is not None, reason
+    layout = session.layouts["Bang1"]
+    assert session.payload()["loadBoundsBySheet"]["Bang1"] == {"lastRow": 5, "lastColumn": 3}
+    layout["dimension"] = "A1:H40"
+    assert session._load_bounds("Bang1") == {"lastRow": 40, "lastColumn": 8}
+    layout["dimension"] = "A1:XFD1048576"
+    assert session._load_bounds("Bang1") == {"lastRow": 2005, "lastColumn": 67}
+    layout["dimension"] = None
+    assert session._load_bounds("Bang1") == {"lastRow": 5, "lastColumn": 3}
+    session.close()
 
 
 def test_workbook_protection_falls_back(open_module, client_module, tmp_path, monkeypatch):
@@ -420,9 +450,14 @@ def test_main_hook_flag_on_opens_and_window_reads(tmp_path, monkeypatch):
     assert window["ok"] is True
     assert window["cells"][0]["ref"] == "A1"
 
-    api._clear_sheet_open_sessions()
+    assert set(payload["enginePayload"]["xlsxLayouts"]) >= {"Bang1", "Bang2"}
+
+    # Giao diện nạp xong thì trả phiên; trả hai lần vẫn yên.
+    assert api.sheet_engine_release(payload["openId"]) == {"ok": True}
+    assert api.sheet_engine_release(payload["openId"]) == {"ok": True}
     assert api._sheet_engine_sessions == {}
     assert api.sheet_engine_window(payload["openId"], "Bang1", 1, 2)["ok"] is False
+    api._clear_sheet_open_sessions()
 
 
 def test_main_hook_engine_failure_falls_back_to_none(tmp_path, monkeypatch):

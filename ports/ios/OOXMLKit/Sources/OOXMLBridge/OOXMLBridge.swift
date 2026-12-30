@@ -80,7 +80,7 @@ public final class OOXMLBridge {
     }
 
     private func encode(_ obj: [String: Any]) -> Data {
-        (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{\"ok\":false,\"error\":{\"code\":\"encode\"}}".utf8)
+        (try? FastJSON.data(obj)) ?? Data("{\"ok\":false,\"error\":{\"code\":\"encode\"}}".utf8)
     }
 
     // MARK: Điều phối
@@ -1312,7 +1312,9 @@ public final class OOXMLBridge {
                 "fill": ["pattern": f.fill.pattern ?? NSNull(), "foreground": color(f.fill.foreground),
                          "background": color(f.fill.background)] as [String: Any],
                 "border": ["left": edge(f.border.left), "right": edge(f.border.right), "top": edge(f.border.top),
-                           "bottom": edge(f.border.bottom), "diagonal": edge(f.border.diagonal)] as [String: Any],
+                           "bottom": edge(f.border.bottom), "diagonal": edge(f.border.diagonal),
+                           "diagonalUp": f.border.diagonalUp, "diagonalDown": f.border.diagonalDown] as [String: Any],
+                "protection": ["locked": f.protection.locked, "formulaHidden": f.protection.formulaHidden] as [String: Any],
                 "alignment": ["horizontal": f.alignment.horizontal ?? NSNull(), "vertical": f.alignment.vertical ?? NSNull(),
                               "wrapText": f.alignment.wrapText, "indent": f.alignment.indent,
                               "rotation": f.alignment.rotation ?? NSNull(), "shrinkToFit": f.alignment.shrinkToFit] as [String: Any],

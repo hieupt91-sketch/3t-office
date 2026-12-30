@@ -52,6 +52,9 @@ export function isExternalLinkCacheSheetName(name) {
   return /^'[^']+'#./.test(String(name || ""));
 }
 
+/** Số hàng mỗi lần đọc khi nạp trọn sổ qua engine: đủ lớn để ít lượt đi về, đủ nhỏ để giao diện không khựng. */
+const ENGINE_LOAD_CHUNK_ROWS = 1000;
+
 /** Bỏ các trang đệm liên kết ngoài khỏi mô hình sổ vừa phân tích (giữ nguyên nếu chỉ còn chúng). */
 export function dropExternalLinkCacheSheets(workbook) {
   const sheets = Array.isArray(workbook?.sheets) ? workbook.sheets : [];
@@ -1607,7 +1610,7 @@ export class SheetAdapter {
     const autoRows = new Map();
     if (!raw) return autoRows;
     try {
-      const layout = JSON.parse(this._unescapeXml(raw));
+      const layout = typeof raw === "string" ? JSON.parse(this._unescapeXml(raw)) : raw;
       for (const [column, width] of Object.entries(layout.columns || {})) if (Number.isFinite(Number(width))) colWidths.set(column, Number(width));
       // S30c: cột không có <col> trong XLSX = bề rộng mặc định Excel (không phải dcw·MDW + 5 của LibreOffice)
       if (Number.isFinite(Number(layout.defaultCol)) && Number(layout.defaultCol) > 0) {
@@ -6216,6 +6219,68 @@ ${pristineXlsxMarker}${docPropsMarker}
     }
   }
 
+  /**
+   * S3-3: nạp HẾT mọi hàng của mọi sheet vào mô hình rồi mới commit. Lưới không bao giờ thấy sổ nạp dở, nên lưu, in,
+   * xuất PDF, tự phục hồi, tìm kiếm và SUM luôn chạy trên dữ liệu đủ. Trong lúc nạp, bản xem nhanh giữ màn hình.
+   */
+  async loadFromEngineFully(result) {
+    if (!this.grid) return false;
+    const payload = result?.enginePayload || result;
+    if (!payload || typeof payload !== "object" || !payload.styles || !payload.layouts) {
+      throw new Error("Payload engine không hợp lệ.");
+    }
+    const openId = payload.openId || result?.openId || null;
+    const options = { payload, numberFormatFromExcelCode };
+    const workbook = buildEngineWorkbook(payload, this, { numberFormatFromExcelCode });
+    const windows = [];
+    let totalRows = 0;
+    for (const sheet of workbook.sheets) {
+      const lastRow = Math.max(
+        Number(payload.loadBoundsBySheet?.[sheet]?.lastRow) || 0,
+        Number(workbook.contentBoundsBySheet[sheet]?.lastRow) || 0,
+      );
+      for (const [from, to] of lastRow ? engineMissingRanges(workbook.engineLoadedRanges, sheet, 1, lastRow) : []) {
+        totalRows += to - from + 1;
+        for (let row = from; row <= to; row += ENGINE_LOAD_CHUNK_ROWS) {
+          windows.push([sheet, row, Math.min(row + ENGINE_LOAD_CHUNK_ROWS - 1, to)]);
+        }
+      }
+    }
+    const read = async ([sheet, r0, r1]) => {
+      const loaded = await this._sheetEngineWindow(openId, sheet, r0, r1);
+      if (loaded?.ok !== true) throw new Error(loaded?.error || "Không nạp được cửa sổ dữ liệu.");
+      return loaded;
+    };
+    let loadedRows = 0;
+    // Xin trước một khối trong lúc dựng khối hiện tại; đọc tuần tự nên engine không phải chạy song song.
+    let next = windows.length ? read(windows[0]) : null;
+    for (let index = 0; index < windows.length; index++) {
+      const window = await next;
+      next = index + 1 < windows.length ? read(windows[index + 1]) : null;
+      next?.catch(() => {});
+      applyEngineWindow(workbook, windows[index][0], window, this, options);
+      loadedRows += windows[index][2] - windows[index][1] + 1;
+      this.shell?.setStatus?.(`Đang nạp dữ liệu bảng tính… ${Math.round(loadedRows * 100 / totalRows)}%`);
+    }
+    // Cùng bộ tính bề rộng cột/chiều cao hàng với đường LibreOffice (hàng tự động, bọc chữ, phông lớn).
+    for (const sheet of workbook.sheets) {
+      const layout = payload.xlsxLayouts?.[sheet];
+      if (!layout) continue;
+      workbook.autoRowsAtImportBySheet[sheet] = this._applyXlsxLayoutOverlay(
+        layout, workbook.rowHeightsBySheet[sheet], workbook.colWidthsBySheet[sheet],
+        { data: workbook.sheetsData[sheet], mergedRanges: workbook.mergedRangesBySheet[sheet] },
+      );
+    }
+    // Sổ đã đủ: không để lại sổ đăng ký vùng thiếu nào cho lưới.
+    workbook.engineLoadedRanges = null;
+    workbook.engineMaterializedSheets = null;
+    workbook.engineFirstWindowStaleCells = [];
+    if (!this._commitWorkbook(workbook, 0, "loadFromEngine")) throw new Error("Không dựng được sổ làm việc từ dữ liệu engine.");
+    const release = globalUnoBridge?.desktopApi?.sheet_engine_release;
+    if (typeof release === "function") Promise.resolve(release(String(openId || ""))).catch(() => {});
+    return true;
+  }
+
   /** Gọi API cửa sổ của S3-1 qua cầu pywebview (hoặc hàm tiêm khi test). */
   async _sheetEngineWindow(openId, sheet, r0, r1) {
     if (typeof this.options?.sheetEngineWindow === "function") {
@@ -7165,7 +7230,7 @@ ${pristineXlsxMarker}${docPropsMarker}
         openId = result.openId || result.enginePayload.openId || openId;
         try {
           this.shell?.setStatus?.("Đang dựng mô hình bảng tính và chuẩn bị lưới…");
-          const loaded = this.loadFromEngine(result);
+          const loaded = await this.loadFromEngineFully(result);
           if (!loaded) throw new Error("Không dựng được sổ làm việc từ dữ liệu engine.");
         } catch {
           // S3-2: map engine lỗi thì không có FODS giữ sẵn như đường payload;

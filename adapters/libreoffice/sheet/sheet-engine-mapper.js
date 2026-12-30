@@ -203,10 +203,14 @@ export function mapEngineStyle(styleIndex, styles, adapter, options = {}) {
   if (bottom) style.borderBottom = bottom;
   const diagonal = borderEdgeToCss(border.diagonal);
   if (diagonal) {
-    // Bridge chỉ trả một cạnh chéo gộp; lưới giữ hai trường lên/xuống.
-    style.borderDiagonalUp = diagonal;
-    style.borderDiagonalDown = diagonal;
+    // Bản engine cũ không cho biết hướng nét chéo (thiếu hai khóa này): vẽ cả hai để không mất nét.
+    const known = typeof border.diagonalUp === "boolean" || typeof border.diagonalDown === "boolean";
+    if (!known || border.diagonalUp) style.borderDiagonalUp = diagonal;
+    if (!known || border.diagonalDown) style.borderDiagonalDown = diagonal;
   }
+
+  if (format.protection?.locked === false) style.locked = false;
+  if (format.protection?.formulaHidden === true) style.formulaHidden = true;
 
   const alignment = format.alignment || {};
   const horizontal = String(alignment.horizontal || "").trim();
@@ -216,17 +220,17 @@ export function mapEngineStyle(styleIndex, styles, adapter, options = {}) {
     if (textAlign) style.textAlign = textAlign;
   }
   const vertical = String(alignment.vertical || "").trim();
-  if (vertical) style.verticalAlignment = vertical;
+  if (vertical) style.verticalAlignment = vertical === "center" ? "middle" : vertical;
   // Model FODS luôn có verticalAlign (mặc định "bottom" của LibreOffice);
   // map mặc định đó để hash style khớp đường FODS.
   style.verticalAlign = { top: "top", center: "middle", bottom: "bottom", justify: "middle", distributed: "middle" }[vertical] || "bottom";
-  if (alignment.wrapText === true) style.whiteSpace = "pre-wrap";
+  if (alignment.wrapText === true) style.whiteSpace = "normal"; // như đường FODS và nút Ngắt dòng
   const indent = Number(alignment.indent);
   if (Number.isFinite(indent) && indent > 0) style.indentLevel = Math.trunc(indent);
   const rotation = Number(alignment.rotation);
   if (Number.isFinite(rotation) && rotation !== 0) {
-    // OOXML 255 = chữ dọc (vertical text); lưới biểu diễn bằng -90 độ.
-    style.textRotation = rotation === 255 ? -90 : (rotation > 90 ? rotation - 360 : rotation);
+    // OOXML: 1..90 xoay lên, 91..180 = xoay xuống (90 - n) độ, 255 = chữ xếp dọc (lưới cũng dùng 255).
+    style.textRotation = rotation > 90 && rotation <= 180 ? 90 - rotation : rotation;
   }
   if (alignment.shrinkToFit === true) style.shrinkToFit = true;
 
