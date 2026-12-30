@@ -5746,7 +5746,7 @@ export class SlidesAdapter {
         slide._srcFp = this._slideFingerprint(slide);
         for (const shape of slide.shapes || []) {
           const name = String(shape?.name || "").trim();
-          if (name) shape._src = { ver: this._srcVer, slide: slide.srcSlide, name, size: slideSize, layout: slide.layoutType, box: this._shapeBox(shape), fp: this._shapeFingerprint(shape) };
+          if (name) shape._src = { ver: this._srcVer, slide: slide.srcSlide, name, size: slideSize, layout: slide.layoutType, box: this._shapeBox(shape), turn: this._shapeTurn(shape), fp: this._shapeFingerprint(shape) };
         }
       }
     }
@@ -5762,24 +5762,34 @@ export class SlidesAdapter {
     }
   }
 
+  _shapeTurn(shape) {
+    return `${Number(shape?.rotation) || 0}|${Boolean(shape?.flipH)}|${Boolean(shape?.flipV)}`;
+  }
+
   _shapeBox(shape) {
     return ["x", "y", "w", "h"].map(key => Number(shape?.[key]) || 0);
   }
 
   /**
    * Các hình của slide còn nguyên nội dung như trong tệp: [[tên khi lưu, tên trong slide gốc, vị trí], ...].
-   * `vị trí` là null khi hình đứng yên; khi hình chỉ bị kéo hoặc đổi cỡ thì là {box, was} theo EMU.
+   * `vị trí` là null khi hình đứng yên; khi hình chỉ bị kéo hoặc đổi cỡ thì là {box, was} theo EMU;
+   * "box" khi nội dung đã sửa nhưng khung vẫn ở chỗ cũ: chỉ lấy lại khung.
    */
   _untouchedShapeNames(slide) {
     if (this.canvas?._masterThemeTouched) return [];
     const slideSize = JSON.stringify(this.canvas?.slideSize || null);
-    const kept = new Map();
+    const kept = new Map(), edited = [];
     for (const shape of slide.shapes || []) {
       const src = shape?._src;
       if (!src || src.ver !== this._srcVer || shape.groupId || src.slide !== slide.srcSlide || src.size !== slideSize || src.layout !== slide.layoutType) continue;
       const name = String(shape.name || "").trim();
-      if (!name || !src.fp || this._shapeFingerprint(shape) !== src.fp) continue;
+      if (!name || !src.fp) continue;
       const box = this._shapeBox(shape);
+      if (this._shapeFingerprint(shape) !== src.fp) {
+        // Chỉ sửa chữ: LibreOffice nới khung theo chữ tràn ngay từ lúc mở, nên vị trí và cỡ lấy lại từ tệp gốc.
+        if (JSON.stringify(box) === JSON.stringify(src.box) && this._shapeTurn(shape) === src.turn) edited.push([name, src.name, "box"]);
+        continue;
+      }
       const moved = box.some((value, index) => Math.abs(value - src.box[index]) > 1e-6);
       const resized = moved && (box[2] !== src.box[2] || box[3] !== src.box[3]);
       // Đường nối tính lại theo hai đầu; bảng đổi cỡ phải chia lại cột và hàng; hình xoay đổi cỡ thì tâm cũng dời.
@@ -5793,7 +5803,7 @@ export class SlidesAdapter {
       if (!kept.has(String(shape?.id))) continue;
       if ([shape.sourceId, shape.targetId].some(id => id && (!kept.has(String(id)) || kept.get(String(id))[2]))) kept.delete(String(shape.id));
     }
-    return [...kept.values()];
+    return [...kept.values(), ...edited];
   }
 
   /** Chụp trạng thái đúng lúc xuất để lưu, dùng cho _adoptSavedPackage khi lưu xong. */
@@ -5809,6 +5819,7 @@ export class SlidesAdapter {
         size: slideSize,
         layout: slide.layoutType,
         box: this._shapeBox(shape),
+        turn: this._shapeTurn(shape),
         fp: this._shapeFingerprint(shape)
       }))
     }));
@@ -5833,9 +5844,9 @@ export class SlidesAdapter {
       slide.srcSlide = part;
       slide._srcFp = fp;
       slide._srcVer = this._srcVer;
-      for (const { shape, name, size, layout, box, fp: shapeFp } of shapes) {
+      for (const { shape, name, size, layout, box, turn, fp: shapeFp } of shapes) {
         // Tên do bước lưu tự đặt chưa có trong mô hình: hình đó được dựng lại như thường.
-        if (name && name === String(shape.name || "").trim()) shape._src = { ver: this._srcVer, slide: part, name, size, layout, box, fp: shapeFp };
+        if (name && name === String(shape.name || "").trim()) shape._src = { ver: this._srcVer, slide: part, name, size, layout, box, turn, fp: shapeFp };
         else delete shape._src;
       }
     }

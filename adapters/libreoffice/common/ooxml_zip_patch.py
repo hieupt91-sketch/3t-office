@@ -13402,6 +13402,12 @@ def _restore_untouched_shapes(
         return _cnvpr_attr(_CNVPR_OPEN_RE.search(xml, item[0]).group(0), "id")  # type: ignore[union-attr]
 
     id_map = {own_id(src_xml, s): own_id(out_xml, o) for o, s, _ in pairs}
+    edits: list[tuple[int, int, str]] = []
+    for out_item, src_item, mode in [p for p in pairs if p[2] == "box"]:
+        framed = _source_frame_for_edited_shape(out_xml[out_item[0]:out_item[1]], src_xml[src_item[0]:src_item[1]], out_item[2], src_item[2])
+        if framed:
+            edits.append((out_item[0], out_item[1], framed))
+    pairs = [p for p in pairs if p[2] != "box"]
     src_root = re.search(r"<p:sld\b[^>]*>", src_xml)
     out_root = re.search(r"<p:sld\b[^>]*>", out_xml)
     if not src_root or not out_root:
@@ -13414,7 +13420,6 @@ def _restore_untouched_shapes(
     used_rids = {r["Id"] for r in out_rels}
     new_rel_lines: list[str] = []
     extra_parts: dict[str, bytes] = {}
-    edits: list[tuple[int, int, str]] = []
     rid_cache: dict[str, str] = {}
     for out_item, src_item, moved in pairs:
         text = src_xml[src_item[0]:src_item[1]]
@@ -13500,6 +13505,21 @@ def _restore_untouched_shapes(
         r"</Relationships\s*>", lambda _m: "".join(new_rel_lines) + "</Relationships>", rels_text
     ).encode("utf-8")
     return result
+
+
+def _source_frame_for_edited_shape(out_text: str, src_text: str, out_tag: str, src_tag: str) -> str | None:
+    """Hình đã sửa nội dung nhưng khung đứng yên: khung (và khai báo khung giữ chỗ) theo XML gốc, phần còn lại giữ."""
+    if out_tag != "p:sp" or src_tag != "p:sp":
+        return None
+    ph_re = re.compile(r"<p:ph\b[^>]*?(?:/>|>[\s\S]*?</p:ph>)")
+    xfrm_re = re.compile(r"(<p:spPr\b[^>]*?>)\s*(<a:xfrm\b[^>]*?(?:/>|>[\s\S]*?</a:xfrm>))")
+    out_ph, src_ph = ph_re.search(out_text), ph_re.search(src_text)
+    out_frame, src_frame = xfrm_re.search(out_text), xfrm_re.search(src_text)
+    if bool(out_ph) != bool(src_ph) or not out_frame or (not src_frame and not src_ph):
+        return None
+    # Không có khung riêng thì khung giữ chỗ nằm đúng chỗ của bố cục.
+    text = out_text[:out_frame.start(2)] + (src_frame.group(2) if src_frame else "") + out_text[out_frame.end(2):]
+    return ph_re.sub(lambda _m: src_ph.group(0), text, count=1) if src_ph else text
 
 
 def _move_shape_xml(text: str, tag: str, moved: dict) -> str | None:

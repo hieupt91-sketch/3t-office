@@ -27,7 +27,7 @@ function opened() {
     for (const item of slide.shapes) {
       item._src = {
         ver: 1, slide: slide.srcSlide, name: item.name, size: JSON.stringify(canvas.slideSize), layout: "blank",
-        box: adapter._shapeBox(item), fp: adapter._shapeFingerprint(item)
+        box: adapter._shapeBox(item), turn: adapter._shapeTurn(item), fp: adapter._shapeFingerprint(item)
       };
     }
   }
@@ -52,7 +52,7 @@ export async function runSlidesKeepSourceTests() {
     canvas.slides[0].shapes[0].text = "đã sửa";
     const fodp = adapter.serializeToFodp();
     assert(JSON.stringify(pageAttr(fodp, "vno:src-untouched")) === JSON.stringify([null, "ppt/slides/slide2.xml", "ppt/slides/slide3.xml"]), "slide 2, 3 phải nguyên gốc");
-    assert(pageAttr(fodp, "vno:src-shapes")[0] === '[["Biểu đồ 1","Biểu đồ 1",null]]', `chỉ giữ biểu đồ: ${pageAttr(fodp, "vno:src-shapes")[0]}`);
+    assert(pageAttr(fodp, "vno:src-shapes")[0] === '[["Biểu đồ 1","Biểu đồ 1",null],["Chữ 1","Chữ 1","box"]]', `giữ biểu đồ, chữ đã sửa chỉ lấy lại khung: ${pageAttr(fodp, "vno:src-shapes")[0]}`);
   });
 
   await test("Kéo và đổi cỡ biểu đồ: vẫn giữ nội dung gốc, kèm vị trí mới theo EMU", () => {
@@ -79,7 +79,7 @@ export async function runSlidesKeepSourceTests() {
     const again = pageAttr(adapter.serializeToFodp(), "vno:src-untouched");
     assert(JSON.stringify(again) === JSON.stringify(["ppt/slides/slide1.xml", "ppt/slides/slide2.xml", "ppt/slides/slide3.xml"]), JSON.stringify(again));
     canvas.slides[0].shapes[0].text = "sửa sau khi lưu";
-    assert(adapter._untouchedShapeNames(canvas.slides[0]).length === 1, "hình còn nguyên sau lần lưu trước vẫn được giữ");
+    assert(adapter._untouchedShapeNames(canvas.slides[0]).filter(item => item[2] === null).length === 1, "hình còn nguyên sau lần lưu trước vẫn được giữ");
   });
 
   await test("Slide xóa trước khi lưu rồi hoàn tác sau khi lưu: dựng lại, không lấy nhầm slide khác", () => {
