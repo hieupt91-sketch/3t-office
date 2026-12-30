@@ -150,7 +150,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "macOS" ]]; then brew install --cask libreoffice; else choco install libreoffice-fresh -y --no-progress; fi
-          python -m pip install --quiet -r requirements.txt openpyxl pillow
+          python -m pip install --quiet -r requirements.txt openpyxl pillow python-pptx
           npm install --no-save --no-package-lock playwright
           npx playwright install chromium
           ls -la "$VNOFFICE_SOFFICE_PATH"
@@ -178,6 +178,11 @@ jobs:
         shell: bash
         env: { PYTHON: python }
         run: node scripts/ooxml-e2e/open-fuzz.mjs 101 25
+      - name: Sửa và lưu PPTX ngẫu nhiên bốn lần liền
+        if: success() || failure()
+        shell: bash
+        env: { PYTHON: python }
+        run: node scripts/ooxml-e2e/slides-save.mjs 201 12
 
   app-windows:
     needs: engine-windows

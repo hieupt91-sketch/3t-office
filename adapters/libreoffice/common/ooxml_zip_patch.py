@@ -13075,7 +13075,7 @@ def _restore_untouched_slides(pptx_bytes: bytes, source_pptx: bytes | None, sour
     if not source_pptx or not source_fodp:
         return pptx_bytes
     flags = _slides_page_attr_list(source_fodp, "vno:src-untouched")
-    if not any(flags):
+    if not any(flags) and not any(_slides_page_attr_list(source_fodp, "vno:src-shapes")):
         return pptx_bytes
     try:
         return _restore_untouched_slides_unsafe(pptx_bytes, source_pptx, source_fodp)
@@ -13240,6 +13240,55 @@ def _restore_untouched_slides_unsafe(pptx_bytes: bytes, source_pptx: bytes, sour
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(final_rels) + "</Relationships>"
         ).encode("utf-8")
         changed = True
+
+    # Slide đã sửa: trả lại XML gốc cho từng hình còn nguyên.
+    shape_lists = _slides_page_attr_list(source_fodp, "vno:src-shapes")
+
+    def map_rel(origin: str, slide_part: str, rel: dict[str, str]) -> tuple[str, dict[str, bytes]] | None:
+        """Đích mới (Target) của một quan hệ của slide gốc, kèm các phần phải chép theo."""
+        target = _pkg_resolve(origin, rel["Target"])
+        kind = _pkg_rel_kind(rel)
+        if kind == "slide":
+            mapped = new_by_origin.get(target)
+            return (posixpath.relpath(mapped, posixpath.dirname(slide_part)), {}) if mapped else None
+        order: list[str] = []
+        if kind in skip_kinds or not collect(target, order, set()):
+            return None
+        staged: dict[str, bytes] = {}
+        for part in order:
+            target_name = new_name_for(part)
+            staged[target_name] = src[part]
+            rels_name = _pkg_rels_name(part)
+            if rels_name not in src:
+                continue
+
+            def fix(match: re.Match[str], owner=part) -> str:
+                attrs = match.group(0)
+                t = re.search(r'Target="([^"]*)"', attrs)
+                if not t or 'TargetMode="External"' in attrs:
+                    return attrs
+                absolute = _pkg_resolve(owner, t.group(1))
+                relative = posixpath.relpath(new_name_for(absolute), posixpath.dirname(new_name_for(owner)))
+                return attrs.replace(t.group(0), f'Target="{relative}"')
+
+            staged[_pkg_rels_name(target_name)] = re.sub(
+                r"<Relationship\b[^>]*>", fix, src[rels_name].decode("utf-8", errors="replace")
+            ).encode("utf-8")
+        return posixpath.relpath(new_name_for(target), posixpath.dirname(slide_part)), staged
+
+    for index, raw_list in enumerate(shape_lists):
+        origin = origins[index] if index < len(origins) else None
+        if not raw_list or not origin or index >= len(conv_slides) or origin not in src:
+            continue
+        slide_part = conv_slides[index]
+        if new_parts.get(slide_part) is not conv.get(slide_part):
+            continue
+        result = _restore_untouched_shapes(
+            conv, src, slide_part, origin, json.loads(raw_list), lambda rel, o=origin, p=slide_part: map_rel(o, p, rel)
+        )
+        if result:
+            new_parts.update(result)
+            changed = True
     if not changed:
         return pptx_bytes
     # [Content_Types].xml cho các phần mới chép
@@ -13273,6 +13322,229 @@ def _restore_untouched_slides_unsafe(pptx_bytes: bytes, source_pptx: bytes, sour
         for name in ["[Content_Types].xml"] + [n for n in new_parts if n != "[Content_Types].xml"]:
             zout.writestr(name, new_parts[name])
     return out.getvalue()
+
+
+_SP_TREE_ITEM_TAGS = {"p:sp", "p:pic", "p:graphicFrame", "p:cxnSp", "p:grpSp", "p:contentPart", "mc:AlternateContent"}
+
+
+def _sp_tree_items(slide_xml: str) -> list[tuple[int, int, str]]:
+    """Các hình ở cấp ngoài cùng của slide: (đầu, cuối, tên thẻ)."""
+    tree = re.search(r"<p:spTree\b[^>]*>", slide_xml)
+    if not tree:
+        return []
+    items: list[tuple[int, int, str]] = []
+    depth = 0
+    start = 0
+    for tag in re.compile(r"<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(/?)([\w:.-]+)(?:\s[^<>]*?)?(/?)>").finditer(slide_xml, tree.end()):
+        name = tag.group(2)
+        if not name:
+            continue
+        if tag.group(1):
+            if depth == 0:
+                break  # </p:spTree>
+            depth -= 1
+            if depth == 0 and name in _SP_TREE_ITEM_TAGS:
+                items.append((start, tag.end(), name))
+        else:
+            if depth == 0:
+                start = tag.start()
+            if not tag.group(3):
+                depth += 1
+    return items
+
+
+_CNVPR_OPEN_RE = re.compile(r"<p:cNvPr\b[^>]*>")
+
+
+def _cnvpr_attr(tag: str, attr: str) -> str:
+    match = re.search(rf'\s{attr}="([^"]*)"', tag)
+    return html.unescape(match.group(1)) if match else ""
+
+
+def _restore_untouched_shapes(
+    conv: dict[str, bytes], src: dict[str, bytes], slide_part: str, origin: str, wanted: list, map_rel
+) -> dict[str, bytes] | None:
+    """Thay các hình chưa sửa của một slide bằng XML gốc. Hình nào không chắc chắn thì giữ bản dựng lại."""
+    out_xml = conv[slide_part].decode("utf-8")
+    src_xml = src[origin].decode("utf-8")
+    rels_text = conv.get(_pkg_rels_name(slide_part), b"").decode("utf-8")
+    out_rels = _pkg_rels(rels_text.encode("utf-8"))
+    src_rels = {r["Id"]: r for r in _pkg_rels(src.get(_pkg_rels_name(origin)))}
+    # Hình gốc thừa hưởng vị trí, phông và màu từ bố cục: chỉ dùng được khi bố cục gốc cũng đã được trả lại.
+    out_layout = next((_pkg_resolve(slide_part, r["Target"]) for r in out_rels if _pkg_rel_kind(r) == "slideLayout"), None)
+    src_layout = next((_pkg_resolve(origin, r["Target"]) for r in src_rels.values() if _pkg_rel_kind(r) == "slideLayout"), None)
+    if not out_layout or out_layout != src_layout or conv.get(out_layout) != src.get(src_layout):
+        return None
+
+    def by_name(xml: str) -> dict[str, tuple[int, int, str]]:
+        names = [_cnvpr_attr(t, "name") for t in _CNVPR_OPEN_RE.findall(xml)]
+        found: dict[str, tuple[int, int, str]] = {}
+        for start, end, tag in _sp_tree_items(xml):
+            if tag in ("p:grpSp", "p:contentPart"):
+                continue
+            text = xml[start:end]
+            own = {_cnvpr_attr(t, "name") for t in _CNVPR_OPEN_RE.findall(text)}
+            # Hai nhánh của mc:AlternateContent cùng mô tả một hình nên cùng tên.
+            if len(own) == 1 and names.count(next(iter(own))) == len(_CNVPR_OPEN_RE.findall(text)):
+                found[next(iter(own))] = (start, end, tag)
+        return found
+
+    out_items = by_name(out_xml)
+    src_items = by_name(src_xml)
+    pairs = [
+        (out_items[p[0]], src_items[p[1]], p[2] if len(p) > 2 else None) for p in wanted
+        if isinstance(p, list) and len(p) >= 2 and p[0] in out_items and p[1] in src_items
+    ]
+    if not pairs:
+        return None
+
+    def own_id(xml: str, item: tuple[int, int, str]) -> str:
+        return _cnvpr_attr(_CNVPR_OPEN_RE.search(xml, item[0]).group(0), "id")  # type: ignore[union-attr]
+
+    id_map = {own_id(src_xml, s): own_id(out_xml, o) for o, s, _ in pairs}
+    src_root = re.search(r"<p:sld\b[^>]*>", src_xml)
+    out_root = re.search(r"<p:sld\b[^>]*>", out_xml)
+    if not src_root or not out_root:
+        return None
+    ns_re = re.compile(r'\sxmlns:([\w.-]+)="([^"]*)"')
+    src_ns = dict(ns_re.findall(src_root.group(0)))
+    out_ns = dict(ns_re.findall(out_root.group(0)))
+    ignorable = set((re.search(r'\smc:Ignorable="([^"]*)"', src_root.group(0)) or [None, ""])[1].split())
+    out_ignorable = set((re.search(r'\smc:Ignorable="([^"]*)"', out_root.group(0)) or [None, ""])[1].split())
+    used_rids = {r["Id"] for r in out_rels}
+    new_rel_lines: list[str] = []
+    extra_parts: dict[str, bytes] = {}
+    edits: list[tuple[int, int, str]] = []
+    rid_cache: dict[str, str] = {}
+    for out_item, src_item, moved in pairs:
+        text = src_xml[src_item[0]:src_item[1]]
+        if moved:
+            text = _move_shape_xml(text, src_item[2], moved)
+            if not text:
+                continue
+        bare = re.sub(r"<mc:AlternateContent\b[\s\S]*?</mc:AlternateContent>", "", text)
+        if any(re.search(rf"[<\s]{re.escape(prefix)}:", bare) for prefix in ignorable - out_ignorable):
+            continue
+        # Quan hệ (ảnh, biểu đồ, liên kết...)
+        rids = {m for m in re.findall(r'\sr:[\w]+="([^"]*)"', text) if m}
+        local: dict[str, str] = {}
+        lines: list[str] = []
+        parts: dict[str, bytes] = {}
+        ok = True
+        for rid in sorted(rids):
+            if rid in rid_cache:
+                local[rid] = rid_cache[rid]
+                continue
+            rel = src_rels.get(rid)
+            if not rel:
+                ok = False
+                break
+            if rel.get("TargetMode", "").lower() == "external":
+                target, mode = html.unescape(rel["Target"]), ' TargetMode="External"'
+            else:
+                mapped = map_rel(rel)
+                if not mapped:
+                    ok = False
+                    break
+                target, mode = mapped[0], ""
+                parts.update(mapped[1])
+            number = 1
+            while f"rIdVnoS{number}" in used_rids:
+                number += 1
+            new_id = f"rIdVnoS{number}"
+            used_rids.add(new_id)
+            local[rid] = new_id
+            lines.append(f'<Relationship Id="{new_id}" Type="{rel["Type"]}" Target="{html.escape(target, quote=True)}"{mode}/>')
+        if not ok:
+            continue
+        rid_cache.update(local)
+        new_rel_lines.extend(lines)
+        extra_parts.update(parts)
+        text = re.sub(r'(\sr:[\w]+=")([^"]+)(")', lambda m: m.group(1) + local[m.group(2)] + m.group(3), text)
+        new_id = own_id(out_xml, out_item)
+        text = _CNVPR_OPEN_RE.sub(lambda m: re.sub(r'(\sid=")[^"]*(")', rf"\g<1>{new_id}\g<2>", m.group(0), count=1), text)
+
+        def fix_connection(match: re.Match[str]) -> str:
+            cid = re.search(r'\sid="([^"]*)"', match.group(0))
+            if not cid or cid.group(1) not in id_map:
+                return ""  # hình được nối không còn: bỏ điểm bám, đường nối giữ nguyên vị trí
+            return match.group(0).replace(cid.group(0), f' id="{id_map[cid.group(1)]}"')
+
+        text = re.sub(r"<a:(?:stCxn|endCxn)\b[^>]*/>", fix_connection, text)
+        head = re.match(r"<[\w:.-]+[^>]*?(?=/?>)", text).group(0)  # type: ignore[union-attr]
+        declared = {prefix for prefix, _ in ns_re.findall(head)}
+        prefixes = set(re.findall(r"</?([\w.-]+):", text)) | set(re.findall(r"\s([\w.-]+):[\w.-]+=", text))
+        prefixes |= {p for value in re.findall(r'\sRequires="([^"]*)"', text) for p in value.split()}
+        missing = "".join(
+            f' xmlns:{prefix}="{src_ns[prefix]}"' for prefix in sorted(prefixes)
+            if prefix in src_ns and prefix not in declared and out_ns.get(prefix) != src_ns[prefix]
+        )
+        edits.append((out_item[0], out_item[1], head + missing + text[len(head):]))
+    if not edits:
+        return None
+    for start, end, text in sorted(edits, reverse=True):
+        out_xml = out_xml[:start] + text + out_xml[end:]
+    _reject_malformed_slide(out_xml)
+    result = dict(extra_parts)
+    result[slide_part] = out_xml.encode("utf-8")
+    # Ảnh, biểu đồ của bản dựng lại không còn hình nào dùng thì bỏ quan hệ, để không nằm lại thành rác trong tệp.
+    before = set(re.findall(r'\sr:\w+="([^"]*)"', conv[slide_part].decode("utf-8")))
+    after = set(re.findall(r'\sr:\w+="([^"]*)"', out_xml))
+
+    def drop_unused(match: re.Match[str]) -> str:
+        rid = re.search(r'\sId="([^"]*)"', match.group(0))
+        return "" if rid and rid.group(1) in before - after else match.group(0)
+
+    rels_text = re.sub(r"<Relationship\b[^>]*/>", drop_unused, rels_text)
+    result[_pkg_rels_name(slide_part)] = re.sub(
+        r"</Relationships\s*>", lambda _m: "".join(new_rel_lines) + "</Relationships>", rels_text
+    ).encode("utf-8")
+    return result
+
+
+def _move_shape_xml(text: str, tag: str, moved: dict) -> str | None:
+    """Hình chỉ bị kéo hoặc đổi cỡ: sửa vị trí, cỡ ngay trên XML gốc. Không chắc chắn -> None."""
+    box = [int(v) for v in moved["box"]]
+    was = [int(v) for v in moved["was"]]
+    if len(box) != 4 or len(was) != 4 or box[2] <= 0 or box[3] <= 0:
+        return None
+    if tag == "p:graphicFrame":
+        frame = re.search(r"<p:xfrm\b[^>]*>[\s\S]*?</p:xfrm>", text)
+    elif tag in ("p:sp", "p:pic"):
+        props = re.search(r"<p:spPr\b[^>]*?(/?)>", text)
+        if not props:
+            return None
+        frame = None if props.group(1) else re.compile(r"\s*<a:xfrm\b[^>]*>[\s\S]*?</a:xfrm>").match(text, props.end())
+        if not frame:
+            # Khung giữ chỗ lấy vị trí từ bố cục: từ giờ có vị trí riêng.
+            xfrm = f'<a:xfrm><a:off x="{box[0]}" y="{box[1]}"/><a:ext cx="{box[2]}" cy="{box[3]}"/></a:xfrm>'
+            if props.group(1):
+                return text[:props.end() - 2] + ">" + xfrm + "</p:spPr>" + text[props.end():]
+            return text[:props.end()] + xfrm + text[props.end():]
+    else:
+        return None
+    if not frame:
+        return None
+
+    def shift(match: re.Match[str]) -> str:
+        return f'<a:off x="{int(match.group(1)) + box[0] - was[0]}" y="{int(match.group(2)) + box[1] - was[1]}"/>'
+
+    body, count = re.subn(r'<a:off\s+x="(-?\d+)"\s+y="(-?\d+)"\s*/>', shift, frame.group(0), count=1)
+    if not count:
+        return None
+    for index, attr in ((2, "cx"), (3, "cy")):
+        if box[index] != was[index]:
+            body, count = re.subn(rf'(<a:ext\b[^>]*\b{attr}=")\d+(")', rf"\g<1>{box[index]}\g<2>", body, count=1)
+            if not count:
+                return None
+    return text[:frame.start()] + body + text[frame.end():]
+
+
+def _reject_malformed_slide(slide_xml: str) -> None:
+    from xml.parsers import expat
+
+    # Ném lỗi khi XML ghép sai: bên gọi giữ nguyên gói vừa dựng.
+    expat.ParserCreate(namespace_separator=" ").Parse(slide_xml.encode("utf-8"), True)
 
 
 def _prune_unreferenced_package_parts(parts: dict[str, bytes]) -> None:
@@ -13420,6 +13692,9 @@ _RELATIONSHIPS_TAG = (
 )
 _RELATIONSHIPS_CLOSE = "</Relationships>"
 _TYPES_CLOSE = "</Types>"
+
+
+_TEXT_S_RE = re.compile(r"""<text:s(?:\s+text:c=["'](\d+)["'])?\s*(?:/>|></text:s>)""")
 
 
 def _strip_xml_tags(xml_fragment: str) -> str:
@@ -16491,6 +16766,10 @@ def postprocess_slides_pptx(
     """Return patched PPTX bytes, or the original buffer when no patch is needed."""
     if enabled is False:
         return pptx_bytes
+    if source_fodp and ("<text:s" in source_fodp or "<text:tab" in source_fodp):
+        # Các bước dưới đây đối chiếu chữ của FODP với chữ trong PPTX: dấu cách ghi bằng text:s phải là dấu cách thật.
+        source_fodp = _TEXT_S_RE.sub(lambda m: " " * min(int(m.group(1) or 1), 10000), source_fodp)
+        source_fodp = re.sub(r"<text:tab\s*/>", "\t", source_fodp)
     pptx_bytes = _restore_slides_embedded_fonts(pptx_bytes, source_pptx)
     # P15: trước các bước khôi phục theo tên hình — trả tên/lề/neo khung giữ chỗ, phông dấu cuối đoạn.
     for step in (lambda data: _restore_slides_placeholder_frames(data, source_fodp), _align_slides_end_paragraph_fonts):
