@@ -31,14 +31,15 @@ jobs:
         run: |
           set -eo pipefail
           swift build -c release --product ooxml-engine --arch arm64 --arch x86_64
-          BIN="$(find .build -path '*Release*' -name ooxml-engine -type f | head -1)"
+          # Không dùng `find | head -1`: nó từng lấy nhầm tệp trung gian chỉ có arm64, máy Mac Intel không chạy được.
+          BIN="$(swift build -c release --product ooxml-engine --arch arm64 --arch x86_64 --show-bin-path)/ooxml-engine"
           echo "BIN=$BIN" >> "$GITHUB_ENV"
-          file "$BIN"; lipo -info "$BIN"
+          file "$BIN"; lipo "$BIN" -verify_arch arm64 x86_64
       - name: Kiểm chạy thật (smoke)
-        run: python3 scripts/ooxml_engine_smoke.py --engine "ports/ios/OOXMLKit/$BIN"
+        run: python3 scripts/ooxml_engine_smoke.py --engine "$BIN"
       - name: Đóng gói artifact
         run: |
-          mkdir -p dist && cp "ports/ios/OOXMLKit/$BIN" dist/ooxml-engine
+          mkdir -p dist && cp "$BIN" dist/ooxml-engine
           (cd dist && shasum -a 256 ooxml-engine > ooxml-engine.sha256 && cat ooxml-engine.sha256)
       - name: Thử đưa engine vào gói ứng dụng
         run: |

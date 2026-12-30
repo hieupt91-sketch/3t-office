@@ -9,7 +9,7 @@ Không có engine ⇒ app giữ đường LibreOffice cũ (cờ `VNO_OOXML_ENGIN
 ## Bản dựng sẵn từ CI (`.github/workflows/engine-binaries.yml`, không phải cổng bắt buộc)
 | Nền tảng | Artifact | Cách dựng | Ghi chú |
 |---|---|---|---|
-| macOS | `ooxml-engine-macos-universal` | `swift build -c release --product ooxml-engine --arch arm64 --arch x86_64` | một tệp chạy cả Apple silicon lẫn Intel; dùng runtime Swift của hệ điều hành |
+| macOS | `ooxml-engine-macos-universal` | `swift build -c release --product ooxml-engine --arch arm64 --arch x86_64` | một tệp chạy cả Apple silicon lẫn Intel (artifact trước 31/12/2026 chỉ có Apple silicon do lấy nhầm tệp trung gian); dùng runtime Swift của hệ điều hành |
 | Windows x64 | `ooxml-engine-windows-x64` | `swift build -c release --product ooxml-engine --static-swift-stdlib` (Swift 6.1.3, `windows-latest`), rồi gom các DLL mà tiến trình thực sự nạp (đo bằng `Process.Modules`) cạnh exe | `continue-on-error` (thử nghiệm). **Đã đo ở CI:** exe 9,5 MB một mình KHÔNG chạy khi PATH sạch (0/6; `--static-swift-stdlib` không nhúng Foundation). Thư mục `dist` gồm exe + 16 DLL (Swift runtime, Foundation, ICU, dispatch, CRT Visual C++) = **63,7 MB** chạy **6/6 với PATH sạch** (chỉ thư mục hệ thống) — tức tự chứa. Artifact là một **thư mục**, không phải một tệp |
 Mỗi artifact kèm `*.sha256`. Mọi bản dựng chạy `scripts/ooxml_engine_smoke.py` (thao tác thật qua stdio trên fixture: mở lười, đọc `range`, bố cục + `contentBounds`, định dạng, `xlsx.save`, `docx.save`, đọc pptx, gồm tệp `<sst/>` tự đóng và tiền tố `x:`+BOM) trước khi tải lên.
 
