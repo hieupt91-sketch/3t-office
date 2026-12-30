@@ -2342,6 +2342,35 @@ def _apply_native_export_postprocess(
 WRITER_DOC_EXPORT_VIA_DOCX = True
 
 
+def _convert_writer_html_to_docx(src_html: str, out_dir: str) -> str:
+    """HTML của Writer → DOCX, giữ các dấu cách liền nhau mà bộ đọc HTML sẽ gộp lại."""
+    patcher = _ooxml_zip_patch()
+    source, mark = None, None
+    try:
+        with open(src_html, "r", encoding="utf-8", newline="") as handle:
+            source = handle.read()
+        mark = patcher.writer_space_mark(source)
+        marked = patcher.mark_writer_spaces(source, mark) if mark else source
+    except Exception:
+        marked = source  # giữ khoảng trắng là phần thêm: lỗi ở đây không được chặn việc lưu
+    if marked is None or marked == source:
+        return _run_soffice_convert(src_html, "docx", out_dir, app_kind="writer")
+    try:
+        with open(src_html, "w", encoding="utf-8", newline="") as handle:
+            handle.write(marked)
+        out_path = _run_soffice_convert(src_html, "docx", out_dir, app_kind="writer")
+    finally:
+        with open(src_html, "w", encoding="utf-8", newline="") as handle:
+            handle.write(source)
+    with open(out_path, "rb") as handle:
+        converted = handle.read()
+    restored = patcher.unmark_writer_spaces(converted, mark)
+    if restored != converted:
+        with open(out_path, "wb") as handle:
+            handle.write(restored)
+    return out_path
+
+
 def _convert_writer_html_to_doc(src_html: str, out_dir: str, source_path: str | None = None) -> str:
     """Export Writer HTML through the source-aware DOCX overlay before legacy DOC."""
     conversion_html = src_html
@@ -2362,7 +2391,7 @@ def _convert_writer_html_to_doc(src_html: str, out_dir: str, source_path: str | 
                     handle.write(html_without_overlay)
     except OSError as exc:
         raise DocumentEngineError(f"KhÃ´ng thá»ƒ chuáº©n bá»‹ HTML watermark cho DOCX: {exc}") from exc
-    intermediate_docx = _run_soffice_convert(conversion_html, "docx", out_dir, app_kind="writer")
+    intermediate_docx = _convert_writer_html_to_docx(conversion_html, out_dir)
     pristine_docx_source = bool(
         source_path and Path(source_path).suffix.lower() == ".docx"
     )
@@ -2944,7 +2973,10 @@ def _convert_save_source_to_native(
     if app_kind == "writer" and target_format == "doc" and WRITER_DOC_EXPORT_VIA_DOCX:
         return _convert_writer_html_to_doc(source_path, os.path.dirname(source_path), source_path=source_document_path)
     stage_started = time.perf_counter()
-    out_path = _run_soffice_convert(source_path, target_format, os.path.dirname(source_path), app_kind=app_kind)
+    if app_kind == "writer" and str(target_format).lower() == "docx" and str(source_path).lower().endswith(".html"):
+        out_path = _convert_writer_html_to_docx(source_path, os.path.dirname(source_path))
+    else:
+        out_path = _run_soffice_convert(source_path, target_format, os.path.dirname(source_path), app_kind=app_kind)
     if timings is not None:
         timings["sofficeConvertMs"] = round((time.perf_counter() - stage_started) * 1000, 1)
     stage_started = time.perf_counter()

@@ -30518,6 +30518,109 @@ def postprocess_writer_section_metadata(
     return patch_ooxml_zip(docx_bytes, replacements) if replacements else docx_bytes
 
 
+# HTML gộp khoảng trắng: "Nơi nhận:      Lưu" qua LibreOffice còn một dấu cách, ở mọi đoạn của tài liệu chỉ cần sửa một chữ.
+# Trước khi chuyển đổi, các dấu cách sẽ bị gộp đổi thành một ký tự trắng hiếm (LibreOffice không gộp, không tách run), rồi trả
+# lại ngay trên DOCX. Chỉ làm với đoạn đến từ tệp: xuống dòng trong HTML của LibreOffice là dấu cách bị ngắt dòng, còn
+# HTML do ứng dụng dựng thì xuống dòng và thụt đầu chỉ là trình bày mã.
+WRITER_SPACE_MARKS = ("\u2006", "\u2005", "\u2004", "\u205f")
+_WRITER_SOURCE_BLOCK_RE = re.compile(
+    r"(<(p|h[1-6])\b(?=[^>]*\sdata-vno-(?:pfx|untouched|ppr-same)=)[^>]*>)([\s\S]*?)(</\2\s*>)", re.IGNORECASE
+)
+_WRITER_HTML_TOKEN_RE = re.compile(r"<!--[\s\S]*?-->|<[^>]*>|[^<]+")
+
+
+def writer_space_mark(source_html: str) -> str | None:
+    """Ký tự tạm chưa có trong tài liệu; None thì bỏ qua việc giữ khoảng trắng."""
+    return next((mark for mark in WRITER_SPACE_MARKS if mark not in source_html and f"&#{ord(mark)};" not in source_html), None)
+
+
+def mark_writer_spaces(source_html: str, mark: str) -> str:
+    """Đổi các dấu cách mà HTML sẽ gộp hoặc bỏ (liền nhau, đầu đoạn, cuối đoạn) thành `mark`."""
+
+    def block(match: re.Match) -> str:
+        opening, _tag, body, closing = match.groups()
+        if not re.search(r"\s\s|\s<|>\s|^\s|\s$", body):
+            return match.group(0)
+        tokens = _WRITER_HTML_TOKEN_RE.findall(body)
+        # [token, các vị trí, ký tự]; None = <br>. Trong bảng, LibreOffice thụt dòng bằng tab nên "\\n\\t\\t" là một dấu cách bị ngắt dòng.
+        chars: list[list] = []
+        for number, token in enumerate(tokens):
+            if token.startswith("<"):
+                if re.match(r"<br\b", token, re.IGNORECASE):
+                    chars.append(None)
+                elif re.match(r"<(?:img|table|div|svg|math|object|input)\b", token, re.IGNORECASE):
+                    chars.append([number, [], "x"])
+                continue
+            for at, char in enumerate(token):
+                if char == "\t" and at and chars[-1][2] == "\n" and chars[-1][1][-1] == at - 1:
+                    chars[-1][1].append(at)
+                else:
+                    chars.append([number, [at], char])
+        changed: dict[int, dict[int, str]] = {}
+        line: list[list] = []
+
+        def finish(last: bool) -> None:
+            text = line[:]
+            # Xuống dòng sát thẻ mở, sát <br> hoặc sát thẻ đóng là của bộ ghi HTML, không phải nội dung.
+            # Để lại thì sau ký tự tạm nó thành thêm một dấu cách.
+            layout = []
+            if text and text[0][2] == "\n":
+                layout.append(text.pop(0))
+            if last and text and text[-1][2] == "\n":
+                layout.append(text.pop())
+            if not any(char[2] not in " \n" for char in text):
+                return  # đoạn trống: giữ nguyên
+            start = 0
+            while start < len(text):
+                if text[start][2] not in " \n":
+                    start += 1
+                    continue
+                end = start
+                while end < len(text) and text[end][2] in " \n":
+                    end += 1
+                if end - start > 1 or start == 0 or end == len(text):
+                    for number, places, _char in text[start:end]:
+                        changed.setdefault(number, {}).update({**dict.fromkeys(places, ""), places[0]: mark})
+                start = end
+            for number, places, _char in layout:
+                changed.setdefault(number, {}).update(dict.fromkeys(places, ""))
+
+        for char in chars:
+            if char is None:
+                finish(False)
+                line = []
+            else:
+                line.append(char)
+        finish(True)
+        if not changed:
+            return match.group(0)
+        for number, places in changed.items():
+            tokens[number] = "".join(places.get(at, char) for at, char in enumerate(tokens[number]))
+        return opening + "".join(tokens) + closing
+
+    return _WRITER_SOURCE_BLOCK_RE.sub(block, source_html)
+
+
+def unmark_writer_spaces(docx_bytes: bytes, mark: str) -> bytes:
+    """Trả ký tự tạm về dấu cách trong mọi phần chữ của DOCX vừa chuyển đổi."""
+    replacements: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as package:
+        for name in package.namelist():
+            if not name.startswith("word/") or not name.endswith(".xml"):
+                continue
+            xml = package.read(name).decode("utf-8", errors="surrogateescape")
+            if mark not in xml:
+                continue
+            xml = re.sub(
+                r"<w:t(\s[^>]*)?>([^<]*)</w:t>",
+                lambda match: match.group(0) if mark not in match.group(2)
+                else f'<w:t xml:space="preserve">{match.group(2).replace(mark, " ")}</w:t>',
+                xml,
+            )
+            replacements[name] = xml.replace(mark, " ").encode("utf-8", errors="surrogateescape")
+    return patch_ooxml_zip(docx_bytes, replacements) if replacements else docx_bytes
+
+
 def postprocess_created_writer_docx(docx_bytes: bytes, *, source_html: str | None = None) -> bytes:
     """W20 native corrections for Writer documents created from local HTML."""
     if not source_html:
