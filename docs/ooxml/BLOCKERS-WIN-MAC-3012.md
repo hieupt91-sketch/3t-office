@@ -7,9 +7,9 @@ Ráp = ứng dụng gọi `ooxml-engine` cho phần mở, lưu XLSX. LibreOffice
 
 | Việc | Windows | macOS |
 |---|---|---|
-| Bản engine dựng sẵn trên GitHub Actions | có, x64, qua smoke test | có, Apple silicon và Intel; lượt của PR 71 còn chờ máy macOS |
+| Bản engine dựng sẵn trên GitHub Actions | có, x64, qua smoke test | có, Apple silicon và Intel; qua smoke test ở lượt của PR 71 |
 | Ứng dụng tìm và chạy engine | có, ẩn cửa sổ dòng lệnh | có |
-| Chép engine vào gói cài | `build-pilot.ps1 -OoxmlEngineDir` (**NOT RUN** trên Windows) | chưa có bước này |
+| Chép engine vào gói cài | `build-pilot.ps1 -OoxmlEngineDir` (**NOT RUN** trên Windows) | `ports/macos/scripts/install-ooxml-engine.sh`, chạy thử trên macOS ở CI |
 | Mở, sửa, lưu XLSX thật trong ứng dụng | đạt trên Linux, **NOT RUN** trên Windows | đạt trên Linux, **NOT RUN** trên macOS |
 
 ## Cần chủ dự án quyết

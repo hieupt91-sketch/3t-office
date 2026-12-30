@@ -8,10 +8,10 @@ name: Engine binaries (macOS, Windows)
 
 on:
   pull_request:
-    paths: ["ports/ios/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+    paths: ["ports/ios/**", "platform/ooxml/**", "ports/macos/scripts/install-ooxml-engine.sh", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
   push:
     branches: [vn-main]
-    paths: ["ports/ios/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+    paths: ["ports/ios/**", "platform/ooxml/**", "ports/macos/scripts/install-ooxml-engine.sh", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -40,6 +40,11 @@ jobs:
         run: |
           mkdir -p dist && cp "ports/ios/OOXMLKit/$BIN" dist/ooxml-engine
           (cd dist && shasum -a 256 ooxml-engine > ooxml-engine.sha256 && cat ooxml-engine.sha256)
+      - name: Thử đưa engine vào gói ứng dụng
+        run: |
+          APP="$RUNNER_TEMP/Gói thử/app"; mkdir -p "$APP"; touch "$APP/main.py"
+          ports/macos/scripts/install-ooxml-engine.sh --engine dist/ooxml-engine --app-root "$APP"
+          "$APP/bin/ooxml-engine" < /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: ooxml-engine-macos-universal

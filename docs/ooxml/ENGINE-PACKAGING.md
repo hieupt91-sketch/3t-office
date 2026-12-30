@@ -45,6 +45,8 @@ Smoke phát hiện nhanh: thiếu DLL/runtime, sai kiến trúc, lỗi mã hóa 
   `app\bin\ooxml-engine`, tự loại ba DLL CRT nói trên rồi chạy smoke test trên bản đã chép. Bỏ trống tham số thì gói như
   cũ, không có engine. Script chưa chạy thử trên Windows (**NOT RUN**). Engine khởi động ẩn cửa sổ console; thiếu DLL thì
   thoát êm và app dùng LibreOffice.
-- macOS: vỏ `.app` hiện mới là bản phát triển, chưa có gói phát hành để chép engine vào. Khi chạy từ Xcode, đặt binary vào
-  `bin/ooxml-engine` ở gốc repo hoặc đặt `OOXML_ENGINE_PATH`.
+- **macOS (31/12/2026):** `ports/macos/scripts/install-ooxml-engine.sh --engine <ooxml-engine từ artifact> --app-root
+  <Versions/<phiên bản>/app>` kiểm mã băm, kiểm đủ hai kiến trúc, chạy smoke test rồi mới đặt vào `bin/ooxml-engine`. Engine hỏng
+  thì bản đang có giữ nguyên. CI chạy script này trên macOS thật ở mỗi lượt. Khi chạy từ Xcode, `--app-root` là gốc kho.
+  Gói `.pkg` phải ký lại engine cùng ứng dụng khi có tài khoản Apple.
 - Bộ đối chiếu Microsoft Office cho Mac (`tests/macos/oracle/engine_office_check.sh`) vẫn chặn ở quyền Automation (-1712); Windows chưa cho COM (#11). Chưa có kiểm bằng Office thật ở cả hai nền tảng.
