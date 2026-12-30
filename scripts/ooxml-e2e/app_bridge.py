@@ -11,7 +11,9 @@ qua LibreOffice và ooxml-engine thật trên máy này. Chỉ nghe ở 127.0.0.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
+import os
 import sys
 import traceback
 import types
@@ -46,6 +48,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=9190)
     options = parser.parse_args()
 
+    if os.environ.get("CI"):
+        faulthandler.dump_traceback_later(50, repeat=True)  # kẹt ở đâu thì nhật ký CI có ngăn xếp của mọi luồng
     install_fake_webview()
     sys.path.insert(0, str(ROOT))
     import main as app
@@ -58,6 +62,8 @@ def main() -> int:
         def do_POST(self):
             name = self.path.removeprefix("/__api/")
             args = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"[]")
+            if os.environ.get("CI"):
+                print(f"[api] {name}", file=sys.stderr, flush=True)
             try:
                 if name == "__queue_dialog":
                     dialog_answers.extend(args)
@@ -69,6 +75,8 @@ def main() -> int:
             except Exception as exc:  # trả lỗi về trang như pywebview
                 traceback.print_exc()
                 body = {"error": f"{type(exc).__name__}: {exc}"}
+            if os.environ.get("CI"):
+                print(f"[api] xong {name}", file=sys.stderr, flush=True)
             data = json.dumps(body, ensure_ascii=False, default=str).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
