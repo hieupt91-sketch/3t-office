@@ -22589,7 +22589,14 @@ def _collect_header_footer_dependencies(
             if data is None:
                 return attrs
             dep_folder, _, dep_base = source_name.rpartition("/")
-            new_name = f"{dep_folder}/vnohf_{dep_base}" if dep_folder else f"vnohf_{dep_base}"
+            # Lưu lần sau nguồn đã mang tiền tố: không cộng dồn thành vnohf_vnohf_… mỗi lần lưu.
+            clean_base = re.sub(r"^(?:vnohf_)+", "", dep_base) or dep_base
+            stem, dot, suffix = clean_base.rpartition(".")
+            serial = 1
+            new_name = posixpath.join(dep_folder, f"vnohf_{clean_base}")
+            while extra.get(new_name, data) != data:
+                serial += 1
+                new_name = posixpath.join(dep_folder, f"vnohf_{stem}_{serial}{dot}{suffix}" if dot else f"vnohf_{clean_base}_{serial}")
             if new_name not in existing_entries or new_name in extra:
                 extra[new_name] = data
             extension = dep_base.rsplit(".", 1)[-1].lower() if "." in dep_base else ""
@@ -22601,6 +22608,25 @@ def _collect_header_footer_dependencies(
         new_rels_xml = re.sub(r"<Relationship\b[^>]*?/?>", _copy_target, rels_xml)
         extra[rels_name] = new_rels_xml.encode("utf-8")
     return extra, extensions
+
+
+def _replaced_header_footer_media(docx_bytes: bytes, replacements: dict[str, bytes]) -> set[str]:
+    """Ảnh mà bản chuyển đổi gắn vào đầu/chân trang đã bị phần gốc thay thế: trả tên để bỏ, không thì logo nằm hai bản trong tệp."""
+    def media_of(name: str, payload: bytes) -> set[str]:
+        folder = name.rsplit("/_rels/", 1)[0]
+        return {
+            posixpath.normpath(posixpath.join(folder, target))
+            for target in re.findall(r'\bTarget\s*=\s*["\']([^"\']+)["\']', payload.decode("utf-8", errors="replace"))
+            if "media/" in target and "://" not in target
+        }
+
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as package:
+        rels = {name: package.read(name) for name in package.namelist() if name.startswith("word/_rels/")}
+    replaced = [name for name in rels if name in replacements and re.fullmatch(r"word/_rels/(?:header|footer)\d+\.xml\.rels", name)]
+    stale = set().union(*(media_of(name, rels[name]) for name in replaced)) if replaced else set()
+    rels.update({name: payload for name, payload in replacements.items() if name.startswith("word/_rels/") and payload})
+    kept = set().union(*(media_of(name, payload) for name, payload in rels.items())) if rels else set()
+    return stale - kept - set(replacements)
 
 
 def _max_rels_rid(rels_xml: str) -> int:
@@ -27238,6 +27264,7 @@ def postprocess_writer_docx(
         existing_entries,
     )
     replacements.update(hf_dependencies)
+    obsolete_header_footer_media = _replaced_header_footer_media(docx_bytes, replacements)
 
     replacements.update(anchor_media)
 
@@ -27402,7 +27429,7 @@ def postprocess_writer_docx(
         for item in zin.infolist():
             if item.is_dir() or not item.filename or item.filename.endswith("/"):
                 continue
-            if item.filename in obsolete_anchor_media:
+            if item.filename in obsolete_anchor_media or item.filename in obsolete_header_footer_media:
                 continue
             if item.filename in replacements:
                 data = replacements[item.filename]

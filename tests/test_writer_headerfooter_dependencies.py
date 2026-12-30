@@ -64,6 +64,20 @@ class HeaderFooterDependencies(unittest.TestCase):
             self.assertIn('Extension="jpeg"', ct)
             self.assertEqual(ct.count('PartName="/word/header1.xml"'), 1)
 
+    def test_media_prefix_does_not_pile_up_and_replaced_copy_is_dropped(self):
+        rel = lambda target: ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" '
+                              f'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{target}"/></Relationships>').encode()
+        source = _docx({"word/header1.xml": "<w:hdr/>", "word/_rels/header1.xml.rels": rel("media/vnohf_vnohf_image1.png"), "word/media/vnohf_vnohf_image1.png": b"logo",
+                        "word/header2.xml": "<w:hdr/>", "word/_rels/header2.xml.rels": rel("media/image1.png"), "word/media/image1.png": b"khac"})
+        extra, _extensions = patcher._collect_header_footer_dependencies(source, ["word/header1.xml", "word/header2.xml"], set())
+        self.assertEqual(extra["word/media/vnohf_image1.png"], b"logo")
+        self.assertEqual(extra["word/media/vnohf_image1_2.png"], b"khac")
+        self.assertIn(b"media/vnohf_image1_2.png", extra["word/_rels/header2.xml.rels"])
+
+        converted = _docx({"word/_rels/header1.xml.rels": rel("media/image7.png"), "word/media/image7.png": b"logo",
+                           "word/_rels/document.xml.rels": rel("media/image8.png"), "word/media/image8.png": b"than"})
+        self.assertEqual(patcher._replaced_header_footer_media(converted, extra), {"word/media/image7.png"})
+
     def test_source_theme_replaces_libreoffice_theme(self):
         """HDLD.docx: untouched runs keep w:asciiTheme=majorHAnsi; LibreOffice's theme says Arial,
         the original says Calibri Light -> dotted lines wrapped, 5 -> 6 pages in Word."""

@@ -4457,6 +4457,7 @@ export class WriterAdapter {
       if (extracted && extracted.sections && extracted.sections.length > 0) {
         sectionPageSetups = extracted.sectionPageSetups;
         sectionHeadersFooters = extracted.sectionHeadersFooters;
+        this._showRichZones(sectionHeadersFooters, { header, footer }, { header: ooxmlHeaders, footer: ooxmlFooters });
 
         if (!/<div\b[^>]*class=["'][^"']*\bvno-section-break\b/i.test(html)) {
           // Match paragraphs first. The old expression started at any earlier
@@ -13214,6 +13215,26 @@ export class WriterAdapter {
     const labelText = labels[type] || type;
     const text = caption || `········································ Ngắt mục (${labelText}) ········································`;
     return `<div class="vno-section-break" data-vno-section-break="${type}" data-vno-section-id="${id}" role="separator" tabindex="0" aria-label="${this._escapeHtml("Ngắt mục (" + labelText + ")")}" contenteditable="false" style="${breakStyle}border-top:1px dotted #7c3aed;border-bottom:1px dotted #7c3aed;margin:16px 0;padding:4px 0;text-align:center;color:#6d28d9;font-size:11px;user-select:none;cursor:pointer">${text}</div>`;
+  }
+
+  /**
+   * Đầu/chân trang có logo hoặc bảng: bản đọc từ OOXML chỉ có chữ, nên hiện bản HTML của LibreOffice (đủ ảnh, bảng) khi
+   * chữ hai bản trùng khít. Chữ trùng thì lúc lưu phần gốc trong tệp vẫn được giữ nguyên.
+   */
+  _showRichZones(sectionHeadersFooters, zones, parts) {
+    const text = value => String(value || "")
+      .replace(/<span\b[^>]*data-vno-field=[^>]*>[\s\S]*?<\/span>/gi, "\ue000").replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;|&#160;/gi, " ").replace(/&quot;/gi, '"').replace(/&(?:apos|#39);/gi, "'").replace(/\s+/g, "");
+    for (const kind of ["header", "footer"]) {
+      const rich = zones[kind];
+      if (!rich || !/<(?:img|table)\b/i.test(rich)) continue;
+      if (!Object.values(parts[kind] || {}).some(xml => /<w:(?:drawing|pict|tbl)\b/i.test(xml))) continue;
+      for (const zone of Object.values(sectionHeadersFooters)) {
+        if (text(zone[kind]) !== text(rich)) continue;
+        zone[kind] = rich;
+        zone[`${kind}s`] = { ...(zone[`${kind}s`] || {}), default: rich };
+      }
+    }
   }
 
   /** Dừng tab của đoạn đầu/chân trang (đoạn, rồi kiểu của đoạn): "8.255:c:n;16.51:r:n". */

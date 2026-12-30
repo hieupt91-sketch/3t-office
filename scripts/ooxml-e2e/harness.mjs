@@ -48,6 +48,9 @@ export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.r
   await page.evaluate(() => window.dispatchEvent(new Event("pywebviewready")));
   await connected;
   progress("giao diện đã nối");
+  // Lưu/mở lỗi thì ứng dụng hiện hộp thoại chờ bấm: không có hạn giờ thì bài kiểm treo câm thay vì báo lỗi.
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = (...args) => withTimeout({ page: { evaluate } }, evaluate(...args), 180000, "chạy lệnh trong ứng dụng", () => errorText.slice(-1500));
   return {
     page, errors,
     queueDialog: (...answers) => page.evaluate(list => fetch("/__api/__queue_dialog", { method: "POST", body: JSON.stringify(list) }).then(() => true), answers),
@@ -69,12 +72,12 @@ export async function openFile(session, file, timeoutMs = 60000) {
 }
 
 /** Hộp thoại chờ bấm sẽ treo mãi; báo ra chữ đang hiện thay vì treo theo. */
-export async function withTimeout(session, work, timeoutMs, label) {
+export async function withTimeout(session, work, timeoutMs, label, details = () => "") {
   let timer;
   const late = new Promise((_resolve, reject) => {
     timer = setTimeout(async () => {
       const text = await session.page.evaluate(() => document.body.innerText.slice(-300)).catch(() => "");
-      reject(new Error(`Quá ${timeoutMs} ms khi ${label}. Trên màn hình: ${text}`));
+      reject(new Error(`Quá ${timeoutMs} ms khi ${label}. Trên màn hình: ${text} ${details()}`));
     }, timeoutMs);
   });
   try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
