@@ -570,5 +570,15 @@ export async function runWriterFloatingImageImportTests() {
     check(full.fill === "#FFF2CC" && full.stroke === "#C00000", `Declared colours lost: ${JSON.stringify(full)}`);
   });
 
+  test("Picture in front of text keeps its column offset when LibreOffice drops it", () => {
+    const xml = '<w:body><w:p><wp:anchor><wp:positionH relativeFrom="column"><wp:posOffset>1440000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>360000</wp:posOffset></wp:positionV><wp:extent cx="720000" cy="360000"/>WRAP<wp:docPr id="1" name="Ảnh 1"/><pic:pic/></wp:anchor></w:p></w:body>';
+    const html = '<p><img src="x" name="Ảnh 1" align="left" width="76" height="38" border="0"/>Chữ</p>';
+    const open = (wrap) => new WriterAdapter(null)._preserveImportedFloatingFrames(html, xml.replace("WRAP", wrap), { margins: { left: 30, top: 20 } });
+    const free = open("<wp:wrapNone/>");
+    check(/data-vno-float="image"[^>]*style="position:absolute;left:4cm;top:1cm;width:2cm;height:1cm;/.test(free), `Offset lost: ${free}`);
+    check(!/align=/.test(free), `Alignment hint must go: ${free}`);
+    check(open('<wp:wrapSquare wrapText="bothSides"/>') === html, "Text must keep flowing around a square-wrapped picture");
+  });
+
   return results;
 }

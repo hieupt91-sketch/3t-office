@@ -8125,7 +8125,7 @@ export class WriterAdapter {
     // khung <span id="FrameN"> không có vị trí. Ghép khung với đúng neo gốc theo chữ, nếu không khung nằm ở góc
     // (0,0) của đoạn và che mất chữ trong đoạn.
     const boxAnchorBySpan = new Map();
-    const layoutGaps = [];
+    const layoutGaps = []; // các đoạn HTML thay ngay lúc mở: khoảng trắng dàn trang và ảnh neo theo cột
     const boxAnchorByImage = new Map();
     const pairedAnchors = new Set();
     const dropFrames = (part) => decodeAttr(part.replace(/<span\b[^>]*\bid="Frame[^>]*>[\s\S]*?<\/p>\s*<\/span>/gi, "").replace(/<[^>]*>/g, "")).replace(/\s+/g, " ");
@@ -8173,7 +8173,19 @@ export class WriterAdapter {
     });
     for (const bare of src.matchAll(/<img\b[^>]*\bname="([^"]*)"[^>]*>/gi)) {
       const at = anchorsByName.get(decodeAttr(bare[1]));
-      if (at >= 0 && !anchors[at].sourceGroup) pairedAnchors.add(at);
+      if (!(at >= 0) || anchors[at].sourceGroup) continue;
+      pairedAnchors.add(at);
+      // Ảnh nằm trên hoặc dưới chữ, vị trí theo cột: LibreOffice xuất <img align=left> không kèm vị trí, ảnh rơi về đầu đoạn.
+      const meta = anchors[at];
+      if (insideSpan(bare.index) || meta.wrap !== "wrapNone" || meta.leftCm == null || meta.topCm == null
+        || !meta.widthCm || !meta.heightCm || String(meta.relativeH).toLowerCase() !== "column") continue;
+      const top = String(meta.relativeV).toLowerCase() === "margin" ? meta.topCm + marginTopCm : meta.topCm;
+      const picture = bare[0].replace(/\s(?:align|hspace|vspace)=["']?[^"'\s>]*["']?/gi, "").replace(/\s*\/?>$/, ` style="width:${meta.widthCm}cm;height:${meta.heightCm}cm;display:block;">`);
+      layoutGaps.push({
+        start: bare.index,
+        end: bare.index + bare[0].length,
+        value: `<span data-vno-float="image" data-vno-source-group="0" data-vno-left="${meta.leftCm}" data-vno-top="${meta.topCm}" data-vno-width="${meta.widthCm}" data-vno-height="${meta.heightCm}" data-vno-relative-h="${meta.relativeH}" data-vno-relative-v="${meta.relativeV}" data-vno-wrap="${meta.wrap}" data-vno-behind="${meta.behindDoc ? "1" : "0"}" style="position:absolute;left:${meta.leftCm}cm;top:${top}cm;width:${meta.widthCm}cm;height:${meta.heightCm}cm;z-index:${meta.behindDoc ? 0 : 1};">${picture}</span>`
+      });
     }
     const nextAnchorIndex = () => {
       while (pairedAnchors.has(anchorIndex)) anchorIndex++;
