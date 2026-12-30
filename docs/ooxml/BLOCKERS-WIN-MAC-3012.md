@@ -10,7 +10,13 @@ Ráp = ứng dụng gọi `ooxml-engine` cho phần mở, lưu XLSX. LibreOffice
 | Bản engine dựng sẵn trên GitHub Actions | có, x64, qua smoke test | có, Apple silicon và Intel; qua smoke test ở lượt của PR 71 |
 | Ứng dụng tìm và chạy engine | có, ẩn cửa sổ dòng lệnh | có |
 | Chép engine vào gói cài | `build-pilot.ps1 -OoxmlEngineDir` (**NOT RUN** trên Windows) | `ports/macos/scripts/install-ooxml-engine.sh`, chạy thử trên macOS ở CI |
-| Mở, sửa, lưu XLSX thật trong ứng dụng | đạt trên Linux, **NOT RUN** trên Windows | **PASS** trên Linux và macOS 15 (GitHub, 47b87ae6): 24/24 bài sửa và lưu, 50/50 tệp ngẫu nhiên đúng từng ô |
+| Mở, sửa, lưu XLSX thật trong ứng dụng | **PASS** trên máy Windows của GitHub (36ac328a): 24/24 bài sửa và lưu, 50/50 tệp ngẫu nhiên đúng từng ô, 12/12 PPTX | **PASS** trên Linux và macOS 15 (GitHub, 47b87ae6): 24/24 bài sửa và lưu, 50/50 tệp ngẫu nhiên đúng từng ô |
+
+## Lỗi riêng của Windows đã gặp và đã sửa
+
+Lưu đè lên tệp đang mở báo "Access is denied", **kể cả khi tắt engine**. Tiến trình LibreOffice chạy sẵn còn giữ tệp nguồn
+sau khi chuyển đổi (đo bằng Restart Manager), Windows không cho thay tệp đang bị giữ. Nay trên Windows LibreOffice đọc một
+bản sao tạm (`soffice_uno_worker.py`), bản sao được dọn sau khi dùng. Linux và macOS không đổi.
 
 ## Cần chủ dự án quyết
 

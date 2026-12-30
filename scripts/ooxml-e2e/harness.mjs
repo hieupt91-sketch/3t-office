@@ -13,9 +13,10 @@ export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.r
   let errorText = "";
   child.stderr.on("data", data => { errorText = (errorText + data).slice(-12000); if (log) process.stderr.write(data); });
   await new Promise((resolve, reject) => {
-    setTimeout(() => { child.kill(); reject(new Error(`app_bridge chưa sẵn sàng sau 120 giây. ${errorText}`)); }, 120000).unref();
-    child.stdout.on("data", data => { if (String(data).includes("READY")) resolve(); });
-    child.on("exit", code => reject(new Error(`app_bridge thoát với mã ${code}. ${errorText}`)));
+    // Phải hủy khi đã sẵn sàng, nếu không cầu nối bị tắt ở giây 120 giữa lúc đang thử.
+    const giveUp = setTimeout(() => { child.kill(); reject(new Error(`app_bridge chưa sẵn sàng sau 120 giây. ${errorText}`)); }, 120000);
+    child.stdout.on("data", data => { if (String(data).includes("READY")) { clearTimeout(giveUp); resolve(); } });
+    child.on("exit", code => { clearTimeout(giveUp); reject(new Error(`app_bridge thoát với mã ${code}. ${errorText}`)); });
   });
   let stopping = false;
   child.on("exit", (code, signal) => { if (!stopping) console.log(`[cầu nối] thoát giữa chừng, mã ${code}, tín hiệu ${signal}\n${errorText}`); });
