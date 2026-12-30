@@ -4142,25 +4142,37 @@ export class WriterAdapter {
    */
   _normalizeImportedFontMetrics(root) {
     if (!root || typeof window === "undefined" || typeof window.getComputedStyle !== "function" || !root.querySelectorAll) return;
+    // LibreOffice bỏ phần lẻ của cỡ chữ px khi đọc HTML (14,6667px = 11pt bị lưu thành 10,5pt): ghi bằng pt.
+    const asPoints = size => /px$/.test(size) ? `${Math.round(Number.parseFloat(size) * 75) / 100}pt` : size;
     const blocks = Array.from(root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, td, th"));
     for (const block of blocks) {
       if (block.closest?.("[data-vno-float]")) continue;
       let firstRun = null;
       let directText = false;
       const textRuns = [];
+      const spaceRuns = [];
       const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) {
-        if (!node.textContent.trim()) continue;
+        if (!node.textContent.trim()) {
+          // Dấu cách đứng riêng trong run không quyết định font khối, nhưng cũng phải giữ font của nó.
+          if (node.parentElement && node.parentElement !== block && !node.parentElement.closest?.("[data-vno-float]")) {
+            const { fontSize, fontFamily } = window.getComputedStyle(node.parentElement);
+            spaceRuns.push({ element: node.parentElement, computed: { fontSize, fontFamily } });
+          }
+          continue;
+        }
         if (node.parentElement.closest("[data-vno-float]")) continue;
         if (node.parentElement === block) { directText = true; break; }
         if (!firstRun) firstRun = node.parentElement;
-        textRuns.push({ node, element: node.parentElement, computed: window.getComputedStyle(node.parentElement) });
+        // Chụp giá trị ngay: getComputedStyle là đối tượng sống, đổi font khối xong đọc lại sẽ ra số khác.
+        const { fontSize, fontFamily } = window.getComputedStyle(node.parentElement);
+        textRuns.push({ node, element: node.parentElement, computed: { fontSize, fontFamily } });
       }
       if (!directText && firstRun) {
         const rcs = textRuns[0].computed;
         const bcs = window.getComputedStyle(block);
-        if (rcs.fontSize !== bcs.fontSize) block.style.fontSize = rcs.fontSize;
+        if (rcs.fontSize !== bcs.fontSize) block.style.fontSize = asPoints(rcs.fontSize);
         if (rcs.fontFamily !== bcs.fontFamily) block.style.fontFamily = rcs.fontFamily;
 
         // W12d: một inline wrapper không có text trực tiếp vẫn tạo inline strut theo font của chính nó.
@@ -4184,8 +4196,16 @@ export class WriterAdapter {
           const hasDirectText = Array.from(wrapper.childNodes || []).some(child => child.nodeType === 3 && child.textContent.trim());
           if (hasDirectText) continue;
           const wcs = window.getComputedStyle(wrapper);
-          if (runStyle.fontSize && runStyle.fontSize !== wcs.fontSize) wrapper.style.fontSize = runStyle.fontSize;
+          if (runStyle.fontSize && runStyle.fontSize !== wcs.fontSize) wrapper.style.fontSize = asPoints(runStyle.fontSize);
           if (runStyle.fontFamily && runStyle.fontFamily !== wcs.fontFamily) wrapper.style.fontFamily = runStyle.fontFamily;
+        }
+
+        // Run không khai font/cỡ riêng đang thừa kế từ khối: đổi font khối thì nó đổi theo (hiện sai và lưu sai).
+        // Ghim lại đúng font/cỡ ban đầu của nó.
+        for (const { element, computed } of [...textRuns, ...spaceRuns]) {
+          const now = window.getComputedStyle(element);
+          if (computed.fontSize && now.fontSize !== computed.fontSize) element.style.fontSize = asPoints(computed.fontSize);
+          if (computed.fontFamily && now.fontFamily !== computed.fontFamily) element.style.fontFamily = computed.fontFamily;
         }
       }
     }
