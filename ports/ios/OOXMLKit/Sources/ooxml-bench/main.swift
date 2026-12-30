@@ -98,6 +98,16 @@ func formulaScale(rows n: Int, shape: String) {
             cells[CellReference(column: 3, row: r)] = FormulaCellInput(formula: "SUM(B\(max(1, r - 9)):B\(r))")
         } else if shape == "chain" && r > 1 {
             cells[CellReference(column: 3, row: r)] = FormulaCellInput(formula: "C\(r - 1)+B\(r)")
+        } else if shape == "business" {
+            // Bảng kê thường gặp: tra danh mục, điều kiện, cộng theo mã, đếm theo mã.
+            let k = (r * 7) % 200 + 1
+            let row = ["VLOOKUP(\(k),$A$1:$B$200,2,FALSE)", "IF(C\(r)>100,ROUND(C\(r)*1.1,0),0)",
+                       "SUMIF($A$1:$A$500,\(k),$B$1:$B$500)", "INDEX($B$1:$B$200,MATCH(\(k),$A$1:$A$200,0))", "COUNTIF(A:A,A\(r))"]
+            for (i, f) in row.enumerated() { cells[CellReference(column: 3 + (i == 0 ? 0 : i + 1), row: r)] = FormulaCellInput(formula: f) }
+        } else if shape == "ledger" {
+            // Sổ kế toán: mỗi dòng tổng hợp theo mã trên TOÀN CỘT.
+            let row = ["SUMIF(A:A,A\(r),B:B)", "SUMIFS(B:B,A:A,A\(r),B:B,\">0\")", "VLOOKUP(A\(r),A:B,2,0)", "IFERROR(INDEX(B:B,MATCH(A\(r),A:A,0)),0)"]
+            for (i, f) in row.enumerated() { cells[CellReference(column: 5 + i, row: r)] = FormulaCellInput(formula: f) }
         }
     }
     cells[CellReference(column: 4, row: 1)] = FormulaCellInput(formula: "SUM(B1:B\(n))")

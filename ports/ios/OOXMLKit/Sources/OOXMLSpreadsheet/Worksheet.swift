@@ -220,6 +220,7 @@ public enum SpreadsheetError: Error, Equatable, CustomStringConvertible {
     case cannotDeleteLastVisibleSheet
     case invalidRowOperation(String)
     case invalidSetting(String)
+    case invalidDefinedName(String)
 
     public var description: String {
         switch self {
@@ -235,6 +236,7 @@ public enum SpreadsheetError: Error, Equatable, CustomStringConvertible {
         case .cannotDeleteLastVisibleSheet: return "Sổ tính phải còn ít nhất một sheet hiển thị"
         case .invalidRowOperation(let m): return "Không chèn/xóa hàng được: \(m)"
         case .invalidSetting(let m): return "Thiết lập bảng tính không hợp lệ: \(m)"
+        case .invalidDefinedName(let m): return "Tên định nghĩa không hợp lệ: \(m)"
         }
     }
 }
@@ -343,6 +345,25 @@ public final class Worksheet {
     /// Mọi ô có trong tệp, theo thứ tự hàng rồi cột.
     public var cells: [Cell] {
         cellElements.keys.sorted().compactMap(cell)
+    }
+
+    /// Các ô có nội dung (giá trị hoặc công thức), theo thứ tự hàng rồi cột.
+    /// Ô trống chỉ mang định dạng (`s` khác 0 nhưng không có `<f>`, `<v>`, `<is>`)
+    /// bị bỏ qua TRƯỚC khi giải mã — đường tính lại (`FormulaEngine(workbook:)`)
+    /// khỏi trả giá giải mã hàng triệu ô rỗng (lan01: ~2,7 triệu ô, #11 mục 3).
+    /// `cells` vẫn trả đủ mọi ô trong tệp, kể cả ô chỉ-có-định-dạng.
+    public var contentCells: [Cell] {
+        cellElements.keys.sorted().compactMap { ref in
+            guard let c = cellElements[ref], Self.hasContent(c) else { return nil }
+            return makeCell(ref, c)
+        }
+    }
+
+    /// Ô có nội dung để tính lại: có `<f>` (công thức, kể cả chia sẻ/mảng),
+    /// `<v>` (giá trị đã lưu — kể cả chuỗi rỗng dạng `str`, khác ô trống),
+    /// hoặc `<is>` (chuỗi nội tuyến). Ô chỉ có `s` hay thuộc tính khác thì không.
+    static func hasContent(_ c: XElement) -> Bool {
+        c.firstChild(NS.s, "f") != nil || c.firstChild(NS.s, "v") != nil || c.firstChild(NS.s, "is") != nil
     }
 
     /// Vùng thực sự có ô.
@@ -919,6 +940,12 @@ public final class Worksheet {
         workbook.package.markModified(part)
     }
 
+    /// Các hàng đang ẩn tay (thuộc tính `hidden="1"`) — M7 lát 72
+    /// (SUBTOTAL 101–111 / AGGREGATE bỏ hàng ẩn, qua `FormulaEngine(workbook:)`).
+    public var hiddenRows: [Int] {
+        rows.filter { $0.value.attribute("hidden") == "1" }.map { $0.key }.sorted()
+    }
+
     /// Thiết lập sáu lề, hướng giấy và mã khổ giấy cho trang in.
     /// Lề tính bằng inch; chiều cao hàng in không bị thay đổi.
     /// Lưu workbook để ghi cấu hình trang vào tệp XLSX.
@@ -1021,7 +1048,7 @@ public final class Worksheet {
     public func setFormula(_ formula: String, at a1: String, cachedValue: CellValue = .empty) throws {
         let ref = try parse(a1)
         try prepareForEdit(ref)
-        let text = formula.hasPrefix("=") ? String(formula.dropFirst()) : formula
+        let text = FormulaRewriter.fileText(of: formula)
         let c = cellElement(ref)
         try write(cachedValue, formula: text, into: c)
         workbook.invalidateCalcChain()

@@ -76,7 +76,7 @@ public final class SheetPatcher {
     public func setFormula(_ formula: String, cachedValue: CellValue = .empty, at ref: CellReference) throws {
         guard !committed else { throw SheetPatchError.alreadyCommitted }
         if case .string(let s) = cachedValue, s.count > 32_767 { throw SpreadsheetError.stringTooLong(s.count) }
-        let text = formula.hasPrefix("=") ? String(formula.dropFirst()) : formula
+        let text = FormulaRewriter.fileText(of: formula)
         edits[ref, default: CellEdit()].content = .formula(text, cached: cachedValue)
     }
 

@@ -35,6 +35,7 @@ public final class SheetRowReader {
     private(set) var hasImplicitRowNumbers = false
     private var sharedMasters: [String: (ref: CellReference, formula: String)]?
     private var boundsCache: (lastRow: Int, lastColumn: Int)?
+    private var usedBoundsCache: (firstRow: Int, firstColumn: Int, lastRow: Int, lastColumn: Int)?
 
     init(workbook: Workbook, part: PartName) throws {
         self.workbook = workbook
@@ -156,10 +157,104 @@ public final class SheetRowReader {
         try cells(inRows: ref.row...ref.row, columns: ref.column...ref.column).first
     }
 
+    /// Mọi ô CÓ NỘI DUNG của sheet (có `<f>`, `<v>` hoặc `<is>`), theo thứ tự trong tệp — tương đương
+    /// `Worksheet.contentCells` nhưng không dựng DOM cả sheet (M7 lát 302, #11 mục 3: đường tính lại
+    /// `FormulaEngine(workbook:)` khỏi trả giá parse DOM 1,59 s/100k ô chỉ-có-định-dạng ở lát 300).
+    /// Ô chỉ-có-định-dạng được bỏ TRƯỚC khi giải mã: byte đã bỏ các `<c …/>` tự đóng (không bao giờ có
+    /// con), rồi sau parse vẫn lọc lại bằng đúng `Worksheet.hasContent` nên ngữ nghĩa khớp đường DOM
+    /// kể cả ô `<c …></c>` rỗng đôi hay `<c>` lạ. Hàng cấu trúc lạ hoặc ô thiếu `r` thì đọc đủ bằng
+    /// đường DOM đúng hàng đó (như `contentBounds()`).
+    public func contentCells() throws -> [Cell] {
+        guard !rowStarts.isEmpty else { return [] }
+        var out: [Cell] = []
+        for run in indexRuns(for: 1...lastRowNumber) {
+            try decode(run, columns: nil, contentOnly: true, into: &out)
+        }
+        return out
+    }
+
+    /// Các công thức mảng (CSE) đọc được từ tệp: vùng + ô chủ + văn bản công thức của ô chủ — tương
+    /// đương `Worksheet.arrayFormulas` nhưng không dựng DOM cả sheet (M7 lát 302). Quét byte tìm
+    /// `<f t="array"` / `t="dataTable"` rồi chỉ parse những hàng chứa chúng, nên ô chủ có `<f>` rỗng
+    /// (không có văn bản) vẫn bị bỏ như đường DOM.
+    public func arrayFormulas() throws -> [(range: CellRange, master: CellReference, formula: String)] {
+        var masterRows = Set<Int>()
+        let starts = rowStarts
+        let end = sheetDataEnd
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let b = raw.bindMemory(to: UInt8.self)
+            guard let first = starts.first else { return }
+            for needle in [Array("t=\"array\"".utf8), Array("t='array'".utf8),
+                           Array("t=\"dataTable\"".utf8), Array("t='dataTable'".utf8)] {
+                var pos = first
+                while let hit = SheetRowReader.find(needle, in: b, from: pos, to: end, boundaryAfter: false) {
+                    pos = hit + needle.count
+                    var lo = 0, hi = starts.count
+                    while lo < hi {
+                        let mid = (lo + hi) / 2
+                        if starts[mid] <= hit { lo = mid + 1 } else { hi = mid }
+                    }
+                    if lo > 0 { masterRows.insert(lo - 1) }
+                }
+            }
+        }
+        var out: [(range: CellRange, master: CellReference, formula: String)] = []
+        for index in masterRows.sorted() {
+            let parsed = try parse(index..<(index + 1))
+            defer { withExtendedLifetime(parsed.document) {} }
+            guard let row = parsed.rows.first else { continue }
+            let r = rowNumbers[index]
+            var nextCol = 1
+            for c in row.children(NS.s, "c") {
+                let ref: CellReference
+                if let s = c.attribute("r"), let v = CellReference(s) { ref = v } else { ref = CellReference(column: nextCol, row: r) }
+                nextCol = ref.column + 1
+                guard let f = c.firstChild(NS.s, "f"),
+                      f.attribute("t") == "array" || f.attribute("t") == "dataTable",
+                      let rs = f.attribute("ref"), let range = CellRange(rs),
+                      !f.textContent.isEmpty else { continue }
+                out.append((range, ref, f.textContent))
+            }
+        }
+        return out
+    }
+
+    /// Các hàng đang ẩn tay (thuộc tính `hidden="1"`) — tương đương `Worksheet.hiddenRows` nhưng
+    /// quét byte thẻ mở từng `<row>` thay vì dựng DOM cả sheet (M7 lát 302).
+    public func hiddenRows() throws -> [Int] {
+        var out: [Int] = []
+        let ok = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+            let b = raw.bindMemory(to: UInt8.self)
+            for i in 0..<rowStarts.count {
+                let rs = rowStarts[i]
+                let re = i + 1 < rowStarts.count ? rowStarts[i + 1] : sheetDataEnd
+                guard let te = SheetRowReader.tagEnd(in: b, from: rs, to: re) else { return false }
+                for needle in [Array("hidden=\"1\"".utf8), Array("hidden='1'".utf8)] {
+                    if SheetRowReader.find(needle, in: b, from: rs, to: te + 1, boundaryAfter: false) != nil {
+                        out.append(rowNumbers[i])
+                        break
+                    }
+                }
+            }
+            return true
+        }
+        guard ok else { throw PackageError.invalidPart(part, "không đọc được thẻ <row>") }
+        return out.sorted()
+    }
+
+    /// Id quan hệ (`r:id`) của các `<tablePart>` trong `<tableParts>` — để `FormulaEngine(workbook:)`
+    /// nạp bảng mà không cần DOM của sheet (M7 lát 302). Parse phần đầu + đuôi của sheet như `layout()`.
+    public func tablePartIds() throws -> [String] {
+        let doc = try headTailDocument()
+        return doc.root.firstChild(NS.s, "tableParts")?.children(NS.s, "tablePart").compactMap {
+            $0.attribute("id", in: NS.r)
+        } ?? []
+    }
+
     private func cells(inRows rows: ClosedRange<Int>, columns: ClosedRange<Int>?) throws -> [Cell] {
         var out: [Cell] = []
         for run in indexRuns(for: rows) {
-            try decode(run, columns: columns, into: &out)
+            try decode(run, columns: columns, contentOnly: false, into: &out)
         }
         return out
     }
@@ -347,6 +442,57 @@ public final class SheetRowReader {
         return (lastRow, lastColumn)
     }
 
+    /// Hàng và cột ĐẦU/CUỐI của MỌI ô trong tệp (kể cả ô chỉ-có-định-dạng) — hộp bao
+    /// của `Worksheet.usedRange` theo đường DOM, nhưng tính bằng một lượt quét byte
+    /// (không dựng DOM). M7 lát 301: `sheet.read` toàn trang dùng số này cho `used`
+    /// mà không trả giá parse DOM cả sheet. Trả nil nếu sheet không có ô nào.
+    /// Hàng cấu trúc lạ hoặc ô thiếu `r` thì đọc đủ bằng DOM đúng hàng đó (như
+    /// `contentBounds()`); ô không `r` lấy cột ngầm định theo vị trí trong hàng.
+    public func usedBounds() throws -> (firstRow: Int, firstColumn: Int, lastRow: Int, lastColumn: Int)? {
+        if let cached = usedBoundsCache { return cached }
+        let cOpen: [UInt8] = [0x3C] + prefix + [0x63]
+        let cClose: [UInt8] = [0x3C, 0x2F] + prefix + [0x63, 0x3E]
+        var firstRow = Int.max, firstColumn = Int.max, lastRow = 0, lastColumn = 0
+        var any = false
+        var fallbackRows: [Int] = []
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let b = raw.bindMemory(to: UInt8.self)
+            for i in 0..<rowStarts.count {
+                let rs = rowStarts[i]
+                let re = i + 1 < rowStarts.count ? rowStarts[i + 1] : sheetDataEnd
+                guard let te = SheetRowReader.tagEnd(in: b, from: rs, to: re) else { fallbackRows.append(i); continue }
+                if b[te - 1] == 0x2F { continue } // <row …/>: không có ô nào
+                var pos = te + 1
+                var needsFallback = false
+                while let c = SheetRowReader.find(cOpen, in: b, from: pos, to: re, boundaryAfter: true) {
+                    guard let ct = SheetRowReader.tagEnd(in: b, from: c, to: re) else { needsFallback = true; break }
+                    var cellEnd = ct + 1
+                    if b[ct - 1] != 0x2F {
+                        guard let close = SheetRowReader.find(cClose, in: b, from: ct, to: re, boundaryAfter: false) else { needsFallback = true; break }
+                        cellEnd = close + cClose.count
+                    }
+                    guard let col = SheetRowReader.cellColumn(in: b, from: c + cOpen.count, to: ct) else { needsFallback = true; break }
+                    any = true
+                    firstRow = min(firstRow, rowNumbers[i]); lastRow = max(lastRow, rowNumbers[i])
+                    firstColumn = min(firstColumn, col); lastColumn = max(lastColumn, col)
+                    pos = cellEnd
+                }
+                if needsFallback { fallbackRows.append(i) }
+            }
+        }
+        // Hàng cấu trúc lạ hoặc ô thiếu `r`: đọc bằng DOM đúng hàng đó.
+        for i in fallbackRows {
+            for cell in try cells(inRows: rowNumbers[i]...rowNumbers[i]) {
+                any = true
+                firstRow = min(firstRow, cell.reference.row); lastRow = max(lastRow, cell.reference.row)
+                firstColumn = min(firstColumn, cell.reference.column); lastColumn = max(lastColumn, cell.reference.column)
+            }
+        }
+        let result = any ? (firstRow, firstColumn, lastRow, lastColumn) : nil
+        usedBoundsCache = result
+        return result
+    }
+
     /// Một dải cột LIỀN NHAU trong cùng một hàng gồm các ô RỖNG mang CÙNG một chỉ số định dạng.
     public struct StyleRun: Equatable, Sendable {
         public var row: Int
@@ -487,9 +633,11 @@ public final class SheetRowReader {
         return nil
     }
 
-    private func decode(_ run: Range<Int>, columns: ClosedRange<Int>?, into out: inout [Cell]) throws {
+    private func decode(_ run: Range<Int>, columns: ClosedRange<Int>?, contentOnly: Bool, into out: inout [Cell]) throws {
         let parsed: (document: XDocument, rows: [XElement])
         if let columns, let trimmed = trimmedRowBytes(run, columns: columns) {
+            parsed = try parse(rawRows: trimmed)
+        } else if contentOnly, let trimmed = contentOnlyRowBytes(run) {
             parsed = try parse(rawRows: trimmed)
         } else {
             parsed = try parse(run)
@@ -507,6 +655,7 @@ public final class SheetRowReader {
                 }
                 nextCol = ref.column + 1
                 if let columns, !columns.contains(ref.column) { continue }
+                if contentOnly, !Worksheet.hasContent(c) { continue }
                 var needsMasters = false
                 if let f = c.firstChild(NS.s, "f"), f.attribute("t") == "shared", f.textContent.isEmpty {
                     needsMasters = true
@@ -514,6 +663,44 @@ public final class SheetRowReader {
                 if needsMasters, sharedMasters == nil { try loadSharedMasters() }
                 out.append(Worksheet.decodeCell(ref, c, workbook: workbook) { self.sharedMasters?[$0] })
             }
+        }
+    }
+
+    /// Byte của các hàng trong `run` sau khi BỎ các ô tự đóng `<c …/>` (không bao giờ có con nên
+    /// không bao giờ có nội dung). Ô còn lại giữ nguyên byte. Trả nil (người gọi parse đầy đủ) nếu
+    /// có ô thiếu `r` (bỏ ô sẽ làm lệch cột ngầm định của ô sau), cấu trúc lạ, hoặc CDATA/chú thích
+    /// chứa `</c>` làm cắt nhầm — kết quả luôn giống đường parse đầy đủ.
+    private func contentOnlyRowBytes(_ run: Range<Int>) -> Data? {
+        let cOpen: [UInt8] = [0x3C] + prefix + [0x63] // "<c"
+        let cClose: [UInt8] = [0x3C, 0x2F] + prefix + [0x63, 0x3E] // "</c>"
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Data? in
+            let b = raw.bindMemory(to: UInt8.self)
+            var out = Data()
+            for i in run {
+                let rs = rowStarts[i]
+                let re = i + 1 < rowStarts.count ? rowStarts[i + 1] : sheetDataEnd
+                guard let te = SheetRowReader.tagEnd(in: b, from: rs, to: re) else { return nil }
+                if b[te - 1] == 0x2F { out.append(b.baseAddress! + rs, count: re - rs); continue } // <row …/>
+                out.append(b.baseAddress! + rs, count: te + 1 - rs)
+                var pos = te + 1
+                var lastEnd = pos
+                while let c = SheetRowReader.find(cOpen, in: b, from: pos, to: re, boundaryAfter: true) {
+                    guard let ct = SheetRowReader.tagEnd(in: b, from: c, to: re) else { return nil }
+                    guard SheetRowReader.cellColumn(in: b, from: c + cOpen.count, to: ct) != nil else { return nil }
+                    let cellEnd: Int
+                    if b[ct - 1] == 0x2F {
+                        cellEnd = ct + 1 // ô tự đóng: bỏ
+                    } else {
+                        guard let close = SheetRowReader.find(cClose, in: b, from: ct, to: re, boundaryAfter: false) else { return nil }
+                        cellEnd = close + cClose.count
+                        out.append(b.baseAddress! + c, count: cellEnd - c)
+                    }
+                    pos = cellEnd
+                    lastEnd = cellEnd
+                }
+                out.append(b.baseAddress! + lastEnd, count: re - lastEnd)
+            }
+            return out
         }
     }
 
@@ -713,9 +900,10 @@ public struct SheetLayout: Equatable, Sendable {
 }
 
 extension SheetRowReader {
-    /// Bố cục sheet. `rows` = cửa sổ hàng cần thuộc tính từng hàng (nil = không đọc hàng nào).
-    public func layout(rows window: ClosedRange<Int>? = nil) throws -> SheetLayout {
-        // Phần đầu (trước sheetData) + phần đuôi (sau thẻ đóng sheetData), bọc trong thẻ gốc thật.
+    /// Tài liệu chỉ gồm phần đầu (trước `<sheetData>`) + phần đuôi (sau thẻ đóng `</sheetData>`), bọc
+    /// trong thẻ gốc thật — để đọc `dimension`, `cols`, `mergeCells`, `tableParts`… mà không parse
+    /// dữ liệu ô. Dùng chung cho `layout()` và `tablePartIds()` (M7 lát 302).
+    func headTailDocument() throws -> XDocument {
         let headRange = rootOpenEnd..<sheetDataOpenStart
         var tailStart = data.count
         if sheetDataSelfClosing {
@@ -736,9 +924,13 @@ extension SheetRowReader {
             // Đuôi gốc đã chứa thẻ đóng gốc (tệp thường); chỉ thêm nếu thiếu.
             doc.append(Data("</\(rootName)>".utf8))
         }
-        let parsed: XDocument
-        do { parsed = try XDocument(data: doc) } catch { throw PackageError.invalidPart(part, "\(error)") }
-        let root = parsed.root
+        do { return try XDocument(data: doc) } catch { throw PackageError.invalidPart(part, "\(error)") }
+    }
+
+    /// Bố cục sheet. `rows` = cửa sổ hàng cần thuộc tính từng hàng (nil = không đọc hàng nào).
+    public func layout(rows window: ClosedRange<Int>? = nil) throws -> SheetLayout {
+        let doc = try headTailDocument()
+        let root = doc.root
 
         var layout = SheetLayout(dimension: root.firstChild(NS.s, "dimension")?.attribute("ref").flatMap(CellRange.init),
                                  defaultColumnWidth: nil, defaultRowHeight: nil, showGridLines: true,
