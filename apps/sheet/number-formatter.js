@@ -4,7 +4,33 @@
  * Hỗ trợ đầy đủ các Category: General, Number, Currency, Accounting, Date, Percentage, Text, Custom.
  */
 
+const FORMAT_CODE_TOKEN = /"[^"]*"|\\.|\[[^\]]*\]|_.|\*.|[#0?][#0?,]*(?:\.[#0?]*)?|\.[#0?]+|;|./g;
+const isDigitToken = token => /^[#0?.]/.test(token) && /[#0]/.test(token);
+
 export class NumberFormatter {
+  /** Số chữ số thập phân của phần đầu (số dương) trong một mã định dạng Excel. */
+  static formatCodeDecimals(code) {
+    const digits = String(code || "").split(";")[0].match(FORMAT_CODE_TOKEN)?.find(isDigitToken) || "";
+    return digits.split(".")[1]?.length || 0;
+  }
+
+  /**
+   * Mã định dạng Excel với số chữ số thập phân mới, áp cho cả phần dương, âm và số 0; ký hiệu tiền tệ, màu, chữ trong
+   * nháy và khoảng đệm giữ nguyên. Phân số và mã không có chữ số nào giữ nguyên cả mã.
+   */
+  static formatCodeWithDecimals(code, decimals) {
+    const source = String(code || "");
+    if (/[#0?]\s*\/\s*[#0?\d]/.test(source.replace(/"[^"]*"/g, ""))) return source;
+    const fraction = decimals > 0 ? `.${"0".repeat(Math.min(30, decimals))}` : "";
+    let done = false; // chỉ cụm chữ số đầu tiên của mỗi phần: "0.00E+00" không đổi phần mũ
+    return (source.match(FORMAT_CODE_TOKEN) || []).map(token => {
+      if (token === ";") { done = false; return token; }
+      if (done || !isDigitToken(token)) return token;
+      done = true;
+      return (token.split(".")[0] || "0") + fraction;
+    }).join("");
+  }
+
   /**
    * Định dạng "General" chuẩn Excel: giữ nguyên độ chính xác thật của phép
    * tính (không cắt cứng về 2 chữ số thập phân), chỉ dọn sai số biểu diễn

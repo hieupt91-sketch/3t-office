@@ -213,6 +213,8 @@ _PRINT_PIPELINE_MODULE = None
 _OFFICE_COM_PATH = Path(__file__).resolve().parent / "platform" / "print" / "office_com.py"
 _OFFICE_COM_MODULE = None
 _OOXML_ENGINE_CLIENT_PATH = Path(__file__).resolve().parent / "platform" / "ooxml" / "engine_client.py"
+_OOXML_ENGINE_OPEN_PATH = Path(__file__).resolve().parent / "platform" / "ooxml" / "engine_open.py"
+_OOXML_ENGINE_SAVE_PATH = Path(__file__).resolve().parent / "platform" / "ooxml" / "engine_save.py"
 _LAZY_LOCAL_MODULE_LOCK = threading.Lock()
 
 
@@ -2041,6 +2043,20 @@ def _sheet_xlsx_preview():
     return _SHEET_XLSX_PREVIEW
 
 
+#: Tệp cạnh bản XLSX tạm: định dạng số mấy của tệp nguồn nay là số mấy trong tệp vừa ghi (xem _saved_sheet_xf).
+_SHEET_XF_SUFFIX = ".xf.json"
+
+
+def _saved_sheet_xf(out_path: str) -> dict | str:
+    """LibreOffice đánh số lại cellXfs mỗi lần lưu. Trả bảng đổi chỉ số để giao diện biết ô nào đang mang định dạng
+    nào trong tệp MỚI; thiếu bảng này thì lần lưu sau gán nhầm định dạng của ô khác. "same" = tệp giữ nguyên chỉ số."""
+    try:
+        with open(out_path + _SHEET_XF_SUFFIX, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
 def _apply_native_export_postprocess(
     src_path: str,
     out_path: str,
@@ -2101,11 +2117,15 @@ def _apply_native_export_postprocess(
                 # after conversion. Restore its package so formatting-only
                 # blank ranges and other Excel-native print state survive.
                 patched = source_xlsx_bytes
+                source_xf = "same"
             else:
+                source_xf = {}
                 patched = patcher.postprocess_sheet_xlsx(
                     original, source_fods=fods, source_xlsx_bytes=source_xlsx_bytes,
-                    workbook_filename=Path(out_path).name,
+                    workbook_filename=Path(out_path).name, xf_map_out=source_xf,
                 )
+            with open(out_path + _SHEET_XF_SUFFIX, "w", encoding="utf-8") as handle:
+                json.dump(source_xf, handle)
             if patched != original:
                 with open(out_path, "wb") as handle:
                     handle.write(patched)
@@ -2215,7 +2235,7 @@ def _apply_native_export_postprocess(
                         patched, source_html=source_html,
                     )
                     patched = patcher.postprocess_writer_run_effects(
-                        patched, source_html=source_html,
+                        patched, source_html=source_html, source_docx=original_docx,
                     )
                     patched = patcher.postprocess_writer_strip_markers(patched)
                     patched = patcher.postprocess_writer_schema_fixes(patched)
@@ -2322,6 +2342,35 @@ def _apply_native_export_postprocess(
 WRITER_DOC_EXPORT_VIA_DOCX = True
 
 
+def _convert_writer_html_to_docx(src_html: str, out_dir: str) -> str:
+    """HTML của Writer → DOCX, giữ các dấu cách liền nhau mà bộ đọc HTML sẽ gộp lại."""
+    patcher = _ooxml_zip_patch()
+    source, mark = None, None
+    try:
+        with open(src_html, "r", encoding="utf-8", newline="") as handle:
+            source = handle.read()
+        mark = patcher.writer_space_mark(source)
+        marked = patcher.mark_writer_spaces(source, mark) if mark else source
+    except Exception:
+        marked = source  # giữ khoảng trắng là phần thêm: lỗi ở đây không được chặn việc lưu
+    if marked is None or marked == source:
+        return _run_soffice_convert(src_html, "docx", out_dir, app_kind="writer")
+    try:
+        with open(src_html, "w", encoding="utf-8", newline="") as handle:
+            handle.write(marked)
+        out_path = _run_soffice_convert(src_html, "docx", out_dir, app_kind="writer")
+    finally:
+        with open(src_html, "w", encoding="utf-8", newline="") as handle:
+            handle.write(source)
+    with open(out_path, "rb") as handle:
+        converted = handle.read()
+    restored = patcher.unmark_writer_spaces(converted, mark)
+    if restored != converted:
+        with open(out_path, "wb") as handle:
+            handle.write(restored)
+    return out_path
+
+
 def _convert_writer_html_to_doc(src_html: str, out_dir: str, source_path: str | None = None) -> str:
     """Export Writer HTML through the source-aware DOCX overlay before legacy DOC."""
     conversion_html = src_html
@@ -2342,7 +2391,7 @@ def _convert_writer_html_to_doc(src_html: str, out_dir: str, source_path: str | 
                     handle.write(html_without_overlay)
     except OSError as exc:
         raise DocumentEngineError(f"KhÃ´ng thá»ƒ chuáº©n bá»‹ HTML watermark cho DOCX: {exc}") from exc
-    intermediate_docx = _run_soffice_convert(conversion_html, "docx", out_dir, app_kind="writer")
+    intermediate_docx = _convert_writer_html_to_docx(conversion_html, out_dir)
     pristine_docx_source = bool(
         source_path and Path(source_path).suffix.lower() == ".docx"
     )
@@ -2861,7 +2910,20 @@ def _sheet_fods_for_export(fods: str, target_format: str | None) -> str:
 _PRINT_NATIVE_FORMAT = {"writer": "docx", "sheet": "xlsx", "slides": "pptx"}
 
 
-def _write_save_source(content: str, app_kind: str, temp_dir: str, target_format: str) -> str:
+def _with_source_normal_font(fods: str, source_document_path: str | None) -> str:
+    """Ô chưa có phông riêng phải mang phông Normal của tệp XLSX đang sửa, không phải Arial 10 của LibreOffice."""
+    if not source_document_path or not str(source_document_path).lower().endswith(".xlsx"):
+        return fods
+    try:
+        with open(source_document_path, "rb") as handle:
+            return _ooxml_zip_patch().fods_with_source_normal_font(fods, handle.read())
+    except Exception:
+        return fods
+
+
+def _write_save_source(
+    content: str, app_kind: str, temp_dir: str, target_format: str, source_document_path: str | None = None,
+) -> str:
     """Write the same interchange file that the native Save pipeline consumes."""
     suffix = {"writer": "html", "sheet": "fods", "slides": "fodp"}.get(app_kind)
     if not suffix:
@@ -2870,7 +2932,7 @@ def _write_save_source(content: str, app_kind: str, temp_dir: str, target_format
     if app_kind == "writer":
         source = f"<html><head><meta charset='utf-8'></head><body>{content}</body></html>"
     elif app_kind == "sheet":
-        source = _sheet_fods_for_export(content, target_format)
+        source = _with_source_normal_font(_sheet_fods_for_export(content, target_format), source_document_path)
     else:
         source = content
     with open(source_path, "w", encoding="utf-8") as source_file:
@@ -2911,7 +2973,10 @@ def _convert_save_source_to_native(
     if app_kind == "writer" and target_format == "doc" and WRITER_DOC_EXPORT_VIA_DOCX:
         return _convert_writer_html_to_doc(source_path, os.path.dirname(source_path), source_path=source_document_path)
     stage_started = time.perf_counter()
-    out_path = _run_soffice_convert(source_path, target_format, os.path.dirname(source_path), app_kind=app_kind)
+    if app_kind == "writer" and str(target_format).lower() == "docx" and str(source_path).lower().endswith(".html"):
+        out_path = _convert_writer_html_to_docx(source_path, os.path.dirname(source_path))
+    else:
+        out_path = _run_soffice_convert(source_path, target_format, os.path.dirname(source_path), app_kind=app_kind)
     if timings is not None:
         timings["sofficeConvertMs"] = round((time.perf_counter() - stage_started) * 1000, 1)
     stage_started = time.perf_counter()
@@ -2935,7 +3000,7 @@ def _write_print_source(
     if not target_format:
         raise ValueError(f"Loại ứng dụng không hợp lệ: {app_kind}")
     _stage_t = time.perf_counter()
-    interchange_path = _write_save_source(content, app_kind, temp_dir, target_format)
+    interchange_path = _write_save_source(content, app_kind, temp_dir, target_format, source_document_path)
     _open_perf_log("print_write_interchange", app=app_kind, ms=round((time.perf_counter() - _stage_t) * 1000, 1))
     _stage_t = time.perf_counter()
     _PRINT_CONTEXT.active = True
@@ -3860,6 +3925,7 @@ class VnOfficeApi:
         self._api_report_depth = 0
         self._updater = _UPDATE_MANAGER
         self._sheet_open_sessions: dict[str, dict[str, object]] = {}
+        self._sheet_engine_sessions: dict[str, object] = {}
         self._sheet_open_session_lock = threading.RLock()
         self._last_sheet_open_id: str | None = None
         self._sheet_view_doc_ids: set[str] = set()
@@ -4287,6 +4353,148 @@ class VnOfficeApi:
         with self._sheet_open_session_lock:
             for open_id in list(self._sheet_open_sessions):
                 self._remove_sheet_open_session_locked(open_id)
+            self._close_sheet_engine_sessions_locked()
+
+    def _close_sheet_engine_sessions_locked(self, keep_open_id=None):
+        # S3: phiên engine đóng khi tài liệu đóng hoặc mở tệp khác (§3.2).
+        for open_id, session in list(self._sheet_engine_sessions.items()):
+            if keep_open_id is not None and open_id == keep_open_id:
+                continue
+            self._sheet_engine_sessions.pop(open_id, None)
+            try:
+                session.close()
+            except Exception:
+                pass
+
+    def _register_sheet_engine_session(self, session):
+        with self._sheet_open_session_lock:
+            self._close_sheet_engine_sessions_locked(keep_open_id=session.open_id)
+            self._sheet_engine_sessions[session.open_id] = session
+
+    def _try_sheet_engine_open(self, src_path, opened_fingerprint, python_total_started, target_ext):
+        """S3-1: thử mở XLSX qua engine sau cờ VNO_OOXML_ENGINE_OPEN (§3.1).
+
+        Trả payload hoàn chỉnh khi mở đạt; None khi cờ tắt hoặc bất kỳ lỗi
+        nào — phía gọi đi tiếp đường FODS y như cũ.
+        """
+        started = time.perf_counter()
+        try:
+            client_module = _load_local_module("vno_ooxml_engine_client", _OOXML_ENGINE_CLIENT_PATH)
+            if not client_module.engine_open_enabled():
+                return None
+            engine_path = client_module.find_engine_path()
+            if not engine_path:
+                return None
+            open_module = _load_local_module("vno_ooxml_engine_open", _OOXML_ENGINE_OPEN_PATH)
+            client = client_module.EngineClient(engine_path)
+            session, reason = open_module.open_full_load_detailed(
+                src_path, client=client, read_head=_ooxml_zip_patch().sheet_head_fods_for_engine,
+            )
+        except Exception as exc:
+            _open_perf_log(
+                "sheet_open_stage", (time.perf_counter() - started) * 1000,
+                phase="engine_open_failed", reason=f"engine_error:{type(exc).__name__}",
+            )
+            logging.getLogger("vnoffice.ooxml_engine").warning(
+                "event=engine_open_failed file=%s error=%s", Path(src_path).name, type(exc).__name__,
+            )
+            return None
+        if session is None:
+            _open_perf_log(
+                "sheet_open_stage", (time.perf_counter() - started) * 1000,
+                phase="engine_open_failed", reason=reason or "fallback",
+            )
+            return None
+        try:
+            with open(src_path, "rb") as source_file:
+                xlsx_layouts = _ooxml_zip_patch()._xlsx_sheet_layouts(source_file.read())
+        except Exception as exc:
+            session.close()
+            _open_perf_log(
+                "sheet_open_stage", (time.perf_counter() - started) * 1000,
+                phase="engine_open_failed", reason=f"layout_error:{type(exc).__name__}",
+            )
+            return None
+        self._register_sheet_engine_session(session)
+        payload = {
+            "status": "ok",
+            "sourcePath": src_path,
+            "fileName": Path(src_path).name,
+            "format": target_ext,
+            "enginePayload": {**session.payload(), "xlsxLayouts": xlsx_layouts},
+            "openId": session.open_id,
+        }
+        if session.ooxml_workbook_xml:
+            payload["ooxmlWorkbookXml"] = session.ooxml_workbook_xml
+        if session.doc_props.get("core"):
+            payload["ooxmlCorePropertiesXml"] = session.doc_props["core"]
+        if session.doc_props.get("app"):
+            payload["ooxmlAppPropertiesXml"] = session.doc_props["app"]
+        if session.doc_props.get("custom"):
+            payload["ooxmlCustomPropertiesXml"] = session.doc_props["custom"]
+        self._current_file_path = src_path
+        self._record_disk_fingerprint(src_path, opened_fingerprint)
+        self._document_password = None
+        _open_perf_log(
+            "sheet_open_stage", (time.perf_counter() - started) * 1000,
+            phase="engine_open", sheets=len(session.sheets),
+            cells=len(session.first_window.get("cells") or []),
+        )
+        _open_perf_log(
+            "document_open_stage", (time.perf_counter() - python_total_started) * 1000,
+            phase="python_total", app="sheet",
+        )
+        return payload
+
+    def sheet_engine_window(self, open_id, sheet, r0, r1):
+        """S3: đọc cửa sổ hàng từ phiên engine đang mở (§3.2).
+
+        Trả nguyên cells/styleRuns của bridge + rows của layout; map sang
+        model UI làm ở JS (lát S3-2).
+        """
+        try:
+            started = time.perf_counter()
+            with self._sheet_open_session_lock:
+                session = self._sheet_engine_sessions.get(str(open_id))
+            if session is None:
+                return {"ok": False, "error": "Không còn phiên engine cho lần mở này. Hãy mở lại tệp."}
+            result = session.window(str(sheet), int(r0), int(r1))
+            _open_perf_log(
+                "sheet_engine_window", (time.perf_counter() - started) * 1000,
+                sheet=str(sheet), r0=int(r0), r1=int(r1), ok=result.get("ok") is True,
+            )
+            return result
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:300]}
+
+    def sheet_engine_release(self, open_id):
+        """Giao diện đã nạp xong toàn bộ sổ: đóng phiên để trả lại bộ nhớ của engine."""
+        with self._sheet_open_session_lock:
+            session = self._sheet_engine_sessions.pop(str(open_id), None)
+        if session is not None:
+            session.close()
+        return {"ok": True}
+
+    def sheet_engine_fallback(self, open_id):
+        """S3-2: mở lại tệp của phiên engine bằng đường FODS khi JS map lỗi.
+
+        Đường engine không giữ FODS dự phòng như đường payload, nên fallback
+        là một lần mở FODS thật (bỏ qua engine) cho cùng đường dẫn nguồn.
+        """
+        try:
+            with self._sheet_open_session_lock:
+                session = self._sheet_engine_sessions.pop(str(open_id), None)
+            if session is None:
+                return {"status": "error", "message": "Không còn phiên engine cho lần mở này. Hãy mở lại tệp."}
+            source_path = str(session.path)
+            try:
+                session.close()
+            except Exception:
+                pass
+            _open_perf_log("sheet_engine_fallback", 0, file=Path(source_path).name)
+            return self._open_document_dialog_impl("sheet", source_path, skip_engine=True)
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)[:300]}
 
     def _store_sheet_open_fallback(self, fods_content: str, source_path: str, workbook_xml: str | None) -> str:
         self._prune_sheet_open_sessions()
@@ -4444,6 +4652,9 @@ class VnOfficeApi:
         )
         if isinstance(result, dict) and result.get("status") not in {"ok", "cancelled"}:
             _notify_document_open_failed(self)
+        if app_kind == "sheet" and isinstance(result, dict) and result.get("status") == "ok" and self._sheet_engine_save_ready():
+            # Giao diện chỉ chụp trạng thái ban đầu của các ô khi đường lưu qua engine thật sự dùng được.
+            result["engineSave"] = True
         return result
 
     def open_writer_reference_document(self):
@@ -5415,7 +5626,7 @@ class VnOfficeApi:
                 "Không thể mở tệp vì gói Office bị hỏng hoặc không đúng định dạng. "
                 "Tài liệu đang mở được giữ nguyên."
             ) from exc
-    def _open_document_dialog_impl(self, app_kind="writer", source_path=None, password=None):
+    def _open_document_dialog_impl(self, app_kind="writer", source_path=None, password=None, skip_engine=False):
         """Mở hộp thoại chọn tệp NATIVE thật của hệ điều hành, chuyển đổi tệp thật sang
         định dạng trung gian mà UI có thể hiển thị."""
         policy = _file_dialog_policy()
@@ -5508,6 +5719,17 @@ class VnOfficeApi:
             target_ext = "fodp"
         else:
             return {"status": "error", "message": f"Loại ứng dụng không hợp lệ: {app_kind}"}
+
+        if app_kind == "sheet" and not encrypted_source and src_path.lower().endswith(".xlsx") and not skip_engine:
+            # S3-1: thử mở qua engine trước _run_soffice_convert (§3.1).
+            # Cờ tắt hoặc mọi lỗi engine/cổng → None và đi tiếp đường FODS
+            # bên dưới y như cũ. skip_engine chỉ dùng cho fallback S3-2 khi
+            # phía JS map payload engine thất bại (tránh vòng lặp mở engine).
+            engine_payload = self._try_sheet_engine_open(
+                src_path, opened_fingerprint, _python_total_started, target_ext
+            )
+            if engine_payload is not None:
+                return engine_payload
 
         writer_ooxml_metadata = None
         slides_ooxml_metadata = None
@@ -6026,6 +6248,75 @@ class VnOfficeApi:
 
         return {"status": "error", "message": f"Định dạng tệp không được hỗ trợ: {ext}"}
 
+    def _sheet_engine_save_ready(self) -> bool:
+        try:
+            if not _load_local_module("vno_ooxml_engine_save", _OOXML_ENGINE_SAVE_PATH).engine_save_enabled():
+                return False
+            return bool(_load_local_module("vno_ooxml_engine_client", _OOXML_ENGINE_CLIENT_PATH).find_engine_path())
+        except Exception:
+            return False
+
+    def save_sheet_cells_in_place(self, delta, target_path):
+        """Lưu XLSX đang mở bằng danh sách ô đã đổi qua ooxml-engine (cờ VNO_OOXML_ENGINE=1).
+
+        Trả ``fallback`` khi cờ tắt hoặc có bất kỳ điều gì không chắc chắn; giao diện khi đó lưu bằng LibreOffice
+        như cũ. Tệp đích chỉ bị thay sau khi tệp tạm đã được mở lại kiểm tra.
+        """
+        return self._invoke_reported_api("save_sheet_cells_in_place", self._save_sheet_cells_in_place_impl, delta, target_path)
+
+    def _save_sheet_cells_in_place_impl(self, delta, target_path):
+        started = time.perf_counter()
+
+        def fallback(reason):
+            _open_perf_log("sheet_engine_save", (time.perf_counter() - started) * 1000, ok=False, reason=reason)
+            return {"status": "fallback", "reason": reason}
+
+        if not self._sheet_engine_save_ready():
+            return fallback("disabled")
+        if self._document_password:
+            return fallback("password")
+        target_path = str(target_path or "")
+        if not target_path.lower().endswith(".xlsx") or not os.path.isfile(target_path):
+            return fallback("target")
+        if self._fingerprint_store().get(self._fingerprint_key(target_path)) is None:
+            # Không biết tệp trên đĩa có đúng là bản đã mở không thì không được vá lên nó.
+            return fallback("unknown_source")
+        save_module = _load_local_module("vno_ooxml_engine_save", _OOXML_ENGINE_SAVE_PATH)
+        client_module = _load_local_module("vno_ooxml_engine_client", _OOXML_ENGINE_CLIENT_PATH)
+        self._reporting_file_path = target_path
+        self._reporting_operation = "save.xlsx"
+        client = None
+        try:
+            self._raise_if_changed_on_disk(target_path)
+            client = client_module.EngineClient(client_module.find_engine_path())
+            with tempfile.TemporaryDirectory(prefix="vnoffice_save_engine_") as tmp:
+                out_path = os.path.join(tmp, "saved.xlsx")
+                try:
+                    saved = save_module.save_cells(client, source=target_path, target=out_path, delta=delta)
+                except save_module.EngineSaveFallback as exc:
+                    return fallback(exc.reason)
+                # Windows không cho thay tệp khi tiến trình khác còn giữ nó: engine phải buông tệp gốc trước.
+                client.close()
+
+                def before_replace(dest):
+                    self._raise_if_changed_on_disk(target_path)
+                    _keep_save_backup(dest, None)
+
+                _atomic_replace_file(out_path, target_path, before_replace=before_replace)
+                _verify_saved_file(target_path)
+        except ExternalFileChangeError as exc:
+            return {"status": "external_change", "message": str(exc), "path": exc.path, "fingerprint": exc.fingerprint}
+        except Exception as exc:
+            return fallback(f"error:{type(exc).__name__}")
+        finally:
+            if client is not None:
+                client.close()
+        self._current_file_path = target_path
+        self._record_disk_fingerprint(target_path)
+        _open_perf_log("sheet_engine_save", (time.perf_counter() - started) * 1000, ok=True, route=saved["path"])
+        return {"status": "ok", "message": f"Đã lưu tại {target_path}", "path": target_path, "engine": True,
+                "styles": saved.get("styles") or []}
+
     def _save_document_in_place_impl(self, content, app_kind="writer", target_path=None, source_path=None):
         """Lưu nội dung trực tiếp vào tệp đích (Ctrl+S / Save-in-place),
         giữ nguyên định dạng gốc và thay thế nguyên tử an toàn."""
@@ -6062,13 +6353,14 @@ class VnOfficeApi:
             with tempfile.TemporaryDirectory(prefix="vnoffice_save_inplace_") as tmp:
                 stage_started = time.perf_counter()
                 build_format = _template_build_format(target_format)
-                src_path = _write_save_source(content, app_kind, tmp, build_format)
+                src_path = _write_save_source(content, app_kind, tmp, build_format, source_path)
                 if audit_timings is not None:
                     audit_timings["fodsWriteMs"] = round((time.perf_counter() - stage_started) * 1000, 1)
                     audit_timings["fodsBytes"] = os.path.getsize(src_path)
                 out_path = _convert_save_source_to_native(
                     src_path, app_kind, build_format, source_document_path=source_path, timings=audit_timings,
                 )
+                source_xf = _saved_sheet_xf(out_path) if app_kind == "sheet" else None
                 if build_format != target_format:
                     _convert_ooxml_to_template(out_path, target_format)
                 if self._document_password and target_format not in {"docx", "xlsx", "pptx"}:
@@ -6099,6 +6391,8 @@ class VnOfficeApi:
         self._current_file_path = target_path
         self._record_disk_fingerprint(target_path)
         result = {"status": "ok", "message": f"Đã lưu tại {target_path}", "path": target_path}
+        if source_xf is not None:
+            result["sourceXf"] = source_xf
         if audit_timings is not None:
             result["timings"] = audit_timings
         return result
@@ -6195,7 +6489,7 @@ class VnOfficeApi:
                 return {"status": "cancelled"}
         self._reporting_file_path = dest_path
         self._reporting_operation = f"{'export' if target_format == 'pdf' else 'save'}.{target_format}"
-        pdf_engine = None
+        pdf_engine = source_xf = None
 
         try:
             with tempfile.TemporaryDirectory(prefix="vnoffice_save_") as tmp:
@@ -6208,10 +6502,11 @@ class VnOfficeApi:
                     # Mẫu .xltx: đi hết đường lưu .xlsx (giữ mọi bước hậu kỳ của VN Office)
                     # rồi chỉ đổi loại nội dung của sổ thành "template".
                     build_format = _template_build_format(target_format)
-                    src_path = _write_save_source(content, app_kind, tmp, build_format)
+                    src_path = _write_save_source(content, app_kind, tmp, build_format, source_path)
                     out_path = _convert_save_source_to_native(
                         src_path, app_kind, build_format, source_document_path=source_path,
                     )
+                    source_xf = _saved_sheet_xf(out_path) if app_kind == "sheet" else None
                     if build_format != target_format:
                         _convert_ooxml_to_template(out_path, target_format)
                     if self._document_password and target_format not in {"docx", "xlsx", "pptx"}:
@@ -6232,6 +6527,8 @@ class VnOfficeApi:
         self._current_file_path = dest_path
         self._record_disk_fingerprint(dest_path)
         response = {"status": "ok", "message": f"Đã lưu tại {dest_path}", "path": dest_path}
+        if source_xf is not None:
+            response["sourceXf"] = source_xf
         if target_format == "pdf":
             response["engine"] = pdf_engine or "LibreOffice"
         return response

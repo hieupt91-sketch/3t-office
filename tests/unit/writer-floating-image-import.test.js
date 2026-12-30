@@ -162,7 +162,14 @@ export async function runWriterFloatingImageImportTests() {
       '<wp:anchor><wp:positionH relativeFrom="margin"/><wp:positionV relativeFrom="margin"/><wp:wrapNone/></wp:anchor>',
       { margins: { left: 30, top: 20 } }
     );
-    check(normalized.includes("left:4cm") && normalized.includes("top:4cm"), `Margins were not applied: ${normalized}`);
+    // Đoạn chứa ảnh đã bắt đầu ở lề trái, cộng thêm lề nữa là ảnh lệch phải 3 cm (đo trong app thật so với bản PDF).
+    check(normalized.includes("left:1cm") && normalized.includes("top:4cm"), `Margins were not applied: ${normalized}`);
+    const fromPage = adapter._preserveImportedFloatingFrames(
+      '<span class="sd-abs-pos" style="position:absolute;left:5cm;top:2cm;width:3cm;height:4cm"><img src="x"></span>',
+      '<wp:anchor><wp:positionH relativeFrom="page"/><wp:positionV relativeFrom="paragraph"/><wp:wrapNone/></wp:anchor>',
+      { margins: { left: 30, top: 20 } }
+    );
+    check(fromPage.includes("left:2cm"), `Page-relative offset must drop the left margin: ${fromPage}`);
   });
 
   test("Rasterized OOXML group uses native page geometry instead of LibreOffice HTML geometry", () => {
@@ -528,7 +535,106 @@ export async function runWriterFloatingImageImportTests() {
     check(!/<div[^>]*page-break-before/.test(exported), `Div carrier must not keep the page break: ${exported}`);
   });
 
+  test("Text box is placed at its own anchor, and does not cover or split the paragraph", () => {
+    const run = (name, text) => `<w:drawing><wp:anchor><wp:positionH relativeFrom="column"><wp:posOffset>3600000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>360000</wp:posOffset></wp:positionV><wp:extent cx="1800000" cy="720000"/><wp:wrapNone/><wp:docPr id="1" name="${name}"/><wps:wsp><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></wp:anchor></w:drawing>`;
+    const picture = '<w:drawing><wp:anchor><wp:positionH relativeFrom="page"/><wp:positionV relativeFrom="paragraph"/><wp:docPr id="2" name="Logo"/><pic:pic/></wp:anchor></w:drawing>';
+    const xml = `<w:body><w:p>${run("Hop 1", "chữ hộp")}</w:p><w:p>${picture}</w:p></w:body>`;
+    const html = '<p>Đ<img src="g" name="Shape1" align="left" width="189" height="76">\n<span id="Frame1" dir="ltr" style="float: left; width: 1.97in; border: none; padding: 0in; background: #ffffff"><p>\n\tchữ hộp</p>\n</span>oạn văn</p>'
+      + '<p><span class="sd-abs-pos" style="position:absolute;left:5cm;top:1cm;width:3cm"><img src="x" name="Logo"></span>Ảnh</p>';
+    const adapter = new WriterAdapter(null);
+    const out = adapter._preserveImportedFloatingFrames(html, xml, { margins: { left: 30, top: 20 } });
+    const box = out.match(/<span data-vno-float="textbox"[^>]*>/)?.[0] || "";
+    check(box.includes('data-vno-source-anchor="0"'), `Box not tied to its anchor: ${box}`);
+    check(/style="position:absolute;left:10cm;top:1cm;width:5cm;min-height:2cm;/.test(box), `Box not at its anchor: ${box}`);
+    check(box.includes("background:transparent") && !box.includes("#ffffff"), `Box must not cover text: ${box}`);
+    check(!/<\/span>\n<span data-vno-float="textbox"/.test(out), "Layout newline left inside a word");
+    // Hộp thứ hai trong cùng đoạn: LibreOffice xuống dòng cả trước ảnh nền, ngay giữa từ.
+    const frame = (n, text, before = "") => `${before}<img src="g" name="Shape${n}" align="left" width="9" height="9">\n<span id="Frame${n}" style="float: left; width: 1in"><p>\n\t${text}</p>\n</span>`;
+    const two = adapter._preserveImportedFloatingFrames(
+      `<p>B${frame(1, "hộp một")}áo cáo h${frame(2, "hộp hai", "\n")}ết và\nhết</p>`,
+      `<w:body><w:p>${run("A", "hộp một")}<w:r><w:t>Báo cáo </w:t></w:r>${run("B", "hộp hai")}<w:r><w:t>hết và hết</w:t></w:r></w:p></w:body>`,
+      { margins: { left: 30, top: 20 } });
+    const words = two.replace(/<p>\s*hộp (?:một|hai)<\/p>\s*/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    check(words === "Báo cáo hết và hết", `Words were cut around the boxes: ${words}`);
+    check(/data-vno-relative-h="page"[^>]*left:2cm/.test(out), `Named picture took another anchor: ${out}`);
+    check(adapter._ooxmlImportedBasicShapes(xml).length === 0, "A text box must not get an extra shape drawn over it");
+  });
+
+  test("Imported rectangle without a declared fill stays unfilled", () => {
+    const shape = (spPr) => new WriterAdapter(null)._ooxmlImportedBasicShapes(
+      `<w:p><wp:anchor><wp:extent cx="1" cy="1"/><wps:wsp><wps:spPr><a:prstGeom prst="rect"/>${spPr}</wps:spPr></wps:wsp></wp:anchor></w:p>`
+    )[0];
+    check(shape("").fill === "none" && shape("").stroke === "none", "Undeclared fill was painted");
+    check(shape("<a:noFill/><a:ln><a:noFill/></a:ln>").fill === "none", "noFill was painted");
+    const full = shape('<a:solidFill><a:srgbClr val="FFF2CC"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></a:ln>');
+    check(full.fill === "#FFF2CC" && full.stroke === "#C00000", `Declared colours lost: ${JSON.stringify(full)}`);
+  });
+
+  test("Picture in front of text keeps its column offset when LibreOffice drops it", () => {
+    const xml = '<w:body><w:p><wp:anchor><wp:positionH relativeFrom="column"><wp:posOffset>1440000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>360000</wp:posOffset></wp:positionV><wp:extent cx="720000" cy="360000"/>WRAP<wp:docPr id="1" name="Ảnh 1"/><pic:pic/></wp:anchor></w:p></w:body>';
+    const html = '<p><img src="x" name="Ảnh 1" align="left" width="76" height="38" border="0"/>Chữ</p>';
+    const open = (wrap) => new WriterAdapter(null)._preserveImportedFloatingFrames(html, xml.replace("WRAP", wrap), { margins: { left: 30, top: 20 } });
+    const free = open("<wp:wrapNone/>");
+    check(/data-vno-float="image"[^>]*style="position:absolute;left:4cm;top:1cm;width:2cm;height:1cm;/.test(free), `Offset lost: ${free}`);
+    check(!/align=/.test(free), `Alignment hint must go: ${free}`);
+    check(open('<wp:wrapSquare wrapText="bothSides"/>') === html, "Text must keep flowing around a square-wrapped picture");
+  });
+
+  test("Spaces around an inline picture follow the source, not LibreOffice's line breaks", () => {
+    const open = (left, right, html) => new WriterAdapter(null)._preserveImportedFloatingFrames(
+      `<p>${html}</p>`,
+      `<w:body><w:p><w:r><w:t>nước 8.1${left}</w:t></w:r><w:r><w:drawing><wp:inline><a:x/></wp:inline></w:drawing></w:r><w:r><w:t>${right}thẩm ty</w:t></w:r></w:p></w:body>`,
+      { margins: { left: 30, top: 20 } }).replace(/<img[^>]*>/, "[]").replace(/<[^>]+>/g, "");
+    const image = '<img src="x" name="Picture 1" align="bottom" width="9" height="9">';
+    const cases = [
+      ["", "", `nước 8.1\n${image}\nthẩm ty`],
+      ["  ", "", `nước 8.1  \n${image}\nthẩm ty`],
+      ["", " ", `nước 8.1\n${image}\nthẩm ty`],
+      ["  ", "", `<b>nước 8.1 \n</b>\n${image}\nthẩm ty`]
+    ];
+    for (const [left, right, html] of cases) {
+      const out = open(left, right, html);
+      check(out === `nước 8.1${left}[]${right}thẩm ty`, `Wrong spaces: ${JSON.stringify([left, right, out])}`);
+    }
+  });
+
+  test("Text box anchored to a margin keeps its own background picture and anchor", () => {
+    const xml = '<w:body><w:p><w:r><w:t>số </w:t></w:r><wp:anchor><wp:positionH relativeFrom="margin"><wp:posOffset>1080000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>540000</wp:posOffset></wp:positionV><wp:extent cx="1440000" cy="540000"/><wp:wrapNone/><wp:docPr id="1" name="Hộp 1"/><wps:wsp><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>hộp</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></wp:anchor><w:r><w:t>đường</w:t></w:r></w:p></w:body>';
+    const html = '<p>số <span class="sd-abs-pos" style="position: absolute; top: 0.59in; left: 1.18in; width: 151px"><img src="g" name="Shape1" align="left" width="151" height="57">\n</span><span id="Frame1" style="position: absolute; top: 0in; left: 0in; width: 1.58in"><p>\n\thộp</p>\n</span>đường\n</p>';
+    const out = new WriterAdapter(null)._preserveImportedFloatingFrames(html, xml, { margins: { left: 30, top: 20 } });
+    const box = out.match(/<span data-vno-float="textbox"[^>]*>/)?.[0] || "";
+    check(/data-vno-source-anchor="0"/.test(box) && /style="position:absolute;left:3cm;top:1.5cm;width:4cm;/.test(box), `Box not at its anchor: ${box}`);
+  });
+
+  test("Tabs of imported paragraphs are written as tab characters, layout line breaks as spaces", () => {
+    const tab = '<span class="vno-tab-character" data-vno-tab-character="true" style="display:inline-block;width:40px">\t</span>';
+    const out = new WriterAdapter(null)._tabCharactersForExport(`<p data-vno-pfx="pst=-">Họ\ntên${tab}Phòng</p><p>không tab</p>`);
+    check(/<p[^>]*white-space:\s*pre-wrap[^>]*>Họ tên<span[^>]*>\t<\/span>Phòng<\/p>/.test(out), `Tab lost: ${out}`);
+    const tidy = (html) => new WriterAdapter(null)._tabCharactersForExport(html);
+    check(tidy("<p><b>một </b>hết.\n</p>") === "<p><b>một </b>hết.</p>", "Layout newline before </p> becomes an extra space");
+    check(tidy("<p>hết. <b>x \n</b>\n</p>") === "<p>hết. <b>x </b></p>", "Real trailing space must stay");
+    check(tidy('<p data-vno-pfx="pst=-">số 5.0 \nđường\n ba\nhết</p>') === '<p data-vno-pfx="pst=-">số 5.0  đường  ba\nhết</p>', "Two spaces split by a line break must stay two");
+    check(tidy("<p><br/>\n\n</p>") === "<p><br/>\n\n</p>", "Empty paragraph must not change");
+    check(out.endsWith("<p>không tab</p>") && !out.includes("width:40px"), `Untouched parts changed: ${out}`);
+  });
+
+  test("Enter after a paragraph that starts a page does not start another page", () => {
+    const element = (style, extra = {}, previousElementSibling = null) => {
+      const attrs = { style, ...extra };
+      const el = { nodeType: 1, previousElementSibling, attrs, closest: () => el, getAttribute: (n) => attrs[n] ?? null, hasAttribute: (n) => n in attrs, setAttribute: (n, v) => { attrs[n] = v; } };
+      return el;
+    };
+    const run = (extra, previousStyle) => {
+      const block = element("margin: 0; page-break-before: always", extra, element(previousStyle));
+      const adapter = new WriterAdapter(null);
+      adapter.bodyDom = { contains: () => true };
+      adapter._dropClonedPageBreak({ anchorNode: block });
+      return block.attrs.style;
+    };
+    check(run({}, "page-break-before: always") === "margin: 0;", "Cloned page break stayed");
+    check(run({}, "margin: 0").includes("always"), "A real page break was removed");
+    check(run({ "data-vno-flow-page-before": "1" }, "page-break-before: always").includes("always"), "The user's own setting was removed");
+  });
+
   return results;
 }
-
-

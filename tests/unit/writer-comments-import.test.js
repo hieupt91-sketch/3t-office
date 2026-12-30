@@ -244,5 +244,20 @@ export async function runWriterCommentsImportTests() {
     }
   });
 
+  await asyncTest("Ghi chú gắn nửa từ, vắt qua chú thích hay chữ đậm, chữ lặp lại, đặt tại một điểm: không bỏ sót, đúng chỗ", async () => {
+    const run = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+    const start = id => `<w:commentRangeStart w:id="${id}"/>`;
+    const end = id => `<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`;
+    const xml = `<w:document><w:body><w:p>${run("Quyết chủ")}</w:p><w:p>${run("Q")}${start(1)}${run("uyết")}<w:r><w:footnoteReference w:id="1"/></w:r>${run(" ch")}${end(1)}${run("ủ số")}</w:p>`
+      + `<w:p>${start(2)}${run("một ")}${run("hai")}${end(2)}${run(" ba")}</w:p><w:p>${run("cuối a &amp; b")}<w:r><w:commentReference w:id="3"/></w:r></w:p></w:body></w:document>`;
+    const comments = `<w:comments>${[1, 2, 3].map(id => `<w:comment w:id="${id}" w:author="T"><w:p>${run(`ghi chú ${id}`)}</w:p></w:comment>`).join("")}</w:comments>`;
+    const html = '<p>Quyết chủ</p><p>Quyết<a class="sdfootnoteanc" name="a"><sup>1</sup></a> chủ số</p><p>một <b>hai</b> ba</p><p>cuối a &amp; b</p>';
+    const out = new WriterAdapter(null)._applyOoxmlCommentsToHtml(html, xml, comments);
+    if (out.comments.length !== 3) throw new Error(`Mất ghi chú: còn ${out.comments.length}/3`);
+    const plain = out.html.replace(/<mark\b[^>]*data-comment-id="writer-comment-import-(\d)"[^>]*>/g, "[$1:").replace(/<\/mark>/g, "]");
+    const expected = '<p>Quyết chủ</p><p>Q[1:uyết<a class="sdfootnoteanc" name="a"><sup>1</sup></a> ch]ủ số</p><p>[2:một <b>hai</b>] ba</p><p>cuối a &amp; [3:b]</p>';
+    if (plain !== expected) throw new Error(`Sai chỗ: ${plain}`);
+  });
+
   return results;
 }

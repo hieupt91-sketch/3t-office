@@ -5,7 +5,8 @@
 import { buildSeries } from "./sheet-series.js";
 import { parseInternalLink } from "./sheet-internal-link.js";
 import { presetOf, renderPresetGeometry } from "../../platform/shapes/shape-presets.js";
-import { shiftFormulaRefs, translateFormulaRefs, moveFormulaRefs, transposeFormulaRefs } from "./formula-ref-shift.js";
+import { splitFormulaStrings, shiftFormulaRefs, translateFormulaRefs, moveFormulaRefs, transposeFormulaRefs } from "./formula-ref-shift.js";
+import { createShift, shiftConditionalRule } from "./structure-shift.js";
 import { advancedFilterRows } from "./advanced-filter.js";
 import { expandStructuredReferences, hasStructuredReference, renameTableInStructuredReferences, renameColumnInStructuredReferences } from "./structured-references.js";
 import { FormulaEngine, FUNCTION_CATALOG } from "./formula-engine.js";
@@ -1856,7 +1857,32 @@ export class SheetGridController {
 
   getRowHeight(row, sheetName = this.activeSheet) {
     const stored = this._rowHeights(sheetName).get(Number(row));
-    return Number.isFinite(stored) ? stored : this.rowHeight;
+    if (Number.isFinite(stored)) return stored;
+    // S3-2: sách mở qua engine mang chiều cao hàng mặc định Excel theo sheet;
+    // hàng chưa nạp vẫn giữ đúng hình học cuộn thay vì fallback 26px.
+    const engineDefault = this.__vnoEngineDefaultRowHeights?.[sheetName];
+    return Number.isFinite(engineDefault) ? engineDefault : this.rowHeight;
+  }
+
+  /** S3-2 (§5.4): vùng hàng đã có trong model nạp một phần hay chưa. */
+  _engineRangeLoaded(sheet, r0, r1) {
+    const registry = this.__vnoEngineLoadedRanges;
+    if (!(registry instanceof Map)) return true;
+    const start = Math.max(1, Math.trunc(Number(r0) || 1));
+    const end = Math.max(start, Math.trunc(Number(r1) || start));
+    return (registry.get(sheet) || []).some(([a, b]) => a <= start && b >= end);
+  }
+
+  /** S3-2 móc 2: xin adapter nạp cửa sổ còn thiếu (không chặn lần vẽ hiện tại). */
+  _requestEngineWindow(sheet, r0, r1) {
+    if (typeof this.ensureEngineWindow !== "function") return;
+    if (this._engineRangeLoaded(sheet, r0, r1)) return;
+    try {
+      const pending = this.ensureEngineWindow(sheet, r0, r1);
+      pending?.catch?.(() => {});
+    } catch {
+      // Adapter tự báo trạng thái; lưới giữ nguyên vùng đang vẽ.
+    }
   }
 
   getColumnWidth(col, sheetName = this.activeSheet) {
@@ -2826,6 +2852,11 @@ export class SheetGridController {
     this._updateRangeSelectionVisuals();
     this._syncFormatToggleUI();
     this.focusGrid();
+    // S3-2 móc 2 (GoTo/hộp tên/chọn ô): ô đích chưa nạp thì nạp cửa sổ quanh
+    // nó; adapter mở rộng thành khối 200 hàng và vẽ lại khi xong.
+    if (options.scrollActive && this.activeSheet) {
+      this._requestEngineWindow(this.activeSheet, activeCoord.r, activeCoord.r);
+    }
   }
 
   /**
@@ -5060,6 +5091,9 @@ export class SheetGridController {
     this.sheets = [defaultSheetName];
     this.activeSheet = defaultSheetName;
     this.sheetsData = { [defaultSheetName]: new Map() };
+    this.forgetCellMoves();
+    this.knownHiddenRowsBySheet = {};
+    this.resetFormulaState();
     this.sheetStates = {
       [defaultSheetName]: { hiddenRows: new Set(), activeFilters: new Map(), isFilterActive: false, isFrozenPanes: false, frozenRows: 0, frozenCols: 0, splitRow: 0, splitCol: 0, splitX: 0, splitY: 0, selectedCoord: { r: 1, c: "A" } }
     };
@@ -5101,6 +5135,13 @@ export class SheetGridController {
     this.hiddenRows = new Set();
     this.activeFilters = new Map();
     this.rowCount = MAX_ROW_COUNT;
+    // S3-2: sổ trắng không còn phiên engine nào.
+    this.contentBoundsBySheet = {};
+    this.__vnoEngineLoadedRanges = null;
+    this.__vnoEngineMaterializedSheets = null;
+    this.__vnoEngineDefaultRowHeights = null;
+    this.__vnoEnginePayload = null;
+    this.__vnoEngineStaleCells = new Set();
     this.cols = ALL_COLS;
     this.currentStartRow = 1;
     this.currentEndRow = 40;
@@ -5234,6 +5275,14 @@ export class SheetGridController {
     this.splitY = nextState.splitY || 0;
     this.selectedCoord = { ...nextState.selectedCoord };
     this.selectionRange = { start: { ...this.selectedCoord }, end: { ...this.selectedCoord } };
+    // S3-2 móc 1–2: biên cuộn theo contentBounds của sheet mới + nạp cửa sổ
+    // quanh ô chọn nếu sheet chưa được điền (render bên dưới cũng sẽ xin).
+    const engineBounds = this.contentBoundsBySheet?.[sheetName];
+    if (engineBounds) {
+      this.rowCount = Math.max(200, (Number(engineBounds.lastRow) || 0) + 50);
+      this._invalidateRowTopsCache(sheetName);
+    }
+    this._requestEngineWindow(sheetName, Math.max(1, this.selectedCoord.r - 8), this.selectedCoord.r + 40);
 
     if (this.container && this.container.classList) {
       if (this.isFilterActive) {
@@ -5315,6 +5364,7 @@ export class SheetGridController {
     if (isNewSheet && this._guardWorkbookStructure()) return false;
     if (isNewSheet) {
       this.sheets.push(sheetName);
+      this._noteCellMove("any", sheetName); // có thể trùng tên một trang đã xóa của tệp gốc
     }
     if (!this.sheetsData) {
       this.sheetsData = {};
@@ -5473,7 +5523,7 @@ export class SheetGridController {
       "conditionalFormattingBySheet", "dataValidationsBySheet", "chartsBySheet",
       "imagesBySheet", "textBoxesBySheet", "shapesBySheet", "drawingOrderBySheet", "groupsBySheet", "pivotTablesBySheet", "tablesBySheet", "outlineGroupsBySheet",
       "rowHeightsBySheet", "colWidthsBySheet", "userHiddenRowsBySheet", "userHiddenColsBySheet",
-      "protectionBySheet", "dataTablesBySheet"
+      "protectionBySheet", "dataTablesBySheet", "cellMovesBySheet", "knownHiddenRowsBySheet"
     ];
   }
 
@@ -5996,6 +6046,11 @@ export class SheetGridController {
         if (item.ref) item.ref = this._rewriteSheetNameInText(item.ref, oldName, newName);
       });
     };
+    for (const rule of Object.values(this.dataValidationsBySheet || {}).flat()) {
+      for (const key of ["formula1", "formula2", "source"]) {
+        if (String(rule?.[key] ?? "").startsWith("=")) rule[key] = this._rewriteSheetNameInText(rule[key], oldName, newName);
+      }
+    }
     rewriteNamed(this.namedRangesWorkbook);
     Object.values(this.namedRangesBySheet || {}).forEach(rewriteNamed);
     Object.values(this.pivotTablesBySheet || {}).forEach(list => {
@@ -6008,6 +6063,7 @@ export class SheetGridController {
 
   _renameSheetKey(oldName, newName) {
     if (oldName === newName) return;
+    this._noteCellMove("any", oldName); // tên mới có thể trùng tên một trang khác của tệp gốc
     for (const key of this._sheetKeyedCollections()) {
       const bag = this[key];
       if (!bag || typeof bag !== "object") continue;
@@ -6135,8 +6191,11 @@ export class SheetGridController {
       isFrozenPanes: !!state.isFrozenPanes,
       frozenRows: state.frozenRows || 0,
       frozenCols: state.frozenCols || 0,
+      ...(state.filterRange ? { filterRange: state.filterRange } : {}),
       selectedCoord: { ...(state.selectedCoord || { r: 1, c: "A" }) }
     };
+    this._cloneSheetTables(sourceName, targetName);
+    this.dataTablesBySheet[targetName] = structuredClone(this.dataTablesBySheet[sourceName] || []);
     this.conditionalFormattingBySheet[targetName] = structuredClone(this.conditionalFormattingBySheet[sourceName] || []);
     this.dataValidationsBySheet[targetName] = structuredClone(this.dataValidationsBySheet[sourceName] || []);
     this.chartsBySheet[targetName] = structuredClone(this.chartsBySheet[sourceName] || []);
@@ -6159,6 +6218,32 @@ export class SheetGridController {
     this.userHiddenRowsBySheet[targetName] = new Set(this.userHiddenRowsBySheet[sourceName] || []);
     this.userHiddenColsBySheet[targetName] = new Set(this.userHiddenColsBySheet[sourceName] || []);
     this.protectionBySheet[targetName] = structuredClone(this.protectionBySheet[sourceName] || { enabled: false, password: "" });
+  }
+
+  // Tên bảng là duy nhất trong cả sổ (Excel báo tệp hỏng nếu trùng): bản chép nhận tên mới, và công thức
+  // trong trang chép trỏ sang bảng của chính nó, như Excel làm.
+  _cloneSheetTables(sourceName, targetName) {
+    const renamed = new Map();
+    const taken = new Set(Object.values(this.tablesBySheet || {}).flat().map(table => String(table.name).toLowerCase()));
+    this.tablesBySheet[targetName] = (this.tablesBySheet[sourceName] || []).map(source => {
+      const table = structuredClone(source);
+      let stem = String(source.name || "Table").replace(/\d+$/, "").slice(0, 240) || "Table";
+      if (/^([A-Z]{1,3}|R)$/i.test(stem)) stem += "_"; // "Abc1" là địa chỉ ô, Excel không nhận làm tên bảng
+      let index = 1;
+      while (taken.has(`${stem}${index}`.toLowerCase())) index++;
+      table.name = `${stem}${index}`;
+      taken.add(table.name.toLowerCase());
+      renamed.set(String(source.name).toLowerCase(), table.name);
+      return table;
+    });
+    if (!renamed.size) return;
+    const retarget = formula => splitFormulaStrings(formula)
+      .map(part => part.startsWith('"') ? part : part.replace(/(^|[^\p{L}\p{N}_.!'\]])([\p{L}_\\][\p{L}\p{N}_.]*)(?=\[)/gu,
+        (all, lead, name) => lead + (renamed.get(name.toLowerCase()) || name)))
+      .join("");
+    for (const cell of this.sheetsData[targetName].values()) {
+      if (typeof cell?.formula === "string" && cell.formula.includes("[")) cell.formula = retarget(cell.formula);
+    }
   }
 
   copySheet(sourceName, beforeName, recordUndo = true) {
@@ -6709,6 +6794,14 @@ export class SheetGridController {
     this.currentEndRow = endRow;
     this.currentStartColNum = startColNum;
     this.currentEndColNum = endColNum;
+
+    // S3-2 móc 2: sắp vẽ hàng chưa nạp thì xin cửa sổ đó; lần vẽ này vẫn
+    // dựng khung trống và adapter vẽ lại khi dữ liệu về.
+    if (this.activeSheet) {
+      this._requestEngineWindow(this.activeSheet, startRow, endRow);
+      const frozen = Math.min(this.frozenRows || 0, this.rowCount);
+      if (frozen > 0) this._requestEngineWindow(this.activeSheet, 1, frozen);
+    }
 
     if (this.table) {
       const totalW = 44 + this._totalWidth();
@@ -8222,6 +8315,12 @@ export class SheetGridController {
     };
     for (const id of formulaIds) if (!visit(id)) return null;
     return ordered.map(id => graph.formulas.get(id));
+  }
+
+  /** Quên đồ thị phụ thuộc và bộ đệm công thức; gọi khi dữ liệu các sheet bị thay cả cụm mà không qua sửa ô. */
+  resetFormulaState() {
+    this._formulaDependencyGraph = null;
+    this.formulaEngine?.clearCache?.();
   }
 
   _recalculateAllFormulas(excludeKey, force = false, incremental = null) {
@@ -13607,7 +13706,7 @@ export class SheetGridController {
     const current = item?.style?.numberFormat;
     const config = structuredClone(current || { category: "general" });
     if (["text", "date", "time"].includes(config.category)) return false;
-    let displayedDecimals = Number(config.decimals) || 0;
+    let displayedDecimals = Number(config.decimals ?? NumberFormatter.formatCodeDecimals(config.excelCode || config.customPattern)) || 0;
     if (config.category === "general") {
       const text = String(item?.val ?? "");
       const decimalPart = text.match(/[.,](\d+)(?:[eE][+-]?\d+)?$/)?.[1];
@@ -13617,6 +13716,16 @@ export class SheetGridController {
       config.negativeStyle = 0;
     }
     config.decimals = Math.max(0, Math.min(30, displayedDecimals + (direction > 0 ? 1 : -1)));
+    // Tệp nhập vào mang sẵn mã Excel và kiểu ODF gốc; bản lưu ưu tiên chúng nên phải đổi theo, nếu không lần lưu mất thay đổi.
+    delete config.odf;
+    if (config.excelCodeInferred) {
+      delete config.excelCode;
+      delete config.excelCodeInferred;
+    } else {
+      for (const key of ["excelCode", "code", "customPattern"]) {
+        if (config[key]) config[key] = NumberFormatter.formatCodeWithDecimals(config[key], config.decimals);
+      }
+    }
     return this.applyNumberFormat(config);
   }
 
@@ -18009,8 +18118,19 @@ export class SheetGridController {
       ,mergedRanges: structuredClone(this.mergedRangesBySheet[sheetName] || []),
       slicers: structuredClone(this.slicersBySheet?.[sheetName] || []),
       tables: structuredClone(this.tablesBySheet[sheetName] || []),
+      charts: structuredClone(this.chartsBySheet[sheetName] || []),
+      anchors: this._objectAnchors(sheetName),
+      moves: { epoch: this.cellMovesEpoch || 0, list: [...(this.cellMovesBySheet?.[sheetName] || [])] },
+      scenarios: structuredClone(this.scenariosBySheet?.[sheetName] || []),
+      namedRanges: structuredClone({ workbook: this.namedRangesWorkbook, sheets: this.namedRangesBySheet || {} }),
       rowColLayout: this._snapshotRowColLayout(sheetName)
     };
+  }
+
+  /** Chỗ neo của ảnh, hộp chữ, hình: chỉ chụp chỗ neo, vì dữ liệu ảnh có thể rất lớn. */
+  _objectAnchors(sheetName) {
+    return [this.imagesBySheet, this.textBoxesBySheet, this.shapesBySheet].map(store =>
+      (store?.[sheetName] || []).filter(item => item.anchor?.c).map(item => [item.id, { ...item.anchor }]));
   }
 
   _restoreGridStructure(snapshot) {
@@ -18031,7 +18151,20 @@ export class SheetGridController {
     this.mergedRangesBySheet[snapshot.sheetName] = structuredClone(snapshot.mergedRanges || []);
     this.tablesBySheet[snapshot.sheetName] = structuredClone(snapshot.tables || []);
     this.slicersBySheet[snapshot.sheetName] = (snapshot.slicers || []).map(normalizeTableSlicer);
+    if (snapshot.moves?.epoch === (this.cellMovesEpoch || 0)) (this.cellMovesBySheet ||= {})[snapshot.sheetName] = [...snapshot.moves.list];
+    else this._noteCellMove("any", snapshot.sheetName); // hoàn tác qua một lần lưu: tệp trên đĩa đang ở trạng thái khác
+    if (snapshot.charts) this.chartsBySheet[snapshot.sheetName] = structuredClone(snapshot.charts);
+    if (snapshot.scenarios && this.scenariosBySheet) this.scenariosBySheet[snapshot.sheetName] = structuredClone(snapshot.scenarios);
+    if (snapshot.namedRanges) {
+      this.namedRangesWorkbook = structuredClone(snapshot.namedRanges.workbook);
+      this.namedRangesBySheet = structuredClone(snapshot.namedRanges.sheets);
+    }
+    [this.imagesBySheet, this.textBoxesBySheet, this.shapesBySheet].forEach((store, index) => {
+      const anchors = new Map(snapshot.anchors?.[index] || []);
+      for (const item of store?.[snapshot.sheetName] || []) if (anchors.has(item.id)) item.anchor = { ...anchors.get(item.id) };
+    });
     for (const entry of snapshot.crossSheet || []) {
+      if (entry.validations) { this.dataValidationsBySheet[entry.sheet] = structuredClone(entry.validations); continue; }
       const target = this.sheetsData[entry.sheet]?.get(entry.key);
       if (target) target.formula = entry.formula;
     }
@@ -18083,16 +18216,6 @@ export class SheetGridController {
         return `${prefix}${colAbs}${nextCol}${rowAbs}${nextRow}`;
       });
     }).join("");
-  }
-
-  _shiftRange(range, axis, insertionPoint, direction = 1) {
-    if (!range?.start || !range?.end) return range;
-    const cmp = value => direction > 0 ? value >= insertionPoint : value > insertionPoint;
-    const shift = point => ({
-      c: axis === "col" && cmp(this._columnNumber(point.c)) ? this._columnLabel(this._columnNumber(point.c) + direction) : point.c,
-      r: axis === "row" && cmp(point.r) ? point.r + direction : point.r
-    });
-    return { ...structuredClone(range), start: shift(range.start), end: shift(range.end) };
   }
 
   _renderColumnHeaders(startColNum = this.currentStartColNum || 1, endColNum = this.currentEndColNum || Math.min(this.cols.length, 30)) {
@@ -18156,11 +18279,18 @@ export class SheetGridController {
   }
 
   _shiftGridMetadata(axis, insertionPoint, direction = 1) {
+    // Hàng/cột dịch chỗ: lưu theo từng ô không diễn tả được, phải lưu cả tài liệu.
+    this.structureRevision = (this.structureRevision || 0) + 1;
+    this._noteCellMove(`${axis}:${insertionPoint}:${direction}`);
     const sheet = this.activeSheet;
     const cmp = value => direction > 0 ? value >= insertionPoint : value > insertionPoint;
-    const shiftRange = range => this._shiftRange(range, axis, insertionPoint, direction);
-    this.conditionalFormattingBySheet[sheet] = (this.conditionalFormattingBySheet[sheet] || []).map(rule => ({ ...rule, range: shiftRange(rule.range) }));
-    this.dataValidationsBySheet[sheet] = (this.dataValidationsBySheet[sheet] || []).map(rule => ({ ...rule, range: shiftRange(rule.range) }));
+    const move = createShift(axis, insertionPoint, direction);
+    const shiftRange = range => move.range(range);
+    this._shiftFloatingObjects(move);
+    this.conditionalFormattingBySheet[sheet] = (this.conditionalFormattingBySheet[sheet] || []).map(rule => shiftConditionalRule(rule, move, sheet)).filter(Boolean);
+    this.dataValidationsBySheet[sheet] = (this.dataValidationsBySheet[sheet] || []).map(rule => ({
+      ...this._shiftValidationFormulas(rule, sheet, axis, insertionPoint, direction), range: shiftRange(rule.range)
+    })).filter(rule => rule.range);
     this.mergedRangesBySheet[sheet] = (this.mergedRangesBySheet[sheet] || []).flatMap(range => {
       if (direction > 0) return [shiftRange(range)];
       const normalized = this._normalizeRange(range);
@@ -18189,14 +18319,15 @@ export class SheetGridController {
     }
     this.commentsBySheet[sheet] = comments;
 
-    if (this.printAreaBySheet[sheet]) this.printAreaBySheet[sheet] = this._shiftCellReference(this.printAreaBySheet[sheet], axis, insertionPoint, direction);
+    if (this.printAreaBySheet[sheet]) this.printAreaBySheet[sheet] = move.text(this.printAreaBySheet[sheet]) || null;
     const breaks = structuredClone(this.pageBreaksBySheet[sheet] || { rows: [], cols: [] });
     if (axis === "row") breaks.rows = breaks.rows.map(row => cmp(row) ? row + direction : row);
     else breaks.cols = breaks.cols.map(col => cmp(this._columnNumber(col)) ? this._columnLabel(this._columnNumber(col) + direction) : col);
     this.pageBreaksBySheet[sheet] = breaks;
 
-    this.hiddenRows = new Set([...this.hiddenRows].map(row => axis === "row" && cmp(row) ? row + direction : row));
-    if (axis === "col") this.activeFilters = new Map([...this.activeFilters].map(([col, values]) => [cmp(this._columnNumber(col)) ? this._columnLabel(this._columnNumber(col) + direction) : col, values]));
+    const removed = value => direction < 0 && value === insertionPoint;
+    if (axis === "row") this.hiddenRows = new Set([...this.hiddenRows].filter(row => !removed(row)).map(row => cmp(row) ? row + direction : row));
+    if (axis === "col") this.activeFilters = new Map([...this.activeFilters].filter(([col]) => !removed(this._columnNumber(col))).map(([col, values]) => [cmp(this._columnNumber(col)) ? this._columnLabel(this._columnNumber(col) + direction) : col, values]));
 
     const shiftKeyedMap = (source, toKey) => {
       const next = new Map();
@@ -18223,6 +18354,122 @@ export class SheetGridController {
       this.colWidthsBySheet[sheet] = shiftKeyedMap(this._colWidths(sheet), value => this._columnLabel(value));
       this.userHiddenColsBySheet[sheet] = shiftKeyedSet(this._userHiddenCols(sheet), value => this._columnLabel(value));
     }
+    this._invalidateRowTopsCache(sheet);
+    this._shiftNamedStructures(move);
+  }
+
+  /**
+   * Các lần dời ô kể từ lần mở hoặc lưu gần nhất. Phép lưu XLSX sửa một số thứ theo tệp gốc bằng toạ độ ô, nên phải biết
+   * trang nào toạ độ đã khác. "any" = không diễn tả được bằng chèn/xóa cả hàng, cả cột.
+   */
+  _noteCellMove(move, sheet = this.activeSheet) {
+    const moves = (this.cellMovesBySheet ||= {})[sheet] ||= [];
+    if (moves.length < 1000) moves.push(move);
+    else moves[moves.length - 1] = "any";
+  }
+
+  /** Tệp trên đĩa giờ đã chứa `counts[trang]` lần dời đầu tiên; những lần dời trong lúc đang lưu thì còn lại. */
+  forgetCellMoves(counts = null) {
+    this.cellMovesEpoch = (this.cellMovesEpoch || 0) + 1;
+    this.cellMovesBySheet = Object.fromEntries(Object.entries(counts ? this.cellMovesBySheet || {} : {})
+      .map(([sheet, moves]) => [sheet, moves.slice(counts[sheet] || 0)]).filter(([, moves]) => moves.length));
+  }
+
+  /** Biểu đồ và ảnh phía dưới/bên phải chỗ chèn đi theo ô. Gọi TRƯỚC khi dời cỡ hàng cột vì cần vị trí cũ. */
+  _shiftFloatingObjects(move) {
+    const sheet = this.activeSheet;
+    const row = move.axis === "row", place = row ? "y" : "x";
+    const top = row ? this._rowTop(move.at) : this._colLeft(move.at);
+    const size = (row ? this._rowTop(move.at + 1) : this._colLeft(move.at + 1)) - top;
+    const added = row ? this.rowHeight : this.defaultColWidth;
+    for (const chart of this.chartsBySheet[sheet] || []) {
+      const range = move.range(chart.range);
+      if (range) chart.range = range; // nguồn bị xóa hết: giữ vùng cũ để biểu đồ không vỡ, như trước đây
+      const position = Number(chart[place]);
+      if (!Number.isFinite(position) || position < top) continue;
+      chart[place] = move.delta > 0 ? position + added : Math.max(top, position - size);
+    }
+    for (const list of [this.imagesBySheet?.[sheet], this.textBoxesBySheet?.[sheet], this.shapesBySheet?.[sheet]]) {
+      for (const item of list || []) if (item.anchor?.c) item.anchor = { ...item.anchor, ...(move.point(item.anchor) || {}) };
+    }
+  }
+
+  /** Bảng, bộ lọc, tên vùng, nhóm hàng cột, tiêu đề in, công thức mảng, kịch bản: dời vùng như Excel. */
+  _shiftNamedStructures(move) {
+    const sheet = this.activeSheet, state = this.sheetStates[sheet];
+    if (state?.filterRange) {
+      state.filterRange = move.text(state.filterRange);
+      if (!state.filterRange) { this.activeFilters.clear(); this.hiddenRows.clear(); }
+    }
+    this.outlineGroupsBySheet[sheet] = (this.outlineGroupsBySheet[sheet] || []).flatMap(group => {
+      if (group.axis !== move.axis) return [group];
+      const next = move.span(group.start, group.end);
+      return next ? [{ ...group, start: next[0], end: next[1] }] : [];
+    });
+    const titles = this.pageSetupBySheet[sheet]?.printTitles, side = move.axis === "row" ? "rows" : "cols";
+    if (titles?.[side]) {
+      const [start, end = start] = titles[side].split(":");
+      const next = move.text(`${start}:${end}`).split(":");
+      this.pageSetupBySheet[sheet] = { ...this.pageSetupBySheet[sheet], printTitles: { ...titles, [side]: next[0] === next[1] || !next[0] ? next[0] : next.join(":") } };
+    }
+    const names = (list, owner) => (list || []).flatMap(item => {
+      if ((item.sheet || owner) !== sheet) return [item];
+      const ref = move.text(item.ref);
+      return ref ? [ref === item.ref ? item : { ...item, ref }] : [];
+    });
+    this.namedRangesWorkbook = names(this.namedRangesWorkbook);
+    for (const owner of Object.keys(this.namedRangesBySheet || {})) this.namedRangesBySheet[owner] = names(this.namedRangesBySheet[owner], owner);
+    for (const item of this.cellsData.values()) {
+      if (item.arrayRange) item.arrayRange = move.text(item.arrayRange) || item.arrayRange;
+      if (item.sparkline?.sourceRange?.start) item.sparkline.sourceRange = move.range(item.sparkline.sourceRange) || item.sparkline.sourceRange;
+    }
+    for (const scenario of this.scenariosBySheet?.[sheet] || []) {
+      if (Array.isArray(scenario.changingCells)) scenario.changingCells = scenario.changingCells.map(coord => move.text(coord) || coord);
+    }
+    this._shiftTables(move);
+  }
+
+  _shiftTables(move) {
+    const sheet = this.activeSheet;
+    const kept = [];
+    for (const old of this.tablesBySheet[sheet] || []) {
+      const bounds = this._normalizeRange(this._parseRange(old.ref));
+      const ref = move.text(old.ref);
+      if (!bounds || !ref) continue;
+      const table = { ...old, ref };
+      if (move.axis === "row" && move.delta < 0) {
+        if (move.at === bounds.start.r && table.hasHeaders !== false) { table.hasHeaders = false; table.showAutoFilter = false; }
+        if (move.at === bounds.end.r && table.showTotals) table.showTotals = false;
+      }
+      const next = this._normalizeRange(this._parseRange(ref));
+      const height = next.end.r - next.start.r + 1;
+      if (height <= (table.hasHeaders === false ? 0 : 1) + (table.showTotals ? 1 : 0)) continue; // hết dòng dữ liệu: thành vùng thường
+      kept.push(table);
+      const width = next => this._columnNumber(next.end.c) - this._columnNumber(next.start.c) + 1;
+      if (height === bounds.end.r - bounds.start.r + 1 && width(next) === width(bounds)) continue;
+      if (move.axis === "col" && move.delta > 0 && table.hasHeaders !== false) {
+        const coord = `${this._columnLabel(move.at)}${next.start.r}`;
+        const used = new Set();
+        for (let c = this._columnNumber(next.start.c); c <= this._columnNumber(next.end.c); c++) used.add(String(this.cellsData.get(`${this._columnLabel(c)}${next.start.r}`)?.val ?? "").trim().toLowerCase());
+        let index = 1;
+        while (used.has(`column${index}`)) index++;
+        this.cellsData.set(coord, { val: `Column${index}`, formula: "", style: {} }); // Excel báo tệp hỏng nếu tên cột khác chữ ở ô tiêu đề
+      }
+      this._styleTableRange(table);
+    }
+    this.tablesBySheet[sheet] = kept;
+  }
+
+  /** Nguồn và giới hạn của quy tắc kiểm tra trỏ tới trang đang chèn/xóa hàng-cột phải đi theo; không đổi gì thì trả chính `rule`. */
+  _shiftValidationFormulas(rule, ownerSheet, axis, at, delta) {
+    let next = rule;
+    for (const key of ["formula1", "formula2", "source"]) {
+      const formula = rule[key];
+      if (typeof formula !== "string" || !formula.startsWith("=")) continue;
+      const shifted = shiftFormulaRefs(formula, { ownerSheet, targetSheet: this.activeSheet, axis, at, delta });
+      if (shifted !== formula) next = { ...next, [key]: shifted };
+    }
+    return next;
   }
 
   /**
@@ -18233,6 +18480,12 @@ export class SheetGridController {
     const changes = [];
     for (const sheet of this.sheets || []) {
       if (sheet === this.activeSheet) continue;
+      const rules = this.dataValidationsBySheet[sheet] || [];
+      const nextRules = rules.map(rule => this._shiftValidationFormulas(rule, sheet, axis, at, delta));
+      if (nextRules.some((rule, index) => rule !== rules[index])) {
+        changes.push({ sheet, validations: true, before: rules, after: nextRules });
+        this.dataValidationsBySheet[sheet] = nextRules;
+      }
       const map = this.sheetsData[sheet];
       if (!map) continue;
       for (const [key, item] of map.entries()) {
@@ -18247,8 +18500,11 @@ export class SheetGridController {
   _recordGridStructureHistory(before, crossSheet = []) {
     const after = this._snapshotGridStructure();
     if (crossSheet.length) {
-      before.crossSheet = crossSheet.map(change => ({ sheet: change.sheet, key: change.key, formula: change.before }));
-      after.crossSheet = crossSheet.map(change => ({ sheet: change.sheet, key: change.key, formula: change.after }));
+      const side = name => crossSheet.map(change => change.validations
+        ? { sheet: change.sheet, validations: change[name] }
+        : { sheet: change.sheet, key: change.key, formula: change[name] });
+      before.crossSheet = side("before");
+      after.crossSheet = side("after");
     }
     this._recordHistory({ type: "grid-structure", sheet: this.activeSheet, before, after });
   }
@@ -18387,7 +18643,9 @@ export class SheetGridController {
     const shiftAmount = endColIdx - startColIdx + 1;
     if (startColIdx < 0 || endColIdx < 0 || shiftAmount <= 0) return false;
 
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const before = this._snapshotGridStructure();
+    this._noteCellMove("any");
 
     let maxColIdx = endColIdx;
     for (const [key] of this.cellsData.entries()) {
@@ -18445,7 +18703,9 @@ export class SheetGridController {
     const shiftAmount = normalized.end.r - normalized.start.r + 1;
     if (startColIdx < 0 || endColIdx < 0 || shiftAmount <= 0) return false;
 
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const before = this._snapshotGridStructure();
+    this._noteCellMove("any");
 
     let maxRow = normalized.end.r;
     for (const [key] of this.cellsData.entries()) {
@@ -18501,7 +18761,9 @@ export class SheetGridController {
     const shiftAmount = endColIdx - startColIdx + 1;
     if (startColIdx < 0 || endColIdx < 0 || shiftAmount <= 0) return false;
 
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const before = this._snapshotGridStructure();
+    this._noteCellMove("any");
 
     for (let r = normalized.start.r; r <= normalized.end.r; r++) {
       for (let cIdx = startColIdx; cIdx < this.cols.length; cIdx++) {
@@ -18546,7 +18808,9 @@ export class SheetGridController {
     const shiftAmount = normalized.end.r - normalized.start.r + 1;
     if (startColIdx < 0 || endColIdx < 0 || shiftAmount <= 0) return false;
 
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const before = this._snapshotGridStructure();
+    this._noteCellMove("any");
 
     for (let cIdx = startColIdx; cIdx <= endColIdx; cIdx++) {
       const col = this.cols[cIdx];
@@ -19495,9 +19759,44 @@ export class SheetGridController {
     return [...rules].reverse().find(rule => this._rangeContains(rule.range, col, row)) || null;
   }
 
+  /** Công thức của quy tắc viết theo ô đầu vùng; đổi sang ô đang xét như Excel. */
+  _validationFormulaAt(rule, formula, col, row) {
+    const start = this._normalizeRange(rule.range).start;
+    return translateFormulaRefs(formula, row - start.r, this._columnNumber(col) - this._columnNumber(start.c));
+  }
+
+  /** Các lựa chọn của quy tắc danh sách tại một ô; null khi nguồn là công thức không quy về được một vùng. */
+  validationListValues(rule, col = rule?.range?.start?.c, row = rule?.range?.start?.r) {
+    if (!rule?.source) return rule?.values || [];
+    const text = this._validationFormulaAt(rule, rule.source, col, row).slice(1);
+    const parsed = this.formulaEngine?._parseReference?.(text);
+    const match = /^([A-Z]+)(\d+)?(?::([A-Z]+)(\d+)?)?$/.exec(parsed?.ref || "");
+    const cells = parsed?.sheet ? this.sheetsData[parsed.sheet] : this.cellsData;
+    if (!match || !cells || (!match[2] && !match[3])) return null;
+    const first = this._columnNumber(match[1]), last = this._columnNumber(match[3] || match[1]);
+    const top = Number(match[2] || 1);
+    let bottom = Number(match[4] || (match[3] ? 1048576 : top));
+    if ((bottom - top + 1) * (last - first + 1) > cells.size) {
+      // Vùng cả cột: chỉ đi tới hàng cuối có dữ liệu.
+      let used = 0;
+      for (const key of cells.keys()) used = Math.max(used, Number(/\d+$/.exec(key)?.[0]) || 0);
+      bottom = Math.min(bottom, used);
+    }
+    const values = new Set();
+    for (let r = top; r <= bottom; r++) {
+      for (let c = first; c <= last; c++) {
+        const text = String(cells.get(`${this._columnLabel(c)}${r}`)?.val ?? "").trim();
+        if (text) values.add(text);
+      }
+    }
+    return [...values];
+  }
+
   validateCellValue(col, row, value = this.cellsData.get(`${col}${row}`)?.val ?? "") {
     const rule = this.getValidationForCell(col, row);
-    const result = validateDataRule(rule, value, formula => this.formulaEngine?.evaluate?.(formula));
+    const result = validateDataRule(rule, value,
+      formula => this.formulaEngine?.evaluate?.(this._validationFormulaAt(rule, formula, col, row)),
+      listRule => this.validationListValues(listRule, col, row));
     return { ...result, message: result.valid ? "" : defaultValidationMessage(rule) };
   }
 
@@ -19518,10 +19817,14 @@ export class SheetGridController {
       }
       const addPiece = (startCol, startRow, endCol, endRow) => {
         if (startCol > endCol || startRow > endRow) return;
-        pieces.push({ ...structuredClone(rule), id: `${rule.id}-part-${pieces.length + 1}`, range: {
+        const piece = { ...structuredClone(rule), id: `${rule.id}-part-${pieces.length + 1}`, range: {
           start: { c: this._columnLabel(startCol), r: startRow },
           end: { c: this._columnLabel(endCol), r: endRow }
-        } });
+        } };
+        for (const key of ["formula1", "formula2", "source"]) {
+          if (String(rule[key] ?? "").startsWith("=")) piece[key] = this._validationFormulaAt(rule, rule[key], piece.range.start.c, startRow);
+        }
+        pieces.push(piece);
       };
       addPiece(colNum(source.start.c), source.start.r, colNum(source.end.c), top - 1);
       addPiece(colNum(source.start.c), bottom + 1, colNum(source.end.c), source.end.r);
@@ -19585,14 +19888,16 @@ export class SheetGridController {
   _showValidationDropdown(cell, col, row) {
     if (!cell || typeof document === "undefined") return;
     const rule = this.getValidationForCell(col, row);
-    if (!rule || rule.type !== "list") return;
+    if (!rule || rule.type !== "list" || rule.hideDropDown) return;
+    const values = this.validationListValues(rule, col, row);
+    if (!values) return;
     const select = document.createElement("select");
     select.className = "vno-cell-validation-select";
     select.setAttribute("aria-label", t("sheetDialogs.selectCellValue", { col, row }) || `Chọn giá trị cho ô ${col}${row}`);
-    select.innerHTML = `<option value="">${t("sheetDialogs.chooseOption", "-- Chọn --")}</option>` + rule.values
+    select.innerHTML = `<option value="">${t("sheetDialogs.chooseOption", "-- Chọn --")}</option>` + values
       .map(value => `<option value="${this._escapeHtml(value)}">${this._escapeHtml(value)}</option>`).join("");
     const current = String(this.cellsData.get(`${col}${row}`)?.val ?? "");
-    if (rule.values.includes(current)) select.value = current;
+    if (values.includes(current)) select.value = current;
     select.addEventListener("click", event => event.stopPropagation());
     select.addEventListener("change", () => {
       this.setCellValue(col, row, select.value);

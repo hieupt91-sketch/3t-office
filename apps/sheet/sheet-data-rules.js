@@ -83,6 +83,9 @@ export function normalizeValidationConfig(config) {
     errorMessage: String(config.errorMessage || "")
   };
   if (config.type === "list") {
+    // Như Excel: nguồn bắt đầu bằng "=" là vùng ô, tên vùng hoặc công thức, không phải các giá trị gõ tay.
+    const source = String(config.source || (Array.isArray(config.values) ? "" : config.values ?? config.formula1) || "").trim();
+    if (source.startsWith("=")) return source.length > 1 ? { ...common, type: "list", values: [], source } : null;
     const values = Array.isArray(config.values)
       ? config.values.map(String).map(value => value.trim()).filter(Boolean)
       : String(config.values ?? config.formula1 ?? "").split(/[,;]/).map(value => value.trim()).filter(Boolean);
@@ -103,13 +106,18 @@ export function normalizeValidationConfig(config) {
   return { ...common, type: config.type, operator, formula1, formula2: Number.isFinite(formula2) ? formula2 : undefined };
 }
 
-export function validateDataRule(rule, value, evaluateFormula) {
+/**
+ * @param {(rule: object) => string[]|null} [listValues] giá trị của danh sách lấy từ vùng ô; null khi không tính được nguồn
+ */
+export function validateDataRule(rule, value, evaluateFormula, listValues) {
   if (!rule) return { valid: true, rule };
   const blank = String(value ?? "").trim() === "";
   if (blank && rule.allowBlank !== false) return { valid: true, rule };
   let valid = false;
   if (rule.type === "list") {
-    valid = (rule.values || []).includes(String(value ?? "").trim());
+    const values = rule.source ? listValues?.(rule) : rule.values || [];
+    // Nguồn không tính được (ví dụ INDIRECT) thì không chặn người dùng.
+    valid = !values || values.includes(String(value ?? "").trim());
   } else if (rule.type === "custom") {
     try { valid = !!evaluateFormula?.(rule.formula1); } catch { valid = false; }
   } else {
@@ -118,9 +126,16 @@ export function validateDataRule(rule, value, evaluateFormula) {
       : type === "time" ? parseTimeValue(value)
         : type === "textLength" ? String(value ?? "").length
           : finite(value);
-    const first = finite(rule.formula1 ?? rule.min);
-    const second = finite(rule.formula2 ?? rule.max);
-    valid = Number.isFinite(actual) && (type !== "whole" || Number.isInteger(actual))
+    // Giới hạn có thể là công thức đọc từ tệp, như "=TODAY()" hay "=$A$1".
+    const limit = operand => {
+      if (!String(operand ?? "").startsWith("=")) return finite(operand);
+      try { return finite(evaluateFormula?.(operand)); } catch { return NaN; }
+    };
+    const first = limit(rule.formula1 ?? rule.min);
+    const second = limit(rule.formula2 ?? rule.max);
+    const unknownLimit = [[rule.formula1, first], [rule.formula2, second]]
+      .some(([operand, number]) => String(operand ?? "").startsWith("=") && !Number.isFinite(number));
+    valid = unknownLimit || Number.isFinite(actual) && (type !== "whole" || Number.isInteger(actual))
       && compare(rule.operator || "between", actual, first, second);
   }
   return { valid, rule };
@@ -128,6 +143,7 @@ export function validateDataRule(rule, value, evaluateFormula) {
 
 export function defaultValidationMessage(rule) {
   if (rule?.errorMessage) return rule.errorMessage;
+  if (rule?.type === "list" && rule.source) return `Giá trị phải thuộc danh sách ở ${rule.source.slice(1)}`;
   if (rule?.type === "list") return `Giá trị phải thuộc danh sách: ${(rule.values || []).join(", ")}`;
   if (rule?.type === "custom") return "Giá trị không thỏa công thức kiểm tra.";
   const labels = { whole: "số nguyên", numberRange: "số nguyên", decimal: "số", date: "ngày", time: "giờ", textLength: "độ dài văn bản" };

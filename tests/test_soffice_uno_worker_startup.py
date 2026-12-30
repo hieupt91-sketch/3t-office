@@ -1,5 +1,6 @@
 import importlib.util
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -66,6 +67,58 @@ class SofficeUnoWorkerStartupTest(unittest.TestCase):
             | getattr(subprocess, "ABOVE_NORMAL_PRIORITY_CLASS", 0)
         )
         self.assertEqual(expected, WORKER._soffice_creation_flags())
+
+
+class PrivateSourceTests(unittest.TestCase):
+    """Windows: LibreOffice giữ tệp đã mở, nên chỉ được cho nó đọc bản sao."""
+
+    class _Uno:
+        @staticmethod
+        def systemPathToFileUrl(path):
+            return path
+
+    class _Property:
+        pass
+
+    def convert(self, folder, private):
+        source = Path(folder) / "Bảng lương.xlsx"
+        source.write_bytes(b"noi dung")
+        output = Path(folder) / "ra.fods"
+        opened = []
+
+        class Document:
+            def storeToURL(self, url, _properties):
+                Path(url).write_bytes(b"ra")
+
+            def dispose(self):
+                pass
+
+        class Desktop:
+            def loadComponentFromURL(self, url, *_rest):
+                opened.append((url, Path(url).read_bytes()))
+                return Document()
+
+        with patch.object(WORKER, "_needs_private_source", return_value=private):
+            result = WORKER._convert(Desktop(), self._Uno, self._Property, {
+                "source_path": str(source), "output_path": str(output),
+            })
+        self.assertTrue(result["ok"])
+        return source, opened[0]
+
+    def test_windows_opens_a_copy_with_the_same_name_and_removes_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, (url, content) = self.convert(folder, True)
+            self.assertNotEqual(url, str(source.resolve()))
+            self.assertEqual((Path(url).name, content), (source.name, b"noi dung"))
+            WORKER._sweep_private_sources()
+            self.assertFalse(Path(url).exists())
+            self.assertTrue(source.exists())
+            self.assertEqual(WORKER._PRIVATE_SOURCE_DIRS, [])
+
+    def test_other_systems_open_the_file_itself(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, (url, _content) = self.convert(folder, False)
+            self.assertEqual(url, str(source.resolve()))
 
 
 if __name__ == "__main__":

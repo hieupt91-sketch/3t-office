@@ -98,7 +98,7 @@ class ContentStageTests(unittest.TestCase):
 
         original_write = vnmain._write_save_source
 
-        def fake_write(content, app_kind, temp_dir, target_format):
+        def fake_write(content, app_kind, temp_dir, target_format, source_document_path=None):
             captured["content"] = content
             raise vnmain.DocumentEngineError("stop here")
 

@@ -125,6 +125,7 @@ import { runSheetSpellcheckViTests } from "./unit/sheet-spellcheck-vi.test.js";
 import { runSheetFormulasTabTests } from "./unit/sheet-formulas-tab.test.js";
 import { runSheetClearNotesLinksTests } from "./unit/sheet-clear-notes-links.test.js";
 import { runSheetStructureEditTests } from "./unit/sheet-structure-edit.test.js";
+import { runSheetStructureShiftTests } from "./unit/sheet-structure-shift.test.js";
 import { runFormulaRefShiftTests } from "./unit/formula-ref-shift.test.js";
 import { runDesktopLaunchContextTests } from "./unit/desktop-launch-context.test.js";
 import { runSheetCfValidationFodsRoundTripTests } from "./unit/sheet-cf-validation-fods-roundtrip.test.js";
@@ -317,6 +318,9 @@ import { runContextMenuUnitTests } from "./unit/context-menu.test.js";
 import { runSheetOverlapAutofitStatusTests } from "./unit/sheet-overlap-autofit-status.test.js";
 import { runSheetFormulaHintsTests } from "./unit/sheet-formula-hints.test.js";
 import { runSheetPayloadP2EquivalenceTests } from "./unit/sheet-payload-p2-equivalence.test.js";
+import { runSheetEngineMapperTests } from "./unit/sheet-engine-mapper.test.js";
+import { runSheetEngineSaveTests } from "./unit/sheet-engine-save.test.js";
+import { runSheetValidationSourceTests } from "./unit/sheet-validation-source.test.js";
 import { runWriterSectionMarkerP3Tests } from "./unit/writer-section-marker-p3.test.js";
 import { runMouseOpsParityTests } from "./unit/mouse-ops-parity.test.js";
 import { runSheetQuickViewTests } from "./unit/sheet-quick-view.test.js";
@@ -341,6 +345,7 @@ import { runSheetThemesTests } from "./unit/sheet-themes.test.js";
 import { run as runWriterWord2016Parity2Tests } from "./unit/writer-word2016-parity2.test.js";
 import { runSlidesFix2510Tests } from "./unit/slides-fix-2510.test.js";
 import { runSlidesP15SaveFidelityTests } from "./unit/slides-p15-save-fidelity.test.js";
+import { runSlidesKeepSourceTests } from "./unit/slides-keep-source.test.js";
 import { runDocumentFontStackTests } from "./unit/document-font-stack.test.js";
 import { runSlides23110Tests } from "./unit/slides-2-3110.test.js";
 import { runSlidesP19ViewTests } from "./unit/slides-p19-view.test.js";
@@ -464,6 +469,7 @@ async function runAll() {
     { title: "74. Behavioral & Unit Tests — VN Sheet Real Formulas Tab (Function Library, Defined Names, Auditing, Calculation Mode)", runner: runSheetFormulasTabTests },
   { title: "Behavioral & Unit Tests — VN Sheet Xóa ghi chú / Xóa siêu liên kết (undo, redo)", runner: runSheetClearNotesLinksTests },
   { title: "Behavioral & Unit Tests — VN Sheet chèn/xóa hàng cột: công thức mọi trang, hoàn tác, sắp xếp", runner: runSheetStructureEditTests },
+  { title: "Behavioral & Unit Tests — VN Sheet chèn/xóa hàng cột: bảng, bộ lọc, tên vùng, biểu đồ, nhóm, tiêu đề in", runner: runSheetStructureShiftTests },
   { title: "Unit Tests — dịch tham chiếu công thức khi chèn/xóa/sao chép (EXCEL-E2)", runner: runFormulaRefShiftTests },
     { title: "75. Desktop Launch Context — Single App & Web Suite Mode", runner: runDesktopLaunchContextTests },
     { title: "76. Round-trip Tests — VN Sheet CF & Data Validation Save FODS", runner: runSheetCfValidationFodsRoundTripTests },
@@ -643,6 +649,9 @@ async function runAll() {
     { title: "235. Unit Tests — Sheet auto-fit date/time on default column & currency symbol on status bar", runner: runSheetOverlapAutofitStatusTests },
     { title: "236. Unit Tests — Sheet Formula IntelliSense, Vietnamese hints & Composing visual", runner: runSheetFormulaHintsTests },
     { title: "237. Unit Tests — Sheet payload P2 equivalence and legacy rollback", runner: runSheetPayloadP2EquivalenceTests },
+    { title: "237b. Unit Tests — S3-2 mapper engine → model UI + nạp cửa sổ theo nhu cầu", runner: runSheetEngineMapperTests },
+    { title: "237c. Unit Tests — W3 lưu XLSX qua engine bằng danh sách ô đã đổi", runner: runSheetEngineSaveTests },
+    { title: "237d. Unit Tests — Kiểm tra dữ liệu lấy từ vùng ô, giới hạn công thức, kiểu bảng", runner: runSheetValidationSourceTests },
     { title: "238. Unit Tests — Writer section marker lookup P3 (equal to legacy regex, linear)", runner: runWriterSectionMarkerP3Tests },
     { title: "239. Unit Tests — Mouse Operations Parity & Sheet Cell Overflow", runner: runMouseOpsParityTests },
     { title: "240. Unit Tests — P8 Sheet quick view cache, format mapping and seamless transition", runner: runSheetQuickViewTests },
@@ -700,6 +709,7 @@ async function runAll() {
     { title: "280. Unit Tests — Mở tệp Sheet không tuần tự hóa cả sổ đang mở (chống đơ)", runner: runSheetOpenRollbackTests },
     { title: "281. Unit Tests — Tính lại công thức tăng dần không quét cả sổ (chống đơ khi gõ)", runner: runSheetRecalcIncrementalTests },
     { title: "282. Unit Tests — P15 Lưu PPTX: danh sách nhiều cấp, chuyển trang không bị gắn nhầm", runner: runSlidesP15SaveFidelityTests },
+    { title: "282b. Unit Tests — Lưu PPTX giữ hình chưa sửa, lưu hai lần sau khi đổi thứ tự slide", runner: runSlidesKeepSourceTests },
     { title: "283. Unit Tests — U-L2 Bảng chọn Màu chữ (Split Color Picker) cho VN Writer", runner: runWriterFontColorPaletteTests },
     { title: "284. Unit Tests — U-L3 Bảng màu Tô sáng (Highlight Palette) cho VN Writer", runner: runWriterHighlightPaletteTests }
   ];
