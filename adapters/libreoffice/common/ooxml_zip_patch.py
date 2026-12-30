@@ -27943,6 +27943,113 @@ def _writer_ooxml_field_ranges(part_xml: str) -> list[tuple[int, int, str]]:
     return non_overlapping
 
 
+_ZONE_TEXT_NODE_RE = re.compile(r"<w:t(?=[\s>])([^>]*)>([\s\S]*?)</w:t\s*>", re.IGNORECASE)
+_ZONE_FALLBACK_RE = re.compile(r"<mc:Fallback\b[\s\S]*?</mc:Fallback\s*>", re.IGNORECASE)
+
+
+def _writer_zone_text_nodes(xml: str) -> list[re.Match]:
+    """Text nodes of a header/footer, without the legacy copy of text boxes in mc:Fallback."""
+    skipped = [match.span() for match in _ZONE_FALLBACK_RE.finditer(xml)]
+    return [
+        node for node in _ZONE_TEXT_NODE_RE.finditer(xml)
+        if not any(start <= node.start() < end for start, end in skipped)
+    ]
+
+
+def _writer_zone_unchanged(part_xml: str, desired_html: str) -> bool:
+    """True when the editor zone still says what the DOCX part says (spacing and cached page numbers aside)."""
+    segments, fields = _writer_zone_html_tokens(desired_html)
+    ranges = _writer_ooxml_field_ranges(part_xml)
+    if [name for _start, _end, name in ranges] != fields:
+        return False
+    source = [""]
+    nodes = _writer_zone_text_nodes(part_xml)
+    cursor = 0
+    for start, end, _name in ranges:
+        source[-1] = "".join(node.group(2) for node in nodes if cursor <= node.start() < start)
+        source.append("")
+        cursor = end
+    source[-1] = "".join(node.group(2) for node in nodes if node.start() >= cursor)
+
+    def compact(value: str) -> str:
+        return re.sub(r"\s+", "", value)
+
+    return [compact(html.unescape(value)) for value in source] == [compact(value) for value in segments]
+
+
+def _writer_zone_cells(marked_html: str) -> list[str]:
+    """Split editor zone HTML the way OOXML separates it: by tab and by paragraph."""
+    value = re.sub(r"</(?:p|div|li|h[1-6])\s*>\s*", "\ue002", marked_html, flags=re.IGNORECASE)
+    value = re.sub(r"<br\b[^>]*?/?>", " ", value, flags=re.IGNORECASE)
+    value = html.unescape(re.sub(r"<[^>]+>", "", value))
+    if value.endswith("\ue002"):
+        value = value[:-1]
+    return [re.sub(r"\s+", " ", cell) for cell in re.split(r"[\t\ue002]", value)]
+
+
+def _writer_patch_zone_cells(xml: str, desired_html: str) -> str | None:
+    """Rewrite only the tab/paragraph cells whose text changed; None when the layouts do not line up."""
+    fields: list[str] = []
+
+    def mark_field(match: re.Match) -> str:
+        fields.append(match.group(1).upper())
+        return "\ue000"
+
+    marked = re.sub(
+        r"<span\b(?=[^>]*\bdata-vno-field=[\"'](PAGE|NUMPAGES)[\"'])[^>]*>[\s\S]*?</span\s*>",
+        mark_field, desired_html or "", flags=re.IGNORECASE,
+    )
+    desired = _writer_zone_cells(marked)
+    ranges = _writer_ooxml_field_ranges(xml)
+    if [name for _start, _end, name in ranges] != fields or "txbxContent" in xml:
+        return None
+    # (vị trí, loại): trường số trang, tab trong run, hết đoạn.
+    marks = [(start, "field") for start, _end, _name in ranges]
+    p_pr = [match.span() for match in re.finditer(r"<w:pPr\b[\s\S]*?</w:pPr\s*>", xml, re.IGNORECASE)]
+    marks += [
+        (match.start(), "cell") for match in re.finditer(r"<w:tab(?=[\s/>])[^>]*>", xml, re.IGNORECASE)
+        if not any(start <= match.start() < end for start, end in p_pr)
+    ]
+    ends = [match.start() for match in re.finditer(r"</w:p\s*>|<w:p(?:\s[^>]*)?/>", xml, re.IGNORECASE)]
+    marks += [(position, "cell") for position in ends[:-1]]
+    in_field = [(start, end) for start, end, _name in ranges]
+    nodes = [node for node in _writer_zone_text_nodes(xml) if not any(a <= node.start() < b for a, b in in_field)]
+    cells: list[list[list[re.Match]]] = [[[]]]
+    pending = sorted(marks)
+    for node in nodes:
+        while pending and pending[0][0] < node.start():
+            if pending.pop(0)[1] == "cell":
+                cells.append([[]])
+            else:
+                cells[-1].append([])
+        cells[-1][-1].append(node)
+    for _position, kind in pending:
+        if kind == "cell":
+            cells.append([[]])
+        else:
+            cells[-1].append([])
+    if len(cells) != len(desired):
+        return None
+    edits: list[tuple[re.Match, str]] = []
+    for cell, wanted in zip(cells, desired):
+        parts = wanted.split("\ue000")
+        if len(parts) != len(cell):
+            return None
+        for group, value in zip(cell, parts):
+            current = html.unescape("".join(node.group(2) for node in group))
+            if re.sub(r"\s+", " ", current).strip() == value.strip():
+                continue
+            if not group:
+                return None
+            edits += [(node, value if index == 0 else "") for index, node in enumerate(group)]
+    for node, value in sorted(edits, key=lambda item: item[0].start(), reverse=True):
+        attrs = node.group(1)
+        if value != value.strip() and not re.search(r"\bxml:space=[\"']preserve[\"']", attrs, re.IGNORECASE):
+            attrs += ' xml:space="preserve"'
+        xml = xml[:node.start()] + f"<w:t{attrs}>{html.escape(value, quote=False)}</w:t>" + xml[node.end():]
+    return xml
+
+
 def _writer_patch_header_footer_text(part_bytes: bytes, kind: str, desired_html: str) -> bytes | None:
     """Patch visible zone text while retaining source run formatting and field markup."""
     root_name = "hdr" if kind == "header" else "ftr"
@@ -27954,6 +28061,9 @@ def _writer_patch_header_footer_text(part_bytes: bytes, kind: str, desired_html:
     if not any(desired_segments) and not desired_fields:
         return _writer_clear_header_footer_part(part_bytes, root_name)
     xml = root.group(0)
+    by_cells = _writer_patch_zone_cells(xml, desired_html)
+    if by_cells is not None:
+        return (part_xml[:root.start()] + by_cells + part_xml[root.end():]).encode("utf-8")
     field_ranges = _writer_ooxml_field_ranges(xml)
     source_fields = [name for _start, _end, name in field_ranges]
     if source_fields != desired_fields:
@@ -28059,7 +28169,7 @@ def _writer_apply_section_header_footer_metadata(
             if not source_part:
                 continue
             source_part_xml = source_part.decode("utf-8", errors="replace")
-            if _writer_ooxml_part_visible_text(source_part_xml) == _writer_zone_visible_text(desired_html):
+            if _writer_zone_unchanged(source_part_xml, desired_html):
                 patched_part = source_part
             else:
                 patched_part = _writer_patch_header_footer_text(source_part, kind, desired_html)
@@ -28094,7 +28204,7 @@ def _writer_apply_section_header_footer_metadata(
                 if not source_part:
                     continue
                 part_xml = source_part.decode("utf-8", errors="replace")
-                if _writer_ooxml_part_visible_text(part_xml) != _writer_zone_visible_text(desired_html):
+                if not _writer_zone_unchanged(part_xml, desired_html):
                     patched_part = _writer_patch_header_footer_text(source_part, kind, desired_html)
                     if patched_part is None:
                         continue
@@ -30721,7 +30831,7 @@ def _restore_created_writer_header_footer_refs(
                 if not part:
                     continue
                 part_xml = part.decode("utf-8", errors="replace")
-                if _writer_ooxml_part_visible_text(part_xml) != _writer_zone_visible_text(desired_html):
+                if not _writer_zone_unchanged(part_xml, desired_html):
                     part = _writer_patch_header_footer_text(part, kind, desired_html)
                     if part is None:
                         continue

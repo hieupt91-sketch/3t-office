@@ -4453,7 +4453,7 @@ export class WriterAdapter {
         }
       } catch {}
     } else if (ooxmlDocumentXml) {
-      const extracted = this._extractSectionsFromOoxml(ooxmlDocumentXml, ooxmlHeaders, ooxmlFooters, ooxmlRels, page, ooxmlSettingsXml);
+      const extracted = this._extractSectionsFromOoxml(ooxmlDocumentXml, ooxmlHeaders, ooxmlFooters, ooxmlRels, page, ooxmlSettingsXml, ooxmlStylesXml);
       if (extracted && extracted.sections && extracted.sections.length > 0) {
         sectionPageSetups = extracted.sectionPageSetups;
         sectionHeadersFooters = extracted.sectionHeadersFooters;
@@ -12898,6 +12898,7 @@ export class WriterAdapter {
         if (this.footerDom && hf.footer !== undefined) {
           this.footerDom.innerHTML = hf.footer;
         }
+        this._scheduleTabStopsLayout();
       }
     }
     return this.activeSectionId;
@@ -13215,85 +13216,107 @@ export class WriterAdapter {
     return `<div class="vno-section-break" data-vno-section-break="${type}" data-vno-section-id="${id}" role="separator" tabindex="0" aria-label="${this._escapeHtml("Ngắt mục (" + labelText + ")")}" contenteditable="false" style="${breakStyle}border-top:1px dotted #7c3aed;border-bottom:1px dotted #7c3aed;margin:16px 0;padding:4px 0;text-align:center;color:#6d28d9;font-size:11px;user-select:none;cursor:pointer">${text}</div>`;
   }
 
-  _htmlFromHeaderFooterXml(xmlStr) {
-    if (!xmlStr || typeof xmlStr !== "string") return "";
-    const pRegex = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
-    let pMatch;
-    const paragraphs = [];
-    while ((pMatch = pRegex.exec(xmlStr)) !== null) {
-      const pContent = pMatch[1];
-      const jcMatch = pContent.match(/<w:jc\b[^>]*w:val=["']([a-zA-Z]+)["']/i);
-      const align = jcMatch ? jcMatch[1].toLowerCase() : "";
-      const styleAlign = align === "center" ? "text-align: center;" : align === "right" ? "text-align: right;" : "";
-
-      let pText = "";
-      const runRegex = /<(?:w:r\b|w:fldSimple\b)([^>]*)>([\s\S]*?)<\/(?:w:r|w:fldSimple)>/gi;
-      let rMatch;
-      let foundRun = false;
-      let fieldInstruction = "";
-      let inComplexField = false;
-      let readingFieldResult = false;
-      while ((rMatch = runRegex.exec(pContent)) !== null) {
-        foundRun = true;
-        const rAttrs = rMatch[1];
-        const rInner = rMatch[2];
-        if (/^<w:fldSimple\b/i.test(rMatch[0])) {
-          const instruction = rAttrs.match(/\bw:instr=["']([^"']*)["']/i)?.[1] || "";
-          const type = /\bNUMPAGES\b/i.test(instruction) ? "NUMPAGES" : /\bPAGE\b/i.test(instruction) ? "PAGE" : "";
-          if (type) pText += `<span data-vno-field="${type}">1</span>`;
-          else pText += rInner.replace(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/gi, "$1");
-          continue;
-        }
-        if (/<w:fldChar\b[^>]*w:fldCharType=["']begin["']/i.test(rInner)) {
-          inComplexField = true;
-          readingFieldResult = false;
-          fieldInstruction = "";
-          continue;
-        }
-        if (inComplexField && /<w:instrText\b/i.test(rInner)) {
-          fieldInstruction += [...rInner.matchAll(/<w:instrText\b[^>]*>([\s\S]*?)<\/w:instrText>/gi)].map(match => match[1]).join("");
-          continue;
-        }
-        if (inComplexField && /<w:fldChar\b[^>]*w:fldCharType=["']separate["']/i.test(rInner)) {
-          const type = /\bNUMPAGES\b/i.test(fieldInstruction) ? "NUMPAGES" : /\bPAGE\b/i.test(fieldInstruction) ? "PAGE" : "";
-          if (type) pText += `<span data-vno-field="${type}">1</span>`;
-          readingFieldResult = true;
-          continue;
-        }
-        if (inComplexField && /<w:fldChar\b[^>]*w:fldCharType=["']end["']/i.test(rInner)) {
-          inComplexField = false;
-          readingFieldResult = false;
-          fieldInstruction = "";
-          continue;
-        }
-        if (readingFieldResult) continue;
-        if (rAttrs.includes("NUMPAGES")) {
-          pText += `<span data-vno-field="NUMPAGES">1</span>`;
-          continue;
-        }
-        if (/\bPAGE\b/.test(rAttrs)) {
-          pText += `<span data-vno-field="PAGE">1</span>`;
-          continue;
-        }
-        const isBold = /<w:b(\/|\s|>)/i.test(rInner);
-        const isItalic = /<w:i(\/|\s|>)/i.test(rInner);
-        const tMatch = rInner.match(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/i);
-        let t = tMatch ? tMatch[1] : "";
-        t = t.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
-        if (isBold) t = `<b>${t}</b>`;
-        if (isItalic) t = `<i>${t}</i>`;
-        pText += t;
-      }
-      if (!foundRun) {
-        const tAll = [...pContent.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/gi)].map((m) => m[1]).join("");
-        pText = tAll || "<br>";
-      }
-      paragraphs.push(`<p${styleAlign ? ` style="${styleAlign}"` : ""}>${pText || "<br>"}</p>`);
+  /** Dừng tab của đoạn đầu/chân trang (đoạn, rồi kiểu của đoạn): "8.255:c:n;16.51:r:n". */
+  _zoneTabStops(pPr, stylesXml) {
+    const alignments = { center: "c", right: "r", end: "r", decimal: "d" };
+    const leaders = { dot: "d", hyphen: "h", underscore: "u", heavy: "u", middledot: "d" };
+    const stops = new Map();
+    const sources = [String(pPr || "")];
+    let styleId = sources[0].match(/<w:pStyle\b[^>]*w:val=["']([^"']+)["']/i)?.[1];
+    const styles = new Map([...String(stylesXml || "").matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)].map(m => [m[1], m[2]]));
+    for (let depth = 0; styleId && styles.has(styleId) && depth < 20; depth++) {
+      sources.unshift(styles.get(styleId));
+      styleId = styles.get(styleId).match(/<w:basedOn\b[^>]*w:val="([^"]+)"/)?.[1];
     }
-    return paragraphs.length > 0 ? paragraphs.join("\n") : "";
+    for (const source of sources) {
+      for (const [, attrs] of (source.match(/<w:tabs\b[^>]*>([\s\S]*?)<\/w:tabs>/i)?.[1] || "").matchAll(/<w:tab\b([^>]*)\/?>/gi)) {
+        const pos = Number(attrs.match(/\bw:pos=["'](\d+)["']/i)?.[1]);
+        const kind = attrs.match(/\bw:val=["']([^"']+)["']/i)?.[1]?.toLowerCase();
+        if (!pos) continue;
+        if (kind === "clear") stops.delete(pos);
+        else stops.set(pos, `${Number((pos * 2.54 / 1440).toFixed(4))}:${alignments[kind] || "l"}:${leaders[attrs.match(/\bw:leader=["']([^"']+)["']/i)?.[1]?.toLowerCase()] || "n"}`);
+      }
+    }
+    return [...stops].sort((a, b) => a[0] - b[0]).map(item => item[1]).join(";");
   }
 
-  _extractSectionsFromOoxml(ooxmlDocumentXml, ooxmlHeaders = {}, ooxmlFooters = {}, ooxmlRels = {}, defaultPage = null, ooxmlSettingsXml = "") {
+  /**
+   * Nội dung đầu/chân trang DOCX → HTML. Đọc lần lượt MỌI chữ, tab, ngắt dòng của từng run: khi lưu, chữ ở đây được so
+   * với tệp gốc, chữ nào thiếu sẽ bị coi là người dùng đã xóa (từng làm mất phần giữa và phải của "Trái⇥Giữa⇥Phải").
+   */
+  _htmlFromHeaderFooterXml(xmlStr, stylesXml = "") {
+    if (!xmlStr || typeof xmlStr !== "string") return "";
+    const xml = xmlStr.replace(/<mc:Fallback\b[\s\S]*?<\/mc:Fallback>/gi, "");
+    const TAB = '<span class="vno-tab-character" data-vno-tab-character="true">\t</span>';
+    const fieldType = instruction => /\bNUMPAGES\b/i.test(instruction) ? "NUMPAGES" : /\bPAGE\b/i.test(instruction) ? "PAGE" : "";
+    const isOn = (rPr, tag) => {
+      const match = rPr.match(new RegExp(`<w:${tag}(?=[\\s/>])([^>]*)>`, "i"));
+      return Boolean(match) && !/w:val=["'](?:0|false|off)["']/i.test(match[1]);
+    };
+    const paragraphs = [];
+    const stack = [];
+    const fields = [];
+    let current = null;
+    let simpleField = "";
+    let rPr = "";
+    const append = (text) => {
+      // Kết quả lưu sẵn của trường số trang được thay bằng trường sống.
+      if (!current || !text || simpleField || fields.some(field => field.type && field.result)) return;
+      if (fields.some(field => !field.result)) return;
+      let out = text;
+      if (out !== TAB && isOn(rPr, "b")) out = `<b>${out}</b>`;
+      if (out !== TAB && isOn(rPr, "i")) out = `<i>${out}</i>`;
+      current.html += out;
+      if (text === TAB) current.tabs = true;
+    };
+    const emit = (paragraph) => {
+      const jc = paragraph.pPr.match(/<w:jc\b[^>]*w:val=["']([a-zA-Z]+)["']/i)?.[1]?.toLowerCase() || "";
+      const align = jc === "center" ? "center" : jc === "right" || jc === "end" ? "right" : "";
+      const tabs = paragraph.tabs ? this._zoneTabStops(paragraph.pPr, stylesXml) : "";
+      paragraphs.push(`<p${align ? ` style="text-align: ${align};"` : ""}${tabs ? ` data-vno-tabs="${tabs}"` : ""}>${paragraph.html || "<br>"}</p>`);
+    };
+    const tokenRe = /<w:p(?=[\s/>])[^>]*>|<\/w:p>|<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>|<w:r(?=[\s>])[^>]*>|<w:rPr\b[^>]*>[\s\S]*?<\/w:rPr>|<w:fldSimple\b[^>]*>|<\/w:fldSimple>|<w:fldChar\b[^>]*>|<w:instrText\b[^>]*>([\s\S]*?)<\/w:instrText>|<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>|<w:(?:tab|br|cr|noBreakHyphen)(?=[\s/>])[^>]*>/gi;
+    for (const match of xml.matchAll(tokenRe)) {
+      const token = match[0];
+      const name = token.match(/^<(\/?w:\w+)/)[1];
+      if (name === "w:p") {
+        const next = { html: "", pPr: "", tabs: false, nested: false };
+        if (/\/>$/.test(token)) { emit(next); continue; }
+        // Hộp chữ: đoạn nằm trong đoạn.
+        if (current) { current.nested = true; stack.push(current); }
+        current = next;
+      } else if (name === "/w:p") {
+        if (current && (current.html || !current.nested)) emit(current);
+        current = stack.pop() || null;
+      } else if (name === "w:pPr") { if (current) current.pPr = token;
+      } else if (name === "w:r") rPr = "";
+      else if (name === "w:rPr") rPr = token;
+      else if (name === "w:fldSimple") {
+        const type = fieldType(token.match(/\bw:instr=["']([^"']*)["']/i)?.[1] || "");
+        if (type && !/\/>$/.test(token)) { append(`<span data-vno-field="${type}">1</span>`); simpleField = type; }
+      } else if (name === "/w:fldSimple") simpleField = "";
+      else if (name === "w:fldChar") {
+        const kind = token.match(/w:fldCharType=["'](\w+)["']/i)?.[1]?.toLowerCase();
+        const field = fields[fields.length - 1];
+        const show = () => {
+          field.type = fieldType(field.instruction);
+          fields.pop();
+          if (field.type) append(`<span data-vno-field="${field.type}">1</span>`);
+          fields.push(field);
+        };
+        if (kind === "begin") fields.push({ instruction: "", type: "", result: false });
+        else if (kind === "separate" && field) { show(); field.result = true; }
+        else if (kind === "end" && field) { if (!field.result) show(); fields.pop(); }
+      } else if (name === "w:instrText") { if (fields.length) fields[fields.length - 1].instruction += match[1];
+      } else if (name === "w:t") append(match[2]);
+      else if (name === "w:tab") append(TAB);
+      else if (name === "w:noBreakHyphen") append("\u2011");
+      else append("<br>");
+    }
+    return paragraphs.join("\n");
+  }
+
+  _extractSectionsFromOoxml(ooxmlDocumentXml, ooxmlHeaders = {}, ooxmlFooters = {}, ooxmlRels = {}, defaultPage = null, ooxmlSettingsXml = "", ooxmlStylesXml = "") {
     if (!ooxmlDocumentXml) return null;
     const sectMatches = [...ooxmlDocumentXml.matchAll(/<w:sectPr\b[^>]*>([\s\S]*?)<\/w:sectPr>/gi)];
     if (sectMatches.length === 0) return null;
@@ -13407,7 +13430,7 @@ export class WriterAdapter {
           const type = ["first", "even"].includes(ref.type) ? ref.type : "default";
           const target = relsNormalized[ref.rId] || `${partName}${i + 1}.xml`;
           const xml = parts[ref.rId] || parts[target] || parts[`word/${target}`] || "";
-          result[type] = this._htmlFromHeaderFooterXml(xml);
+          result[type] = this._htmlFromHeaderFooterXml(xml, ooxmlStylesXml);
         }
         if (result.default === undefined) result.default = previous.default || "";
         if (result.first === undefined) result.first = result.default;
@@ -15066,7 +15089,7 @@ export class WriterAdapter {
     if (this._tabLayoutTimer) clearTimeout(this._tabLayoutTimer);
     this._tabLayoutTimer = setTimeout(() => {
       this._tabLayoutTimer = null;
-      this._layoutTabStopsIn(this.bodyDom);
+      for (const zone of [this.headerDom, this.bodyDom, this.footerDom]) this._layoutTabStopsIn(zone);
     }, 120);
   }
 
@@ -15083,7 +15106,12 @@ export class WriterAdapter {
       if (!stopsCm.length || !tabs.length) continue;
       const style = window.getComputedStyle(paragraph);
       const leftIndent = Number.parseFloat(style.marginLeft) || 0;
-      const stops = stopsCm.map(stop => ({ px: stop.cm * 96 / 2.54 - leftIndent, align: stop.align, leader: stop.leader }));
+      // Dừng tab phải nằm ngoài lề (kiểu Đầu trang mặc định đặt 16,51 cm) kéo về mép chữ, không thì chữ rơi xuống dòng.
+      const edge = (paragraph.clientWidth || Infinity) - (Number.parseFloat(style.paddingLeft) || 0) - (Number.parseFloat(style.paddingRight) || 0) - 0.5;
+      const stops = stopsCm.map(stop => {
+        const px = stop.cm * 96 / 2.54 - leftIndent;
+        return { px: stop.align === "r" ? Math.min(px, edge) : px, align: stop.align, leader: stop.leader };
+      });
       const contentLeft = paragraph.getBoundingClientRect().left + (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.borderLeftWidth) || 0);
       tabs.forEach(tab => styleTabElement(tab, 0, "n"));
       tabs.forEach((tab, index) => {
@@ -19696,6 +19724,7 @@ export class WriterAdapter {
         this._applyCharacterScale(this.bodyDom || this.editorDom);
       } catch {}
       this._markImportedParagraphsUntouched(this.bodyDom || this.editorDom);
+      this._scheduleTabStopsLayout();
       this._renderShapes();
 
       if (imported.comments?.length) {
@@ -19811,6 +19840,7 @@ export class WriterAdapter {
       this._applyCharacterScale(this.bodyDom || this.editorDom);
     } catch { /* Keep the content available if optional font metrics cannot be measured. */ }
     this._markImportedParagraphsUntouched(this.bodyDom || this.editorDom);
+    this._scheduleTabStopsLayout();
     this._renderShapes();
     this._hydrateCitationsFromDom(content || imported.body);
     this._hydrateCaptionsFromDom(content || imported.body);
