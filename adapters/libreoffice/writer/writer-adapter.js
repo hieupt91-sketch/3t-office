@@ -19451,6 +19451,13 @@ export class WriterAdapter {
       if (acceptedView) {
         bodyHtml = this._stripSessionMarkup(this._acceptedReviewHtml(exportRoot.innerHTML));
       } else {
+        // Khung mục lục/phần do LibreOffice sinh lúc mở (<div id="Table of Contents1">, <div id="TextSection">) không mang
+        // định dạng nào, nhưng lúc lưu thành một mục riêng: thừa đoạn trống ở đầu và ngắt mục.
+        for (const shell of Array.from(exportRoot.querySelectorAll?.('div[id^="Table of Contents"],div[id^="TextSection"]') || [])) {
+          if (Array.from(shell.attributes).some(({ name }) => name !== "id" && name !== "dir")) continue;
+          while (shell.firstChild) shell.parentNode.insertBefore(shell.firstChild, shell);
+          shell.remove();
+        }
         this._liftTextBoxesForExport(exportRoot);
         this._markCurrentUntouchedParagraphs(exportRoot);
         this._acceptReviewInNotesForExport(exportRoot);

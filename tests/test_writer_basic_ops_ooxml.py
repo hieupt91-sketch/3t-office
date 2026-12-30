@@ -197,7 +197,9 @@ class WriterBasicOpsOoxmlTests(unittest.TestCase):
             converted.getvalue(), source_docx=source_docx.getvalue(),
         )
         document = read_zip_entry(result, "word/document.xml").decode("utf-8")
-        self.assertIn(' TOC \\o "1-3" \\h \\z \\u ', document)
+        # Giữ đúng lệnh mục lục của tệp gốc (người dùng có thể đã chọn khác "1-3"), không thay bằng lệnh mặc định.
+        self.assertEqual(document.count('> TOC \\o "1-3" \\h </w:instrText>'), 1)
+        self.assertEqual(document.count("<w:fldChar "), 3)
 
     def test_footer_fallback_becomes_live_page_field(self):
         footer = (

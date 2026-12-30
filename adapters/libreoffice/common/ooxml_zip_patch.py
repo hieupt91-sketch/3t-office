@@ -29865,6 +29865,74 @@ def _writer_toc_fallback_texts_from_docx(source_docx: bytes | None) -> list[str]
     return texts
 
 
+def _writer_restore_source_toc(document_xml: str, source_xml: str) -> str:
+    """Trả lại mục lục gốc khi người dùng không đụng tới nó.
+
+    LibreOffice chỉ giữ chữ của mục lục. Dòng đầu (mở trường TOC) và dòng cuối (đóng trường) có trường không cân
+    trong một đoạn nên không được khôi phục như các dòng giữa: dòng đầu mất tab và số trang, còn trường TOC chỉ bao
+    một dòng, bấm cập nhật mục lục trong Word sẽ thêm một mục lục nữa.
+    """
+    if re.search(r"<w:instrText\b[^>]*>[^<]*\bTOC\b", document_xml):
+        return document_xml
+    paragraph_re = re.compile(r"<w:p\b(?:[^>]*/>|[^>]*>[\s\S]*?</w:p\s*>)", re.IGNORECASE)
+    type_re = re.compile(r'<w:fldChar\b[^>]*\bw:fldCharType="(begin|end)"')
+    entries: list[str] = []
+    closing = None
+    depth = 0
+    for match in paragraph_re.finditer(source_xml):
+        paragraph = match.group(0)
+        if not entries and not re.search(r"<w:instrText\b[^>]*>\s*TOC\b[^<]*\\o\b", paragraph):
+            continue
+        if not entries and type_re.search(paragraph[:paragraph.index("<w:instrText")]) is None:
+            return document_xml
+        for kind in type_re.finditer(paragraph):
+            depth += 1 if kind.group(1) == "begin" else -1
+            if depth == 0:
+                closing = kind
+                break
+        if closing is None:
+            entries.append(paragraph)
+            continue
+        if re.search(r"<w:t\b", paragraph[:closing.start()]):
+            entries.append(paragraph)
+            closing = None
+        break
+    entries = [entry for entry in entries if _paragraph_match_key(entry)]
+    if not entries or depth != 0 or any(re.search(r"\br:\w+=", entry) for entry in entries):
+        return document_xml
+
+    paragraphs = list(paragraph_re.finditer(document_xml))
+    keys = [_paragraph_match_key(paragraph.group(0)) for paragraph in paragraphs]
+    first_key, last_key = _paragraph_match_key(entries[0]), _paragraph_match_key(entries[-1])
+    first = next((index for index, key in enumerate(keys) if key == first_key), None)
+    if first is None:
+        return document_xml
+    last = next((index for index in range(first, min(len(keys), first + 2 * len(entries) + 2)) if keys[index] == last_key), None)
+    if last is None or (last == first) != (len(entries) == 1):
+        return document_xml
+
+    end_run = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    # Dòng nào còn nguyên chữ thì lấy lại nguyên dòng gốc (tab, số trang tự cập nhật, liên kết).
+    replacements = {first: entries[0], last: entries[-1]}
+    cursor = first + 1
+    for entry in entries[1:-1]:
+        key = _paragraph_match_key(entry)
+        found = next((index for index in range(cursor, last) if keys[index] == key), None)
+        if found is not None:
+            replacements[found] = entry
+            cursor = found + 1
+    if closing is not None:
+        replacements[last] = re.sub(r"</w:p\s*>$", end_run + "</w:p>", replacements[last])
+    output: list[str] = []
+    previous = 0
+    for index in sorted(replacements):
+        output.append(document_xml[previous:paragraphs[index].start()])
+        output.append(replacements[index])
+        previous = paragraphs[index].end()
+    output.append(document_xml[previous:])
+    return "".join(output)
+
+
 def postprocess_writer_toc_field(
     docx_bytes: bytes, *, source_html: str | None = None, source_docx: bytes | None = None,
 ) -> bytes:
@@ -29875,6 +29943,11 @@ def postprocess_writer_toc_field(
     if not document_bytes:
         return docx_bytes
     document_xml = document_bytes.decode("utf-8", errors="replace")
+    if source_docx and "data-vno-toc" not in (source_html or ""):
+        source_xml = (read_zip_entry(source_docx, "word/document.xml") or b"").decode("utf-8", errors="replace")
+        restored = _writer_restore_source_toc(document_xml, source_xml) if source_xml else document_xml
+        if restored != document_xml:
+            return patch_ooxml_zip(docx_bytes, {"word/document.xml": restored.encode("utf-8")})
     toc_html = source_html
     if not _writer_toc_fallback_texts(toc_html or ""):
         fallback_texts = _writer_toc_fallback_texts_from_docx(source_docx)
