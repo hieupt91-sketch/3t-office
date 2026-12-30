@@ -143,12 +143,54 @@ def test_only_a_column_width_never_needs_the_engine(tmp_path):
         package.writestr("xl/styles.xml", SOURCE)
         package.writestr("xl/worksheets/sheet1.xml", "<worksheet><sheetData/></worksheet>")
         package.writestr("xl/media/a.png", bytes(range(256)) * 50)
-    delta = {"cells": [], "recalculated": [], "cleared_cells": [], "columns": [{"sheet": "S", "col": "C", "px": 140}]}
+    delta = {"cells": [], "recalculated": [], "cleared_cells": [], "layout": {"columns": [{"sheet": "S", "col": "C", "px": 140}]}}
     engine_save.save_cells(None, source=str(source), target=str(target), delta=delta)
     with zipfile.ZipFile(source) as old, zipfile.ZipFile(target) as new:
         assert new.testzip() is None and new.namelist() == old.namelist()
         assert new.read("xl/worksheets/sheet1.xml") == b'<worksheet><cols><col width="20" customWidth="1" min="3" max="3"/></cols><sheetData/></worksheet>'
         assert all(new.read(name) == old.read(name) for name in old.namelist() if "sheet1" not in name)
-    delta["columns"][0]["sheet"] = "khác"
+    delta["layout"]["columns"][0]["sheet"] = "khác"
     with pytest.raises(engine_save.EngineSaveFallback):
         engine_save.save_cells(None, source=str(source), target=str(target), delta=delta)
+
+
+def test_row_heights_change_only_the_row_tag_and_missing_rows_are_added_in_order():
+    body = (b'<worksheet><sheetData><row r="2" ht="15" spans="1:2" customHeight="0"><c r="A2"><v>1</v></c></row><row r="5"/>'
+            b"</sheetData><pageMargins/></worksheet>")
+    heights = {1: 30, 2: 22.5, 4: 9, 5: 12, 9: 40}
+    assert engine_save._with_row_heights(body, heights) == (
+        b'<worksheet><sheetData><row r="1" ht="30" customHeight="1"/><row r="2" spans="1:2" ht="22.5" customHeight="1"><c r="A2"><v>1</v></c></row>'
+        b'<row r="4" ht="9" customHeight="1"/><row r="5" ht="12" customHeight="1"/><row r="9" ht="40" customHeight="1"/>'
+        b"</sheetData><pageMargins/></worksheet>")
+    assert engine_save._with_row_heights(b"<worksheet><sheetData/></worksheet>", {3: 30}) == (
+        b'<worksheet><sheetData><row r="3" ht="30" customHeight="1"/></sheetData></worksheet>')
+
+
+def test_merges_are_placed_where_excel_expects_them():
+    body = b'<worksheet><sheetData/><autoFilter ref="A1:B2"/>%s<conditionalFormatting/><pageMargins/></worksheet>'
+    old = b'<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>'
+    one = b'<mergeCells count="1"><mergeCell ref="C1:D1"/></mergeCells>'
+    assert engine_save._with_merges(body % b"", {"C1:D1"}, set()) == body % one
+    assert engine_save._with_merges(body % old, {"C1:D1"}, {"A1:B1"}) == body % one
+    assert engine_save._with_merges(body % old, set(), {"A1:B1"}) == body % b""
+    for added, removed in ((set(), {"X1:Y1"}), ({"A1:B1"}, set())):
+        with pytest.raises(engine_save.EngineSaveFallback):
+            engine_save._with_merges(body % old, added, removed)
+
+
+@pytest.mark.parametrize("body", [b'<x:worksheet xmlns:x="u"><x:sheetData/></x:worksheet>', b"<worksheet><!-- <row> --><sheetData></sheetData></worksheet>",
+                                  b"<worksheet><sheetData><row><c/></row></sheetData></worksheet>"])
+def test_unusual_sheets_are_not_edited_as_text(body):
+    with pytest.raises(engine_save.EngineSaveFallback):
+        engine_save._with_row_heights(body, {4: 30})
+
+
+@pytest.mark.parametrize("layout", [[1], {"rows": [{"sheet": "S", "row": 0, "px": 20}]}, {"rows": [{"sheet": "S", "row": 1, "px": 600}]},
+                                    {"columns": [{"sheet": "S", "col": "a", "px": 20}]}, {"merges": [{"sheet": "S", "range": 'A1:B1"'}]},
+                                    {"merges": "A1:B1"}])
+def test_bad_layout_is_refused(tmp_path, layout):
+    path = tmp_path / "a.xlsx"
+    with zipfile.ZipFile(path, "w") as package:
+        package.writestr("xl/styles.xml", SOURCE)
+    with zipfile.ZipFile(path) as package, pytest.raises(engine_save.EngineSaveFallback):
+        engine_save._layout_changes(package, layout)

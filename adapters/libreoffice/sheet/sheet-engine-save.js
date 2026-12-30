@@ -12,6 +12,7 @@ import { formatPatch, numberFormatCode } from "./sheet-engine-style.js";
 const COORD = /^[A-Z]{1,3}[1-9]\d*$/;
 const EXCEL_ERROR = /^#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|SPILL!|CALC!)$/;
 const MAX_STRING = 32767;
+const LAYOUT_FIELDS = ["colWidthsBySheet", "rowHeightsBySheet", "mergedRangesBySheet"];
 /** Vượt số ô này thì không chụp: bộ nhớ và thời gian mở quan trọng hơn. */
 export const SAVE_BASELINE_MAX_CELLS = 1500000;
 
@@ -21,40 +22,57 @@ function sheetCells(grid, name) {
   return grid.sheetsData?.[name] || new Map();
 }
 
-/** Khung tài liệu = FODS của đúng sổ này khi mọi ô đều trống và mọi cột rộng mặc định (độ rộng cột được so riêng). */
+/** Khung tài liệu = FODS của đúng sổ này khi mọi ô đều trống, không gộp ô, mọi hàng cột cỡ mặc định (bố cục được so riêng). */
 export function documentFrame(adapter) {
   const grid = adapter.grid;
   const original = grid.sheetsData;
   const blank = {};
   for (const name of Object.keys(original || {})) blank[name] = new Map();
   grid.sheetsData = blank;
-  const widths = grid.colWidthsBySheet;
-  grid.colWidthsBySheet = {};
+  const layout = Object.fromEntries(LAYOUT_FIELDS.map(field => [field, grid[field]]));
+  for (const field of LAYOUT_FIELDS) grid[field] = {};
   try {
     return adapter.serializeToFods()
       .replace("<!-- vno-pristine-xlsx-source -->\n", "")
       .replace(/<config:config-item config:name="ActiveTable"[^>]*>[^<]*<\/config:config-item>/, "");
   } finally {
     grid.sheetsData = original;
-    grid.colWidthsBySheet = widths;
+    Object.assign(grid, layout);
   }
 }
 
-const columnWidths = grid => new Map(Object.entries(grid.colWidthsBySheet || {}).map(([name, widths]) => [name, new Map(widths || [])]));
+const mergeRef = range => {
+  const ref = `${range?.start?.c}${range?.start?.r}:${range?.end?.c}${range?.end?.r}`;
+  return /^[A-Z]{1,3}[1-9]\d*:[A-Z]{1,3}[1-9]\d*$/.test(ref) ? ref : null;
+};
 
-/** Cột đã đổi độ rộng; null khi không chắc bề rộng đang hiện. Lưới bỏ mục của cột rộng đúng bằng mặc định của lưới. */
-function changedColumns(grid, baseline) {
-  const columns = [];
-  for (const sheet of grid.sheets) {
-    const before = baseline.widths?.get(sheet) || new Map();
-    const now = grid.colWidthsBySheet?.[sheet] || new Map();
-    for (const col of before.keys()) if (!now.has(col)) {
-      if (!(grid.defaultColWidth > 0)) return null;
-      columns.push({ sheet, col, px: grid.defaultColWidth });
+/** Độ rộng cột, chiều cao hàng và vùng gộp ô của mọi trang tính. */
+function captureLayout(grid) {
+  return new Map(grid.sheets.map(name => [name, {
+    columns: new Map(grid.colWidthsBySheet?.[name] || []),
+    rows: new Map([...(grid.rowHeightsBySheet?.[name] || [])].map(([row, px]) => [Number(row), px])),
+    merges: new Set((grid.mergedRangesBySheet?.[name] || []).map(mergeRef)),
+  }]));
+}
+
+/** Phần bố cục đã đổi; null khi không chắc. Lưới bỏ mục của hàng, cột đúng bằng cỡ mặc định của lưới. */
+function changedLayout(grid, baseline) {
+  const layout = { columns: [], rows: [], merges: [] };
+  for (const [sheet, now] of captureLayout(grid)) {
+    const before = baseline.layout.get(sheet);
+    for (const [name, key, fallback] of [["columns", "col", grid.defaultColWidth], ["rows", "row", grid.rowHeight]]) {
+      for (const id of new Set([...before[name].keys(), ...now[name].keys()])) {
+        if (before[name].get(id) === now[name].get(id)) continue;
+        const px = now[name].get(id) ?? fallback;
+        if (!(px > 0)) return null;
+        layout[name].push({ sheet, [key]: id, px });
+      }
     }
-    for (const [col, px] of now) if (before.get(col) !== px) columns.push({ sheet, col, px });
+    if (before.merges.has(null) || now.merges.has(null)) return null;
+    for (const range of before.merges) if (!now.merges.has(range)) layout.merges.push({ sheet, range, removed: true });
+    for (const range of now.merges) if (!before.merges.has(range)) layout.merges.push({ sheet, range });
   }
-  return columns;
+  return Object.fromEntries(Object.entries(layout).filter(([, items]) => items.length));
 }
 
 function captureCell(adapter, item) {
@@ -91,7 +109,7 @@ export function captureSaveBaseline(adapter, { fromDisk = true } = {}) {
     }
     sheets.set(name, cells);
   }
-  return { path: adapter.sourceFilePath || null, structure: grid.structureRevision || 0, frame: documentFrame(adapter), widths: columnWidths(grid), sheets, formats, fromDisk };
+  return { path: adapter.sourceFilePath || null, structure: grid.structureRevision || 0, frame: documentFrame(adapter), layout: captureLayout(grid), sheets, formats, fromDisk };
 }
 
 /** Thêm các ô vừa nạp theo cửa sổ (đường mở qua engine) vào baseline: đó là dữ liệu của tệp, không phải sửa đổi. */
@@ -125,6 +143,46 @@ function sourceFormat(baseline, base, style, unstyled) {
   return base.xf !== null && baseline.formats.has(base.xf) ? { base: base.xf, hash: baseline.formats.get(base.xf) } : null;
 }
 
+const MERGE_COVER_MAX = 20000;
+const hasBorder = style => ["borderTop", "borderRight", "borderBottom", "borderLeft"].some(key => style?.[key] && style[key] !== "none");
+
+/**
+ * Excel vẽ viền vùng gộp theo định dạng của từng ô bị che, còn lưới chỉ giữ ô góc. Vùng mới gộp có viền, hoặc ô góc vừa
+ * đổi định dạng: các ô bị che nhận định dạng của ô góc. Vùng vừa bỏ gộp: ô không còn trong lưới về mặc định.
+ * Trả danh sách ô chỉ đổi định dạng; null khi không biết chắc định dạng của ô góc trong tệp.
+ */
+function mergeCover(adapter, baseline, sheet, sentStyles) {
+  const { grid } = adapter, now = sheetCells(grid, sheet), result = new Map();
+  const before = baseline.layout.get(sheet).merges;
+  const ranges = grid.mergedRangesBySheet?.[sheet] || [];
+  const current = new Set(ranges.map(mergeRef));
+  const cover = (ref, part, onlyMissing) => {
+    const [first, last] = ref.split(":"), [, c1, r1] = /^([A-Z]+)(\d+)$/.exec(first), [, c2, r2] = /^([A-Z]+)(\d+)$/.exec(last);
+    const from = grid._columnNumber(c1), to = grid._columnNumber(c2);
+    if (result.size + (to - from + 1) * (r2 - r1 + 1) > MERGE_COVER_MAX) return false;
+    for (let row = Number(r1); row <= Number(r2); row++) {
+      for (let column = from; column <= to; column++) {
+        const cell = `${grid._columnLabel(column)}${row}`;
+        if (cell !== first && !(onlyMissing && now.has(cell))) result.set(cell, { sheet, ref: cell, styleOnly: true, ...part });
+      }
+    }
+    return true;
+  };
+  for (const ref of before) if (ref && !current.has(ref) && !cover(ref, { styleIndex: 0 }, true)) return null;
+  for (const ref of current) {
+    if (!ref) return null;
+    const anchor = ref.split(":")[0], style = now.get(anchor)?.style;
+    let part = sentStyles.get(anchor);
+    if (!part) {
+      if (before.has(ref) || !hasBorder(style)) continue;
+      if (!baseline.fromDisk || style.origXf == null) return null;
+      part = { styleIndex: style.origXf };
+    }
+    if (!cover(ref, part, false)) return null;
+  }
+  return result;
+}
+
 const refuse = reason => ({ ok: false, reason });
 
 /** Danh sách ô đã đổi so với baseline, hoặc lý do phải lưu bằng LibreOffice. */
@@ -140,6 +198,7 @@ export function buildSaveDelta(adapter, baseline) {
   const unstyled = adapter._computeStyleHash({});
   for (const sheet of grid.sheets) {
     const before = baseline.sheets.get(sheet);
+    const sentStyles = new Map();
     const now = sheetCells(grid, sheet);
     for (const [ref, item] of now) {
       if (!item) continue;
@@ -168,6 +227,7 @@ export function buildSaveDelta(adapter, baseline) {
           if (!formatIndex.has(key)) { formatIndex.set(key, formats.length); formats.push({ base: source.base, set }); }
           format = formatIndex.get(key);
         }
+        sentStyles.set(ref, format === undefined ? { styleIndex } : { format });
         styled.push({ sheet, ref, item, ...(format === undefined ? { styleIndex } : { format }) });
       }
       const formula = item.formula && String(item.formula).startsWith("=") ? String(item.formula) : "";
@@ -211,21 +271,30 @@ export function buildSaveDelta(adapter, baseline) {
       if (!fileFormula) return refuse("formula");
       cells.push({ sheet, ref, formula: fileFormula, cached: cached.value, cachedType, ...xfPart });
     }
+    const covered = mergeCover(adapter, baseline, sheet, sentStyles);
+    if (!covered) return refuse("merge_style");
+    for (const cell of covered.values()) if (!sentStyles.has(cell.ref)) cells.push(cell);
     for (const [ref, base] of before) {
       if (now.get(ref)) continue;
       if (base.ar) return refuse("array");
       if (base.hl) return refuse("hyperlink");
       if (base.sp) return refuse("sparkline");
+      // Ô bị cắt đi, sắp xếp đi hoặc bị vùng gộp che: lưới bỏ cả ô nên định dạng cũ trong tệp cũng phải về mặc định.
+      if (!covered.has(ref) && (base.xf || (base.h !== undefined && base.h !== unstyled))) {
+        if (!COORD.test(ref)) return refuse("reference");
+        cells.push({ sheet, ref, styleOnly: true, styleIndex: 0 });
+      }
       if (base.f || !isBlank(base.v)) cleared.push({ sheet, range: ref });
     }
   }
-  const columns = changedColumns(grid, baseline);
-  if (!columns) return refuse("columns");
-  if (!cells.length && !recalculated.length && !cleared.length && !columns.length) return refuse("nothing_changed");
+  const layout = changedLayout(grid, baseline);
+  if (!layout) return refuse("layout");
+  const relaid = Object.keys(layout).length > 0;
+  if (!cells.length && !recalculated.length && !cleared.length && !relaid) return refuse("nothing_changed");
   if (documentFrame(adapter) !== baseline.frame) return refuse("document_frame");
   return {
     ok: true, styled,
-    delta: { cells, recalculated, cleared_cells: cleared, ...(formats.length ? { formats } : {}), ...(columns.length ? { columns } : {}), activeSheet: grid.activeSheet },
+    delta: { cells, recalculated, cleared_cells: cleared, ...(formats.length ? { formats } : {}), ...(relaid ? { layout } : {}), activeSheet: grid.activeSheet },
   };
 }
 

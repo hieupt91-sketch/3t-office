@@ -8,7 +8,7 @@ Cờ `VNO_OOXML_ENGINE=1`, **mặc định tắt**. Tắt cờ thì đường l�
 2. Lúc lưu, nếu khung còn nguyên và chỉ nội dung ô đổi thì gửi danh sách ô cho `main.py: save_sheet_cells_in_place`.
 3. `engine_save.py` gọi `xlsx.save`, kiểm CRC, kiểm không mất phần nào, chỉ những phần được phép mới đổi, rồi `main.py`
    kiểm tệp trên đĩa, giữ bản sao lưu và thay nguyên tử.
-4. Bất kỳ điều gì khác (chèn/xóa hàng cột, độ cao hàng, gộp ô, sheet, ghi chú, công thức mảng, mật khẩu, tệp bị người khác sửa...) đều về đường cũ.
+4. Bất kỳ điều gì khác (chèn/xóa hàng cột, sheet, ghi chú, công thức mảng, mật khẩu, tệp bị người khác sửa...) đều về đường cũ.
 
 Giới hạn đã biết: sheet đang đứng lúc lưu không được ghi lại khi đi đường engine; sổ trên 1,5 triệu ô không chụp nên đi đường cũ.
 
@@ -23,10 +23,10 @@ Giới hạn đã biết: sheet đang đứng lúc lưu không được ghi lạ
     python3 scripts/ooxml-e2e/make_fixtures.py /tmp/e2e
     OOXML_ENGINE_PATH=<engine> node scripts/ooxml-e2e/sheet-save.mjs /tmp/e2e
 
-22/22 tình huống đạt (cả khi mở bằng engine); lượt đi engine mất khoảng 35-130 ms, lượt LibreOffice khoảng 310-440 ms trên cùng tệp nhỏ.
+24/24 tình huống đạt (cả khi mở bằng engine); lượt đi engine mất khoảng 35-130 ms, lượt LibreOffice khoảng 310-440 ms trên cùng tệp nhỏ.
 Windows, macOS và Excel thật: NOT RUN.
 
-## Bổ sung 31/12: đổi định dạng ô và độ rộng cột cũng đi engine
+## Bổ sung 31/12: đổi định dạng ô và bố cục cũng đi engine
 
 - **Định dạng ô** (`adapters/libreoffice/sheet/sheet-engine-style.js`, `platform/ooxml/engine_styles.py`): so dấu vân tay
   định dạng lúc mở với hiện tại, chỉ gửi thuộc tính đã đổi. Phía Python chép định dạng gốc trong `xl/styles.xml`, sửa
@@ -34,8 +34,20 @@ Windows, macOS và Excel thật: NOT RUN.
   LibreOffice đổi màu theme thành mã màu cố định ở ô đã sửa). Gồm: đậm, nghiêng, gạch chân, gạch ngang, phông, cỡ, màu
   chữ, nền đơn sắc, bốn viền, căn lề, xuống dòng, thụt, xoay, co chữ, khóa, mã định dạng số.
 - **Độ rộng cột**: chỉ ghi lại phần tử `<cols>` cho đúng cột đã đổi, kiểu, ẩn và nhóm của cột giữ nguyên.
+- **Chiều cao hàng, gộp và bỏ gộp ô**: chỉ sửa thẻ `<row>` của hàng đã đổi và khối `<mergeCells>`. Vùng gộp có viền thì ô bị
+  che nhận định dạng của ô góc, vì Excel vẽ viền vùng gộp theo từng ô. Ô bị cắt đi hoặc bị vùng gộp che thì định dạng cũ
+  trong tệp về mặc định, đúng như màn hình.
 - **Engine**: ô trong `delta.cells` nhận `styleOnly: true` cùng `styleIndex`; engine so lại nội dung ô trước và sau khi ghi.
 - **Vẫn đi LibreOffice**: nền chuyển màu hoặc hoa văn, viền chéo, chỉ số trên/dưới, hướng chữ, chữ nhiều kiểu trong một
   ô, và mọi thứ ở mục 4 phía trên.
 - **Lỗi có sẵn đã sửa** (cả đường LibreOffice): bấm tăng/giảm số thập phân trên ô có định dạng mang từ tệp Excel thì màn
   hình đổi nhưng lưu xong mất thay đổi, vì mã định dạng gốc không được sửa theo.
+- **Lỗi có sẵn đã sửa, ảnh hưởng người dùng hiện tại**: LibreOffice đánh số lại định dạng mỗi lần lưu, nhưng giao diện vẫn
+  gửi số của tệp lúc mở. Định dạng một ô, lưu, sửa tiếp rồi lưu lại thì ô khác nhận nhầm định dạng (ví dụ ô `0.00` thành
+  chữ 18 điểm, căn giữa). Nay mỗi lần lưu trả bảng đổi số (`sourceXf`), giao diện dùng bảng đó cho lần sau.
+
+### Kiểm bằng sửa ngẫu nhiên (`scripts/ooxml-e2e/sheet-fuzz.mjs`)
+
+Mỗi lượt làm 2 đến 10 thao tác ngẫu nhiên, lưu hai lần bằng từng đường, mở lại rồi so. Chỗ hai tệp khác nhau thì tệp của
+engine phải khớp màn hình trước khi lưu. Phép kiểm này tìm ra lỗi đánh số định dạng ở trên. `LOSS=1` in cả những chỗ đường
+LibreOffice lệch màn hình; còn lại: ô trống vừa định dạng bị ghi phông Arial 10, viền vừa thành viền mảnh.

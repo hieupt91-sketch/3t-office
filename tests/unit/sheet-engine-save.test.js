@@ -81,13 +81,35 @@ export async function runSheetEngineSaveTests() {
   await refused("chọn hai phông trong một ô", ({ grid }) => { grid.cellsData.get("A1").style.fontFamily = "Arial, sans-serif"; }, "style");
   await refused("thêm sheet", ({ grid }) => grid.addSheet("Mới", false), "sheets");
   await refused("chèn hàng", ({ grid }) => grid.insertRow(1), "structure");
-  await refused("gộp ô", ({ grid }) => { grid.mergedRangesBySheet[S].push({ start: { c: "A", r: 9 }, end: { c: "B", r: 9 } }); grid.setCellValue("A", 1, "4"); }, "document_frame");
 
   const delta = (name, edit, expected, make = base) => test(`Lưu qua engine: ${name}`, () => {
     const book = make();
     edit(book);
     const built = buildSaveDelta(book.adapter, book.baseline);
-    assertEqual({ reason: built.reason, cells: built.delta?.cells, formats: built.delta?.formats, columns: built.delta?.columns }, expected, name);
+    assertEqual({ reason: built.reason, cells: built.delta?.cells, formats: built.delta?.formats, layout: built.delta?.layout }, expected, name);
+  });
+  await delta("đổi chiều cao hàng, gộp ô và bỏ gộp chỉ gửi phần đã đổi", ({ grid }) => {
+    grid.setRowHeights(44, [3], false);
+    grid.mergedRangesBySheet[S] = [{ start: { c: "D", r: 1 }, end: { c: "E", r: 2 } }, { start: { c: "A", r: 9 }, end: { c: "B", r: 9 } }];
+  }, { cells: [{ sheet: S, ref: "H1", styleOnly: true, styleIndex: 0 }], layout: {
+    rows: [{ sheet: S, row: 3, px: 44 }],
+    merges: [{ sheet: S, range: "G1:H1", removed: true }, { sheet: S, range: "A9:B9" }],
+  } }, () => {
+    const book = base();
+    book.grid.mergedRangesBySheet[S] = [{ start: { c: "D", r: 1 }, end: { c: "E", r: 2 } }, { start: { c: "G", r: 1 }, end: { c: "H", r: 1 } }];
+    book.baseline = captureSaveBaseline(book.adapter);
+    return book;
+  });
+  await delta("ô bị cắt đi thì định dạng cũ trong tệp cũng về mặc định", ({ grid }) => grid.cellsData.delete("C1"),
+    { cells: [{ sheet: S, ref: "C1", styleOnly: true, styleIndex: 0 }] });
+  await delta("vùng mới gộp có viền: ô bị che mang viền của ô góc", ({ grid }) => {
+    grid.cellsData.get("A1").style.borderBottom = "1px solid #000000";
+    grid.cellsData.delete("A2");
+    grid.mergedRangesBySheet[S] = [{ start: { c: "A", r: 1 }, end: { c: "A", r: 2 } }];
+  }, {
+    cells: [{ sheet: S, ref: "A1", styleOnly: true, format: 0 }, { sheet: S, ref: "A2", styleOnly: true, format: 0 }],
+    formats: [{ base: 3, set: { bottom: { style: "thin", color: "000000" } } }],
+    layout: { merges: [{ sheet: S, range: "A1:A2" }] },
   });
   await delta("đổi định dạng chỉ gửi thuộc tính đã đổi, hai ô cùng kiểu dùng chung một định dạng", ({ grid }) => {
     for (const ref of ["A1", "C1"]) Object.assign(grid.cellsData.get(ref).style, { fontWeight: "bold", color: "#ff0000", fontSize: "20px" });
@@ -100,9 +122,9 @@ export async function runSheetEngineSaveTests() {
     formats: [{ base: 0, set: { numberFormat: "#,##0 [$₫];-#,##0 [$₫];#,##0 [$₫];@" } }],
   });
   await delta("đổi độ rộng cột chỉ gửi các cột đã đổi", ({ grid }) => grid.setColumnWidths(222, ["B"], false),
-    { cells: [], columns: [{ sheet: S, col: "B", px: 222 }] });
+    { cells: [], layout: { columns: [{ sheet: S, col: "B", px: 222 }] } });
   await delta("cột kéo về đúng độ rộng mặc định vẫn được gửi", ({ grid }) => grid.setColumnWidths(grid.defaultColWidth, ["B"], false),
-    { cells: [], columns: [{ sheet: S, col: "B", px: 64 }] }, () => {
+    { cells: [], layout: { columns: [{ sheet: S, col: "B", px: 64 }] } }, () => {
       const book = base();
       book.grid.setColumnWidths(150, ["B"], false);
       book.baseline = captureSaveBaseline(book.adapter);
@@ -137,6 +159,19 @@ export async function runSheetEngineSaveTests() {
     adapter._commitWorkbook(workbook);
     grid.setCellValue("A", 1, "1");
     assertEqual(grid.cellsData.get("E5").val, 201, "SUM ở sổ thứ hai");
+  });
+
+  await test("Lưu bằng LibreOffice nhiều lần: vno:xf đi theo chỉ số định dạng của tệp vừa ghi", () => {
+    const { adapter } = base();
+    const written = () => [...adapter.serializeToFods().matchAll(/ vno:xf="(\d+)"/g)].map(match => Number(match[1]));
+    assertEqual(written(), [3, 3, 3, 3], "trước khi lưu");
+    adapter._trackSavedFormats({ 3: 15, 4: 16 });
+    assertEqual(written(), [15, 15, 15, 15], "sau lần một");
+    adapter._trackSavedFormats("same");
+    adapter._trackSavedFormats({ 15: 3, 3: 99 });
+    assertEqual(written(), [3, 3, 3, 3], "sau lần hai");
+    adapter._trackSavedFormats(undefined);
+    assertEqual(written(), [], "không biết tệp đánh số thế nào thì ghi theo lưới, không đoán");
   });
 
   return results;

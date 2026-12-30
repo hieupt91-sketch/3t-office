@@ -251,32 +251,120 @@ def _with_column_widths(body: bytes, widths: dict[int, float]) -> bytes:
     return body[:start] + markup.encode("ascii") + body[stop:]
 
 
-def _column_changes(package: zipfile.ZipFile, columns: Any) -> dict[str, bytes]:
-    if not columns:
+#: Các phần tử đứng sau mergeCells trong trang tính (thứ tự của CT_Worksheet).
+_AFTER_MERGES = re.compile(
+    rb"<(?:phoneticPr|conditionalFormatting|dataValidations|hyperlinks|printOptions|pageMargins|pageSetup|headerFooter"
+    rb"|rowBreaks|colBreaks|customProperties|cellWatches|ignoredErrors|smartTags|drawing|legacyDrawing|legacyDrawingHF"
+    rb"|drawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b|</worksheet\s*>")
+_ROW = re.compile(rb"<row\b[^>]*>")
+
+
+def _plain_sheet(body: bytes) -> None:
+    """Chỉ sửa bằng chuỗi trên trang tính không tiền tố, không chú thích, không CDATA."""
+    if re.search(rb"<\w+:worksheet\b", body[:4096]) or b"<!--" in body or b"<![CDATA[" in body:
+        raise EngineSaveFallback("layout_shape")
+
+
+def _with_row_heights(body: bytes, heights: dict[int, float]) -> bytes:
+    """Đặt chiều cao cố định (điểm) cho vài hàng; hàng chưa có trong tệp được thêm đúng thứ tự."""
+    _plain_sheet(body)
+    body = re.sub(rb"<sheetData\s*/>", b"<sheetData></sheetData>", body, count=1)
+    start, stop = re.search(rb"<sheetData\b[^>]*>", body), body.rfind(b"</sheetData>")
+    if not start or stop < start.end():
+        raise EngineSaveFallback("layout_shape")
+    waiting, pieces, done = sorted(heights), [], 0
+    new_row = lambda number: b'<row r="%d" ht="%s" customHeight="1"/>' % (number, f"{heights[number]:g}".encode())
+    for match in _ROW.finditer(body, start.end(), stop):
+        if not waiting:
+            break
+        number = re.search(rb"\sr\s*=\s*[\"'](\d+)", match.group(0))
+        if number is None:
+            raise EngineSaveFallback("layout_shape")
+        while waiting and waiting[0] < int(number.group(1)):
+            pieces += [body[done:match.start()], new_row(waiting.pop(0))]
+            done = match.start()
+        if waiting and waiting[0] == int(number.group(1)):
+            tag = re.sub(rb"\s(?:ht|customHeight)\s*=\s*(?:\"[^\"]*\"|'[^']*')", b"", match.group(0))
+            end = len(tag) - (2 if tag.endswith(b"/>") else 1)
+            pieces += [body[done:match.start()],
+                       tag[:end].rstrip() + b' ht="%s" customHeight="1"' % f"{heights[waiting.pop(0)]:g}".encode() + tag[end:]]
+            done = match.end()
+    if waiting:
+        pieces += [body[done:stop], *map(new_row, waiting)]
+        done = stop
+    return b"".join([*pieces, body[done:]])
+
+
+def _with_merges(body: bytes, added: set[str], removed: set[str]) -> bytes:
+    """Thêm, bớt vùng gộp ô. Vùng cần bớt phải có trong tệp, nếu không thì tệp khác điều giao diện đang biết."""
+    _plain_sheet(body)
+    tail = max(body.rfind(b"</sheetData>"), 0)
+    block = re.compile(rb"<mergeCells\b[^>]*>(.*?)</mergeCells\s*>", re.S).search(body, tail)
+    current = re.findall(rb"<mergeCell\b[^>]*?\sref\s*=\s*[\"']([^\"']+)", block.group(1)) if block else []
+    ranges = [item.decode("ascii") for item in current]
+    if not removed <= set(ranges) or added & set(ranges):
+        raise EngineSaveFallback("merges_differ")
+    ranges = [item for item in ranges if item not in removed] + sorted(added)
+    markup = b"" if not ranges else (f'<mergeCells count="{len(ranges)}">' + "".join(
+        f'<mergeCell ref="{item}"/>' for item in ranges) + "</mergeCells>").encode("ascii")
+    if block:
+        return body[:block.start()] + markup + body[block.end():]
+    place = _AFTER_MERGES.search(body, tail)
+    if place is None:
+        raise EngineSaveFallback("layout_shape")
+    return body[:place.start()] + markup + body[place.start():]
+
+
+def _layout_changes(package: zipfile.ZipFile, layout: Any) -> dict[str, bytes]:
+    """Các trang tính viết lại theo ``layout``: độ rộng cột, chiều cao hàng (điểm ảnh) và vùng gộp ô đã đổi."""
+    if not layout:
         return {}
-    if not isinstance(columns, list) or len(columns) > MAX_CELLS:
+    items = {name: layout.get(name) or [] for name in ("columns", "rows", "merges")} if isinstance(layout, dict) else {}
+    if not items or any(not isinstance(value, list) or len(value) > MAX_CELLS for value in items.values()):
         raise EngineSaveFallback("delta_invalid")
-    digit = _load_styles_module().default_digit_width(package.read(_STYLES_PART))
-    by_sheet: dict[str, dict[int, float]] = {}
-    for item in columns:
+    sized = lambda pixels: isinstance(pixels, (int, float)) and not isinstance(pixels, bool) and 0 < pixels <= 2000
+    columns: dict[str, dict[int, float]] = {}
+    rows: dict[str, dict[int, float]] = {}
+    merges: dict[str, tuple[set[str], set[str]]] = {}
+    digit = _load_styles_module().default_digit_width(package.read(_STYLES_PART)) if items["columns"] else 7
+    for item in items["columns"]:
         name, pixels = str(item.get("col") or ""), item.get("px")
-        if not re.fullmatch(r"[A-Z]{1,3}", name) or not isinstance(pixels, (int, float)) or not 0 < pixels <= 2000:
+        if not re.fullmatch(r"[A-Z]{1,3}", name) or not sized(pixels):
             raise EngineSaveFallback("delta_invalid")
-        # Excel cắt xuống 1/256 ký tự; cộng nửa bước để tính ngược lại ra đúng số điểm ảnh.
-        by_sheet.setdefault(str(item.get("sheet")), {})[_column_number(name)] = round(pixels / digit * 256) / 256
+        columns.setdefault(str(item.get("sheet")), {})[_column_number(name)] = round(pixels / digit * 256) / 256
+    for item in items["rows"]:
+        number, pixels = item.get("row"), item.get("px")
+        if not isinstance(number, int) or not 1 <= number <= 1_048_576 or not sized(pixels) or pixels > 546:
+            raise EngineSaveFallback("delta_invalid")
+        rows.setdefault(str(item.get("sheet")), {})[number] = pixels * 0.75
+    for item in items["merges"]:
+        area = str(item.get("range") or "")
+        if not re.fullmatch(r"[A-Z]{1,3}[1-9]\d*:[A-Z]{1,3}[1-9]\d*", area):
+            raise EngineSaveFallback("delta_invalid")
+        merges.setdefault(str(item.get("sheet")), (set(), set()))[1 if item.get("removed") else 0].add(area)
     parts = {name: part for name, _state, part in _sheet_parts(package)}
-    if not by_sheet.keys() <= parts.keys():
-        raise EngineSaveFallback("columns_sheet")
-    return {parts[name]: _with_column_widths(package.read(parts[name]), widths) for name, widths in by_sheet.items()}
+    result = {}
+    for sheet in columns.keys() | rows.keys() | merges.keys():
+        if sheet not in parts:
+            raise EngineSaveFallback("layout_sheet")
+        body = package.read(parts[sheet])
+        if sheet in columns:
+            body = _with_column_widths(body, columns[sheet])
+        if sheet in rows:
+            body = _with_row_heights(body, rows[sheet])
+        if sheet in merges:
+            body = _with_merges(body, *merges[sheet])
+        result[parts[sheet]] = body
+    return result
 
 
-def _finish_package(target: str, active_sheet: Any, columns: Any) -> None:
-    """Ghi độ rộng cột và trang tính đang mở vào tệp tạm. Trang đang mở chỉ là tiện ích: không làm được thì tệp vẫn
-    giữ trang mở cũ; độ rộng cột thì bắt buộc, không ghi được phải lưu bằng LibreOffice."""
+def _finish_package(target: str, active_sheet: Any, layout: Any) -> None:
+    """Ghi bố cục (rộng cột, cao hàng, gộp ô) và trang tính đang mở vào tệp tạm. Trang đang mở chỉ là tiện ích: không làm được thì tệp vẫn
+    giữ trang mở cũ; bố cục thì bắt buộc, không ghi được phải lưu bằng LibreOffice."""
     rewritten = f"{target}.tab"
     try:
         with zipfile.ZipFile(target) as before:
-            changes = _column_changes(before, columns)
+            changes = _layout_changes(before, layout)
             if isinstance(active_sheet, str) and active_sheet:
                 try:
                     changes |= _active_sheet_changes(before, active_sheet, changes)
@@ -293,8 +381,8 @@ def _finish_package(target: str, active_sheet: Any, columns: Any) -> None:
             os.remove(rewritten)
         except OSError:
             pass
-        if columns:
-            raise exc if isinstance(exc, EngineSaveFallback) else EngineSaveFallback(f"columns:{type(exc).__name__}") from exc
+        if layout:
+            raise exc if isinstance(exc, EngineSaveFallback) else EngineSaveFallback(f"layout:{type(exc).__name__}") from exc
 
 
 def _replace_parts(source: str, target: str, changes: dict[str, bytes]) -> None:
@@ -370,12 +458,12 @@ def save_cells(client: Any, *, source: str, target: str, delta: Any) -> dict[str
     """Ghi ``delta`` vào ``target`` (tệp tạm, khác ``source``). Trả ``{"path", "changedParts"}``, thêm ``"styles"``
     (chỉ số định dạng trong tệp của từng mục ``delta["formats"]``) khi có định dạng mới."""
     cells, recalculated, cleared = _check_delta(delta)
-    columns = delta.get("columns")
-    if not (cells or recalculated or cleared or columns):
+    layout = delta.get("layout")
+    if not (cells or recalculated or cleared or layout):
         raise EngineSaveFallback("nothing_changed")
     if not (cells or recalculated or cleared):
         shutil.copyfile(source, target)
-        _finish_package(target, delta.get("activeSheet"), columns)
+        _finish_package(target, delta.get("activeSheet"), layout)
         _verify_package(source, target, [])
         return {"path": "patch", "changedParts": []}
     with tempfile.TemporaryDirectory(prefix="vnoffice_styles_") as directory:
@@ -398,7 +486,7 @@ def save_cells(client: Any, *, source: str, target: str, delta: Any) -> dict[str
         # Engine bản cũ không biết "chỉ đổi định dạng" và sẽ xóa nội dung ô: không bao giờ nhận tệp đó.
         raise EngineSaveFallback("engine_too_old")
     changed_parts = [str(part) for part in response.get("changedParts") or []]
-    _finish_package(target, delta.get("activeSheet"), columns)
+    _finish_package(target, delta.get("activeSheet"), layout)
     _verify_package(source, target, changed_parts)
     if styles is not None:
         with zipfile.ZipFile(target) as package:
