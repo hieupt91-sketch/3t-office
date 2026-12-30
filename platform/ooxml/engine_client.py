@@ -8,8 +8,10 @@ import logging
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,25 @@ def engine_open_enabled() -> bool:
     return os.environ.get("VNO_OOXML_ENGINE_OPEN", "").strip().lower() in {
         "1", "true", "yes", "on",
     }
+
+
+@contextmanager
+def _quiet_windows_launch():
+    """Cờ tạo tiến trình cho Windows: app là GUI nên không được nháy cửa sổ console, và thiếu DLL thì engine phải
+    thoát để rơi về LibreOffice chứ không hiện hộp lỗi hệ thống (tiến trình con thừa kế error mode lúc tạo)."""
+    if sys.platform != "win32":
+        yield {}
+        return
+    import ctypes
+
+    fail_critical_errors, no_gp_fault_box = 0x0001, 0x0002
+    kernel32 = ctypes.windll.kernel32
+    previous = kernel32.SetErrorMode(fail_critical_errors | no_gp_fault_box)
+    kernel32.SetErrorMode(previous | fail_critical_errors | no_gp_fault_box)
+    try:
+        yield {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    finally:
+        kernel32.SetErrorMode(previous)
 
 
 def find_engine_path(root: str | Path | None = None) -> str | None:
@@ -98,11 +119,12 @@ class EngineClient:
         runtime = env.get("OOXML_SWIFT_RUNTIME", "").strip()
         if runtime:
             env["PATH"] = runtime + (os.pathsep + env["PATH"] if env.get("PATH") else "")
-        process = self._popen(
-            [self._resolve_executable()], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            bufsize=1, env=env,
-        )
+        with _quiet_windows_launch() as platform_options:
+            process = self._popen(
+                [self._resolve_executable()], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                bufsize=1, env=env, **platform_options,
+            )
         responses: queue.Queue[str | BaseException | None] = queue.Queue()
 
         def read_responses() -> None:

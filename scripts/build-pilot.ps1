@@ -16,6 +16,9 @@ param(
     [string]$UpdateChannel = "pilot",
     [string]$InternetUpdateSource = "https://office.3tcomputer.com/updates",
     [string]$ErrorReportEndpoint = "https://office.3tcomputer.com",
+    # Optional: folder with ooxml-engine.exe and its DLLs (CI artifact "ooxml-engine-windows-x64").
+    # Empty = the package keeps opening and saving with LibreOffice only.
+    [string]$OoxmlEngineDir = "",
     [switch]$Zip
 )
 
@@ -109,6 +112,19 @@ Write-Host "[3/5] LibreOffice (large, a few minutes)"
 $loExtra = @("/XF", "*.msi", "/XD",
     "dict-*", "wiki-publisher")  # robocopy /XD takes names (wildcards allowed); only share\extensions has these
 Invoke-Robocopy $LibreOfficeDir (Join-Path $appDir "tools\libreoffice") $loExtra
+
+# 3a. OOXML engine, found by platform/ooxml/engine_client.py at app\bin\ooxml-engine. Features stay behind flags (off).
+if ($OoxmlEngineDir) {
+    Write-Host "      OOXML engine"
+    $engineIn = Join-Path $OoxmlEngineDir "ooxml-engine.exe"
+    if (-not (Test-Path -LiteralPath $engineIn)) { throw "Missing: $engineIn" }
+    $engineOut = Join-Path $appDir "bin\ooxml-engine"
+    # The Visual C++ runtime may only be redistributed under a Visual Studio licence, so it must come from the
+    # official redistributable, never from the CI artifact (docs/ooxml/ENGINE-PACKAGING.md).
+    Invoke-Robocopy $OoxmlEngineDir $engineOut @("/XF", "msvcp140*.dll", "vcruntime140*.dll", "concrt140*.dll", "vcomp140*.dll")
+    & (Join-Path $PythonDir "python.exe") -s (Join-Path $PSScriptRoot "ooxml_engine_smoke.py") --engine (Join-Path $engineOut "ooxml-engine.exe")
+    if ($LASTEXITCODE -ne 0) { throw "Packaged OOXML engine failed its smoke test. Is the Visual C++ Redistributable (x64) installed?" }
+}
 
 # 3b. Pre-warmed LibreOffice profiles (~1 MB each): the first launch copies them instead of building a profile
 # from nothing, which costs ~12 s of the first document open (main._seed_profile_dir).
