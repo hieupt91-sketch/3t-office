@@ -24707,8 +24707,24 @@ def _writer_numbering_dedup_num_key(block: str, abstract_id: int) -> str:
     return f"abstract:{abstract_id}|" + _writer_xml_semantic_key(normalized)
 
 
-def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
+def _writer_referenced_num_ids(docx_bytes: bytes | None) -> set[int]:
+    """``numId`` that paragraphs, styles, headers... of the package actually use."""
+    if not docx_bytes:
+        return set()
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as package:
+        return {
+            int(value)
+            for name in package.namelist()
+            if name.startswith("word/") and name.endswith(".xml") and name != "word/numbering.xml"
+            for value in re.findall(r"<w:numId\b[^>]*\bw:val=[\"'](\d+)[\"']", package.read(name).decode("utf-8", errors="replace"))
+        }
+
+
+def _writer_dedupe_numbering_xml(numbering: str, keep: set[int] | None = None) -> tuple[str, dict[int, int]]:
     """Canonicalize a numbering part and return old ``numId`` → kept ``numId``.
+
+    ``keep``: lists the source document uses. Two of them may look the same and still be different lists
+    (a second list that restarts at 1), so they are never folded into each other.
 
     This is deliberately a late, package-level pass.  ``_merge_writer_numbering``
     only sees the incoming shifted LibreOffice part; it cannot remove duplicate
@@ -24717,6 +24733,13 @@ def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
     abstracts, nums = _writer_numbering_blocks(numbering)
     if not abstracts or not nums:
         return numbering, {}
+
+    keep = keep or set()
+    kept_abstracts = {
+        int(abstract.group(1)) for block in nums
+        if (num := re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)) and int(num.group(1)) in keep
+        and (abstract := re.search(r"<w:abstractNumId\b[^>]*\bw:val=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
 
     abstract_keys: dict[int, str] = {}
     abstract_dedup_keys: dict[str, int] = {}
@@ -24736,7 +24759,7 @@ def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
         # variant, such as the final U+2022 bullet clone 1082, is folded into
         # the first matching abstract.
         existing_id = abstract_dedup_keys.get(dedup_key)
-        if existing_id is not None and raw_key not in abstract_raw_keys:
+        if existing_id is not None and raw_key not in abstract_raw_keys and abstract_id not in kept_abstracts:
             abstract_id_map[abstract_id] = existing_id
             duplicate_abstract_ids.add(abstract_id)
         else:
@@ -24765,8 +24788,8 @@ def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
         )
         key = _writer_numbering_dedup_num_key(rewritten, abstract_id)
         existing_id = kept_num_ids_by_key.get(key)
-        if existing_id is None:
-            kept_num_ids_by_key[key] = num_id
+        if existing_id is None or num_id in keep:
+            kept_num_ids_by_key.setdefault(key, num_id)
             num_id_map[num_id] = num_id
             rewritten_nums.append((num_id, rewritten, key))
         else:
@@ -24798,13 +24821,13 @@ def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
     return out, {old: new for old, new in num_id_map.items() if old != new}
 
 
-def _writer_postprocess_numbering_dedup(docx_bytes: bytes) -> bytes:
+def _writer_postprocess_numbering_dedup(docx_bytes: bytes, source_docx: bytes | None = None) -> bytes:
     """Deduplicate final numbering and repair every package numId reference."""
     numbering_bytes = read_zip_entry(docx_bytes, "word/numbering.xml")
     if not numbering_bytes:
         return docx_bytes
     numbering, num_id_map = _writer_dedupe_numbering_xml(
-        numbering_bytes.decode("utf-8", errors="replace")
+        numbering_bytes.decode("utf-8", errors="replace"), _writer_referenced_num_ids(source_docx),
     )
     if numbering == numbering_bytes.decode("utf-8", errors="replace") and not num_id_map:
         return docx_bytes
@@ -27451,7 +27474,7 @@ def postprocess_writer_docx(
     result = postprocess_writer_toc_field(
         dest.getvalue(), source_html=source_html, source_docx=source_docx,
     )
-    return _writer_postprocess_numbering_dedup(result)
+    return _writer_postprocess_numbering_dedup(result, source_docx)
 
 
 def _convert_wps_drawing_to_vml(drawing_xml: str) -> str:
@@ -34726,13 +34749,13 @@ def _writer_apply_custom_multilevel(docx_bytes: bytes, source_html: str) -> byte
     })
 
 
-def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None = None) -> bytes:
+def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None = None, source_docx: bytes | None = None) -> bytes:
     """Lưu DOCX: ghi lại hiệu ứng run từ <span data-vno-fx> vào word/document.xml."""
     if not docx_bytes or not source_html:
         return docx_bytes
     if "data-vno-multilevel-config" in source_html:
         docx_bytes = _writer_apply_custom_multilevel(docx_bytes, source_html)
-        docx_bytes = _writer_postprocess_numbering_dedup(docx_bytes)
+        docx_bytes = _writer_postprocess_numbering_dedup(docx_bytes, source_docx)
     if "data-vno-fx" not in source_html and "data-vno-pfx" not in source_html:
         return docx_bytes
     document_bytes = read_zip_entry(docx_bytes, "word/document.xml")
@@ -34830,7 +34853,7 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
     if patched == document_xml:
         return docx_bytes
     result = patch_ooxml_zip(docx_bytes, {"word/document.xml": patched.encode("utf-8")})
-    return _writer_postprocess_numbering_dedup(result)
+    return _writer_postprocess_numbering_dedup(result, source_docx)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:

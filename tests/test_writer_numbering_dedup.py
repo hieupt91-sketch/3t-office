@@ -155,6 +155,20 @@ def _num_semantic_keys(numbering: str) -> list[str]:
 
 
 class WriterNumberingDedupTests(unittest.TestCase):
+    def test_lists_of_the_source_that_look_alike_stay_separate(self):
+        """Danh sách thứ hai "bắt đầu lại từ 1" dùng chung kiểu với danh sách đầu: từng bị gộp nên mất hẳn số khi lưu."""
+        numbering = (
+            f'<w:numbering xmlns:w="{_W}">' + _abstract(1)
+            + '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+            + '<w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>'
+            + '<w:num w:numId="3"><w:abstractNumId w:val="1"/></w:num></w:numbering>'
+        )
+        source = _fixture_package(numbering, [1, 2], [])
+        saved = _writer_postprocess_numbering_dedup(_fixture_package(numbering, [1, 2, 3], []), source)
+        self.assertEqual(re.findall(r'<w:num w:numId="(\d+)"', _package_entry(saved, "word/numbering.xml")), ["1", "2"])
+        self.assertIn("startOverride", _package_entry(saved, "word/numbering.xml"))
+        self.assertEqual(re.findall(r'<w:numId w:val="(\d+)"', _package_entry(saved, "word/document.xml")), ["1", "2", "1"])
+
     def test_real_save_fixture_dedupes_211_nums_and_repairs_references(self):
         """The supplied 0.9.18 output is the regression fixture, not synthetic data."""
         fixture_dir = Path(__file__).parent / "fixtures" / "doc_s01"

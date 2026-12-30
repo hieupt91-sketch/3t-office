@@ -2235,7 +2235,7 @@ def _apply_native_export_postprocess(
                         patched, source_html=source_html,
                     )
                     patched = patcher.postprocess_writer_run_effects(
-                        patched, source_html=source_html,
+                        patched, source_html=source_html, source_docx=original_docx,
                     )
                     patched = patcher.postprocess_writer_strip_markers(patched)
                     patched = patcher.postprocess_writer_schema_fixes(patched)
