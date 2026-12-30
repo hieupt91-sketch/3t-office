@@ -7,6 +7,20 @@ public struct WordStyle: Equatable, Sendable {
     public let type: String // paragraph | character | table | numbering
 }
 
+/// Một bình luận (một mục `w:comment` trong `word/comments.xml`).
+public struct WordComment: Equatable, Sendable {
+    public var id: Int
+    public var author: String
+    public var date: Date
+    public var text: String
+    public init(id: Int, author: String, date: Date, text: String) {
+        self.id = id
+        self.author = author
+        self.date = date
+        self.text = text
+    }
+}
+
 /// Văn bản DOCX/DOCM/DOTX. Sửa trên DOM của từng phần; phần không sửa chép nguyên byte khi lưu.
 public final class WordDocument {
     public let package: OPCPackage
@@ -44,6 +58,85 @@ public final class WordDocument {
         let doc = try package.xml(main)
         guard doc.root.is(NS.w, "document") else { throw WordError.notAWordDocument }
         mainPart = main
+    }
+
+    // MARK: Tạo mới từ trống (GĐ A soạn thảo)
+
+    /// Tạo tài liệu Word trống mới: một đoạn rỗng + section Letter, styles + numbering +
+    /// fontTable + settings + theme tối thiểu theo ECMA-376.
+    /// Gói tạo ra lưu được bằng `save()` hiện có và mở lại được bằng chính thư viện.
+    public static func new() throws -> WordDocument {
+        let package = OPCPackage()
+        let mainPart = PartName("/word/document.xml")
+        let stylesPart = PartName("/word/styles.xml")
+        let numberingPart = PartName("/word/numbering.xml")
+        let fontTablePart = PartName("/word/fontTable.xml")
+        let settingsPart = PartName("/word/settings.xml")
+        let themePart = PartName("/word/theme/theme1.xml")
+        let corePart = PartName("/docProps/core.xml")
+        let appPart = PartName("/docProps/app.xml")
+
+        let docRels = try package.relationships(of: mainPart)
+        docRels.add(.styles, to: stylesPart)
+        docRels.add(.numbering, to: numberingPart)
+        docRels.add(.fontTable, to: fontTablePart)
+        docRels.add(.settings, to: settingsPart)
+        docRels.add(.theme, to: themePart)
+
+        let doc = try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:document xmlns:w="\(NS.w.primaryURI)" xmlns:r="\(NS.r.primaryURI)"><w:body><w:p/><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>
+        """)
+        package.setXML(doc, for: mainPart, contentType: ContentType.wordDocument)
+        package.setXML(try minimalStyles(), for: stylesPart, contentType: ContentType.wordStyles)
+        package.setXML(try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:numbering xmlns:w="\(NS.w.primaryURI)"/>
+        """), for: numberingPart, contentType: ContentType.wordNumbering)
+        package.setXML(try minimalFontTable(), for: fontTablePart, contentType: ContentType.wordFontTable)
+        package.setXML(try minimalSettings(), for: settingsPart, contentType: ContentType.wordSettings)
+        package.setXML(try BlankDocument.themeDocument(), for: themePart, contentType: ContentType.theme)
+        package.setXML(try BlankDocument.corePropertiesDocument(), for: corePart, contentType: ContentType.coreProperties)
+        package.setXML(try minimalAppProperties(), for: appPart, contentType: ContentType.extendedProperties)
+
+        let rootRels = try package.relationships(of: .root)
+        rootRels.add(.officeDocument, to: mainPart)
+        rootRels.add(.coreProperties, to: corePart)
+        rootRels.add(.extendedProperties, to: appPart)
+
+        return try WordDocument(package: package)
+    }
+
+    /// styles.xml tối thiểu chuẩn của Word: docDefaults Calibri 11 + 4 style mặc định
+    /// (Normal, DefaultParagraphFont, TableNormal, NoList).
+    private static func minimalStyles() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:styles xmlns:w="\(NS.w.primaryURI)"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="en-US" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style><w:style w:type="numbering" w:default="1" w:styleId="NoList"><w:name w:val="No List"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/></w:style></w:styles>
+        """)
+    }
+
+    /// fontTable.xml chỉ có Calibri (không kèm chữ ký phông — chỉ là gợi ý thay thế phông).
+    private static func minimalFontTable() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:fonts xmlns:w="\(NS.w.primaryURI)"><w:font w:name="Calibri"><w:family w:val="swiss"/><w:pitch w:val="variable"/></w:font></w:fonts>
+        """)
+    }
+
+    /// settings.xml tối thiểu: zoom 100% + tab mặc định 720 twips.
+    private static func minimalSettings() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:settings xmlns:w="\(NS.w.primaryURI)"><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/></w:settings>
+        """)
+    }
+
+    private static func minimalAppProperties() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Microsoft Office Word</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>16.0000</AppVersion></Properties>
+        """)
     }
 
     private func story(_ part: PartName, _ kind: WordStory.Kind) throws -> WordStory {
@@ -149,13 +242,201 @@ public final class WordDocument {
         p.story.markModified()
     }
 
+    // MARK: Bảng / Danh sách / Section (GĐ B soạn thảo)
+
+    /// Bề rộng vùng chữ (twips) của section đầu tiên; mặc định 9360
+    /// (khổ Letter 12240 − lề trái/phải 1440 mỗi bên).
+    private var firstSectionTextWidth: Int {
+        guard let size = sections.first?.pageSize, let m = sections.first?.margins else { return 9360 }
+        return max(0, size.width - m.left - m.right)
+    }
+
+    /// Dựng phần tử `w:tbl` mới (chưa gắn vào cây): `rows` hàng × `columns` cột,
+    /// cột rộng đều nhau, viền đơn mảnh, mỗi ô một đoạn rỗng. Tổng rộng = vùng chữ
+    /// của section đầu tiên; cột cuối nhận phần dư để tổng chính xác.
+    private func makeTable(rows: Int, columns: Int, context: XElement) -> XElement {
+        let q = { (l: String) in WordText.qn(context, l) }
+        let total = firstSectionTextWidth > 0 ? firstSectionTextWidth : 9360
+        let widths = (0..<columns).map { total * ($0 + 1) / columns - total * $0 / columns }
+        let attr = { (name: String, value: String) in XAttribute(name: q(name), value: value) }
+        let tbl = XElement(name: q("tbl"))
+        let tblPr = XElement(name: q("tblPr"))
+        tblPr.append(XElement(name: q("tblW"), attributes: [attr("w", String(total)), attr("type", "dxa")]))
+        let borders = XElement(name: q("tblBorders"))
+        for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+            borders.append(XElement(name: q(side), attributes: [
+                attr("val", "single"), attr("sz", "4"), attr("space", "0"), attr("color", "auto")]))
+        }
+        tblPr.append(borders)
+        tblPr.append(XElement(name: q("tblLayout"), attributes: [attr("type", "fixed")]))
+        tbl.append(tblPr)
+        let grid = XElement(name: q("tblGrid"))
+        for w in widths { grid.append(XElement(name: q("gridCol"), attributes: [attr("w", String(w))])) }
+        tbl.append(grid)
+        for _ in 0..<rows {
+            let tr = XElement(name: q("tr"))
+            for w in widths {
+                let tc = XElement(name: q("tc"))
+                let tcPr = XElement(name: q("tcPr"))
+                tcPr.append(XElement(name: q("tcW"), attributes: [attr("w", String(w)), attr("type", "dxa")]))
+                tc.append(tcPr)
+                tc.append(XElement(name: q("p")))
+                tr.append(tc)
+            }
+            tbl.append(tr)
+        }
+        return tbl
+    }
+
+    /// Tạo bảng mới ở cuối thân văn bản (trước sectPr cuối). Mỗi ô có một đoạn rỗng;
+    /// điền chữ bằng `table.cell(row:column:)?.setText(...)`.
+    /// `rows`/`columns` phải >= 1.
+    @discardableResult
+    public func addTable(rows: Int, columns: Int) throws -> Table {
+        guard rows >= 1, columns >= 1 else {
+            throw WordError.invalidTable("bảng cần ít nhất 1 hàng × 1 cột (nhận \(rows)×\(columns))")
+        }
+        let tbl = makeTable(rows: rows, columns: columns, context: body.container)
+        let container = body.container
+        if let sect = container.elements.last, sect.is(NS.w, "sectPr") {
+            container.insert(tbl, before: sect)
+        } else {
+            container.append(tbl)
+        }
+        body.markModified()
+        return Table(story: body, element: tbl)
+    }
+
+    /// Tạo bảng mới ngay sau đoạn `after` (cùng story — có thể là ô bảng, header…).
+    @discardableResult
+    public func insertTable(rows: Int, columns: Int, after: Paragraph) throws -> Table {
+        guard rows >= 1, columns >= 1 else {
+            throw WordError.invalidTable("bảng cần ít nhất 1 hàng × 1 cột (nhận \(rows)×\(columns))")
+        }
+        guard let parent = after.element.parent else { throw WordError.paragraphNotInDocument }
+        let tbl = makeTable(rows: rows, columns: columns, context: parent)
+        parent.insert(tbl, after: after.element)
+        after.story.markModified()
+        return Table(story: after.story, element: tbl)
+    }
+
+    /// Tạo bảng mới ở cuối thân văn bản rồi điền chữ từ mảng 2 chiều
+    /// (`data[i][j]` vào ô hàng i cột j; ô vượt độ dài hàng thì để trống).
+    @discardableResult
+    public func addTable(data: [[String]]) throws -> Table {
+        let rows = data.count
+        let columns = data.map(\.count).max() ?? 0
+        guard rows >= 1, columns >= 1 else {
+            throw WordError.invalidTable("bảng cần ít nhất 1 hàng × 1 cột")
+        }
+        let table = try addTable(rows: rows, columns: columns)
+        for (i, row) in data.enumerated() {
+            for (j, text) in row.enumerated() {
+                table.cell(row: i, column: j)?.setText(text)
+            }
+        }
+        return table
+    }
+
+    /// Thêm một danh sách mới ở cuối thân văn bản: mỗi chuỗi thành một đoạn, tất cả
+    /// gắn cùng một numId (một danh sách duy nhất), định dạng + cấp theo yêu cầu.
+    /// Trả về các đoạn đã tạo; `items` rỗng thì không tạo gì và trả [].
+    /// (Ghi chú: hai lần gọi liên tiếp cùng định dạng/cấp sẽ dùng chung numId —
+    /// Word cũng nối chúng thành một danh sách.)
+    @discardableResult
+    public func appendList(_ items: [String], format: NumberingFormat, level: Int = 0, style: String? = nil) throws -> [Paragraph] {
+        guard (0...8).contains(level) else { throw WordError.invalidNumbering("cấp danh sách phải trong 0...8") }
+        var out: [Paragraph] = []
+        for item in items {
+            let p = appendParagraph(item, style: style)
+            try p.setNumbering(format, level: level)
+            out.append(p)
+        }
+        return out
+    }
+
+    /// Dựng sectPr từ thuộc tính cho trước (thứ tự con: type < pgSz < pgMar).
+    private static func makeSectPr(pageSize: SectionPageSize, margins: SectionMargins,
+                                   breakType: SectionBreakType, context: XElement) -> XElement {
+        let q = { (l: String) in WordText.qn(context, l) }
+        let sectPr = XElement(name: q("sectPr"))
+        if breakType != .nextPage {
+            sectPr.append(XElement(name: q("type"), attributes: [XAttribute(name: q("val"), value: breakType.rawValue)]))
+        }
+        let pgSz = XElement(name: q("pgSz"), attributes: [
+            XAttribute(name: q("w"), value: String(pageSize.width)),
+            XAttribute(name: q("h"), value: String(pageSize.height))])
+        if pageSize.orientation == .landscape { pgSz.setAttribute(q("orient"), "landscape") }
+        sectPr.append(pgSz)
+        sectPr.append(XElement(name: q("pgMar"), attributes: [
+            XAttribute(name: q("top"), value: String(margins.top)),
+            XAttribute(name: q("right"), value: String(margins.right)),
+            XAttribute(name: q("bottom"), value: String(margins.bottom)),
+            XAttribute(name: q("left"), value: String(margins.left)),
+            XAttribute(name: q("header"), value: String(margins.header)),
+            XAttribute(name: q("footer"), value: String(margins.footer)),
+            XAttribute(name: q("gutter"), value: String(margins.gutter))]))
+        return sectPr
+    }
+
+    /// Thuộc tính section mặc định (Letter 12240×15840, lề 1440, header/footer 720).
+    private static var defaultSectionPageSize: SectionPageSize { SectionPageSize(width: 12240, height: 15840) }
+    private static var defaultSectionMargins: SectionMargins {
+        SectionMargins(top: 1440, right: 1440, bottom: 1440, left: 1440, header: 720, footer: 720, gutter: 0)
+    }
+
+    /// Thêm section mới ở cuối tài liệu: một đoạn ngắt mang sectPr của section hiện tại
+    /// (ghi kiểu ngắt vào đó — Word vẽ ngắt theo sectPr kết thúc section cũ), rồi
+    /// section mới bắt đầu với thuộc tính cho trước. Không chỉ định thì section mới
+    /// sao chép thuộc tính section hiện tại (kể cả header/footer, như Word).
+    /// Trả về Section mới. Kiểu ngắt cũng ghi vào sectPr cuối để `newSection.breakType`
+    /// đọc được giá trị đã yêu cầu (cùng quy ước của thư viện).
+    @discardableResult
+    public func addSection(pageSize: SectionPageSize? = nil, margins: SectionMargins? = nil,
+                           breakType: SectionBreakType = .nextPage) throws -> Section {
+        let container = body.container
+        let oldFinal = container.elements.last?.is(NS.w, "sectPr") == true ? container.elements.last : nil
+        // Đoạn ngắt: đoạn rỗng mang sectPr của section hiện tại (hoặc mặc định).
+        let breakParagraph = XElement(name: WordText.qn(container, "p"))
+        let breakPPr = XElement(name: WordText.qn(container, "pPr"))
+        breakParagraph.append(breakPPr)
+        if let old = oldFinal {
+            old.removeFromParent()
+            breakPPr.append(old)
+            container.append(breakParagraph)
+            // Section mới: sao chép sectPr cũ, ghi đè thuộc tính được chỉ định.
+            let newSectPr = old.deepCopy()
+            container.append(newSectPr)
+            let sections = self.sections
+            let oldSection = sections[sections.count - 2]
+            let newSection = sections[sections.count - 1]
+            oldSection.setBreakType(breakType)
+            if let pageSize { try newSection.setPageSize(pageSize) }
+            if let margins { try newSection.setMargins(margins) }
+            newSection.setBreakType(breakType)
+            body.markModified()
+            return newSection
+        }
+        // Không có sectPr cuối: đoạn ngắt mang sectPr mặc định, section mới theo yêu cầu.
+        breakPPr.append(Self.makeSectPr(pageSize: Self.defaultSectionPageSize, margins: Self.defaultSectionMargins,
+                                        breakType: breakType, context: container))
+        container.append(breakParagraph)
+        container.append(Self.makeSectPr(pageSize: pageSize ?? Self.defaultSectionPageSize,
+                                         margins: margins ?? Self.defaultSectionMargins,
+                                         breakType: breakType, context: container))
+        body.markModified()
+        return sections.last!
+    }
+
     // MARK: Ảnh
 
     /// Chèn ảnh inline (PNG/JPEG/GIF) trong đoạn mới sau `after` (hoặc cuối văn bản).
     /// Kích thước mặc định lấy theo pixel ảnh ở 96 DPI, giới hạn bề rộng `maxWidthEMU`.
+    /// `revision` != nil: đánh dấu cả đoạn ảnh là chèn được theo dõi (w:ins).
     @discardableResult
     public func insertImage(_ data: Data, after: Paragraph? = nil, description: String = "",
-                            widthEMU: Int? = nil, heightEMU: Int? = nil, maxWidthEMU: Int = 5_760_720) throws -> Paragraph {
+                            widthEMU: Int? = nil, heightEMU: Int? = nil, maxWidthEMU: Int = 5_760_720,
+                            revision: Revision? = nil) throws -> Paragraph {
         guard let info = ImageInfo(data) else { throw WordError.unsupportedImageFormat }
         let story = after?.story ?? body
         let mediaDir = story.part.directory + "/media/image"
@@ -203,6 +484,7 @@ public final class WordDocument {
         }
         paragraph.alignment = "center"
         paragraph.element.append(run)
+        if let revision { markParagraphInserted(paragraph, revision: revision) }
         story.markModified()
         return paragraph
     }
@@ -293,6 +575,51 @@ extension Paragraph {
         r.append(ref)
         element.append(r)
         story.markModified()
+    }
+
+    /// Thêm bình luận cho toàn bộ đoạn này: phạm vi bình luận bao cả đoạn
+    /// (`commentRangeStart` sau pPr … `commentRangeEnd` + run `commentReference`
+    /// ở cuối đoạn) và một mục `w:comment` mới trong `word/comments.xml`
+    /// (tạo part nếu chưa có). Trả về id bình luận mới. Tác giả không được rỗng.
+    @discardableResult
+    public func addComment(_ text: String, author: String, date: Date = Date()) throws -> Int {
+        let doc = story.document
+        guard !author.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw WordError.invalidComment("tác giả bình luận không được rỗng")
+        }
+        let commentStory = try doc.ensureCommentsStory()
+        let id = doc.nextCommentId()
+        let q = { (l: String) in WordText.qn(self.element, l) }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        // Mục bình luận: một đoạn chứa run annotationRef + chữ bình luận.
+        let comment = XElement(name: q("comment"), attributes: [
+            XAttribute(name: q("id"), value: String(id)),
+            XAttribute(name: q("author"), value: author),
+            XAttribute(name: q("date"), value: fmt.string(from: date)),
+            XAttribute(name: q("initials"), value: "")])
+        let cp = XElement(name: q("p"))
+        let refRun = XElement(name: q("r"))
+        refRun.append(XElement(name: q("annotationRef")))
+        cp.append(refRun)
+        for r in WordText.makeRuns(text, rPr: nil, context: commentStory.xml.root) { cp.append(r) }
+        comment.append(cp)
+        commentStory.xml.root.append(comment)
+        commentStory.markModified()
+        // Neo phạm vi trong đoạn: RangeStart sau pPr, RangeEnd + run tham chiếu ở cuối.
+        let start = XElement(name: q("commentRangeStart"), attributes: [XAttribute(name: q("id"), value: String(id))])
+        let end = XElement(name: q("commentRangeEnd"), attributes: [XAttribute(name: q("id"), value: String(id))])
+        if let pPrIndex = element.children.firstIndex(where: { $0.element?.localName == "pPr" }) {
+            element.insert(start, at: pPrIndex + 1)
+        } else {
+            element.insert(start, at: 0)
+        }
+        element.append(end)
+        let ref = XElement(name: q("r"))
+        ref.append(XElement(name: q("commentReference"), attributes: [XAttribute(name: q("id"), value: String(id))]))
+        element.append(ref)
+        story.markModified()
+        return id
     }
 }
 
@@ -722,6 +1049,45 @@ extension WordDocument {
         root.append(entry)
         story.markModified()
         return id
+    }
+
+    // MARK: Bình luận (GĐ B soạn thảo)
+
+    /// Story bình luận; tạo part `word/comments.xml` mới (kèm quan hệ + kiểu
+    /// nội dung) nếu chưa có. Cùng mẫu `ensureNotesStory`.
+    func ensureCommentsStory() throws -> WordStory {
+        if let s = comments { return s }
+        let part = PartName("/word/comments.xml")
+        let root = XElement(name: "w:comments",
+                            attributes: [XAttribute(name: "xmlns:w", value: NS.w.primaryURI)])
+        package.setXML(XDocument(root: root), for: part, contentType: ContentType.wordComments)
+        _ = try package.relationships(of: mainPart).add(.comments, to: part)
+        return try story(part, .comments)
+    }
+
+    /// Id bình luận mới (max `w:id` hiện có + 1; bình luận đầu tiên có id 0).
+    func nextCommentId() -> Int {
+        guard let story = comments else { return 0 }
+        var maxId = -1
+        for c in story.xml.root.children(NS.w, "comment") {
+            if let v = c.attribute(WordText.qn(c, "id")), let n = Int(v) { maxId = max(maxId, n) }
+        }
+        return maxId + 1
+    }
+
+    /// Mọi bình luận của tài liệu (theo thứ tự trong `word/comments.xml`);
+    /// rỗng nếu chưa có bình luận nào. Ngày không đọc được → 1970-01-01.
+    public var commentEntries: [WordComment] {
+        guard let story = comments else { return [] }
+        let fmt = ISO8601DateFormatter()
+        return story.xml.root.children(NS.w, "comment").compactMap { c in
+            guard let idText = c.attribute(WordText.qn(c, "id")), let id = Int(idText),
+                  let author = c.attribute(WordText.qn(c, "author")) else { return nil }
+            let dateText = c.attribute(WordText.qn(c, "date")) ?? ""
+            let date = fmt.date(from: dateText) ?? Date(timeIntervalSince1970: 0)
+            let text = c.children(NS.w, "p").map { WordText.paragraphText($0) }.joined(separator: "\n")
+            return WordComment(id: id, author: author, date: date, text: text)
+        }
     }
 
     // MARK: Watermark (hình mờ trong header)

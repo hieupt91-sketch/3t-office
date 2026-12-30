@@ -51,17 +51,28 @@ final class Phase5ColumnTests: XCTestCase {
                        try orig.worksheet(named: "Dữ liệu").cells.map { "\($0.reference)=\($0.value)" })
     }
 
-    func testColumnThroughTableIsRejectedWithoutSideEffects() throws {
+    /// GĐ C: chèn/xóa cột qua bảng KHÔNG còn bị từ chối — bảng co/giãn theo;
+    /// chèn rồi xóa đối xứng thì các ô về như bản gốc.
+    func testColumnThroughTableGrowsAndShrinksTable() throws {
         let original = try Fixtures.data(rich)
         let wb = try Workbook(data: original)
         let ws = try wb.worksheet(named: "Dữ liệu")
-        XCTAssertThrowsError(try ws.insertColumns(at: "C"))
-        XCTAssertThrowsError(try ws.deleteColumns(at: "B"))
-        let saved = try wb.save()
-        try RoundTrip.assertNoOpSaveIsLossless(original, saved: saved, name: "p5-col-rejected.xlsx")
-        // Ngoài bảng thì được.
+        // Chèn cột C trong bảng BangKe (A1:E6) → bảng thành A1:F6, cột mới tên Column6.
+        try ws.insertColumns(at: "C")
+        XCTAssertEqual(ws.tables[0].ref.description, "A1:F6")
+        XCTAssertEqual(ws.tables[0].columns.map(\.name), ["Mã", "Tên hàng", "Column6", "Số lượng", "Đơn giá", "Thành tiền"])
+        // Xóa lại cột C → bảng về như cũ.
+        try ws.deleteColumns(at: "C")
+        XCTAssertEqual(ws.tables[0].ref.description, "A1:E6")
+        XCTAssertEqual(ws.tables[0].columns.map(\.name), ["Mã", "Tên hàng", "Số lượng", "Đơn giá", "Thành tiền"])
+        // Ngoài bảng thì được (như trước).
         try ws.insertColumns(at: "G", count: 2)
         try ws.deleteColumns(at: "G", count: 2)
+        let saved = try wb.save()
+        let re = try Workbook(data: saved)
+        let orig = try Workbook(data: original)
+        XCTAssertEqual(try re.worksheet(named: "Dữ liệu").cells.map { "\($0.reference)=\($0.value)" },
+                       try orig.worksheet(named: "Dữ liệu").cells.map { "\($0.reference)=\($0.value)" })
     }
 
     func testDeleteColumnInvalidatesReferences() throws {

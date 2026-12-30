@@ -62,7 +62,8 @@ extension Worksheet {
 
 extension Workbook {
     func shiftColumns(in ws: Worksheet, at column: Int, delta: Int) throws {
-        // Chặn trước khi sửa: chèn/xóa cột cắt ngang bảng (table) hoặc bộ lọc có điều kiện cần thêm/bớt cột của bảng — chưa hỗ trợ.
+        // GĐ C: chèn/xóa cột đi qua bảng được hỗ trợ — bảng co/giãn theo, cột của bảng
+        // thêm/bớt tương ứng; chỉ chặn khi cắt ngang bộ lọc độc lập có điều kiện.
         let n = abs(delta)
         func cutsThrough(_ range: CellRange) -> Bool {
             if delta > 0 { return range.start.column < column && column <= range.end.column }
@@ -70,11 +71,6 @@ extension Workbook {
             let overlaps = !(delEnd < range.start.column || column > range.end.column)
             let covers = column <= range.start.column && delEnd >= range.end.column
             return overlaps && !covers
-        }
-        for t in try package.relatedParts(from: ws.part, .table) where package.hasPart(t) {
-            if let r = try package.xml(t).root.attribute("ref").flatMap(CellRange.init), cutsThrough(r) {
-                throw SpreadsheetError.invalidRowOperation("cột \(CellReference.columnName(column)) cắt ngang bảng \(r) — chèn/xóa cột trong bảng chưa hỗ trợ")
-            }
         }
         if let af = ws.document.root.firstChild(NS.s, "autoFilter"), af.firstChild(NS.s, "filterColumn") != nil,
            let r = af.attribute("ref").flatMap(CellRange.init), cutsThrough(r) {
@@ -100,17 +96,77 @@ extension Workbook {
             if changed { package.markModified(workbookPart) }
         }
         try rewriteCharts(rewrite(""))
+        // GĐ C: bảng co/giãn theo cột chèn/xóa; cột của bảng thêm/bớt tương ứng;
+        // bảng bị xóa hết cột thì gỡ hẳn + vô hiệu tham chiếu cấu trúc tới nó.
         for t in try package.relatedParts(from: ws.part, .table) where package.hasPart(t) {
             let doc = try package.xml(t)
+            guard let tableName = doc.root.attribute("name"),
+                  let ref = doc.root.attribute("ref").flatMap(CellRange.init) else { continue }
+            let newRefStr = FormulaRewriter.adjustColumns(ref.description, formulaSheet: ws.name, target: ws.name, at: column, delta: delta)
+            if newRefStr.contains("#REF!") {
+                try removeTable(t, from: ws)
+                _ = try invalidateStructuredRefs(table: tableName)
+                continue
+            }
             var changed = false
-            for e in [doc.root] + doc.root.children(NS.s, "autoFilter") {
-                guard let ref = e.attribute("ref") else { continue }
-                let nr = FormulaRewriter.adjustColumns(ref, formulaSheet: ws.name, target: ws.name, at: column, delta: delta)
-                if nr != ref && !nr.contains("#REF!") { e.setAttribute("ref", nr); changed = true }
+            if newRefStr != ref.description { doc.root.setAttribute("ref", newRefStr); changed = true }
+            if let afEl = doc.root.firstChild(NS.s, "autoFilter"),
+               let aref = afEl.attribute("ref").flatMap(CellRange.init) {
+                let an = FormulaRewriter.adjustColumns(aref.description, formulaSheet: ws.name, target: ws.name, at: column, delta: delta)
+                if an != aref.description && !an.contains("#REF!") {
+                    afEl.setAttribute("ref", an)
+                    Self.adjustFilterColumnIds(afEl, autoFilterRef: aref, at: column, delta: delta)
+                    changed = true
+                }
+            }
+            if let colsEl = doc.root.firstChild(NS.s, "tableColumns") {
+                if delta > 0, ref.start.column < column, column <= ref.end.column {
+                    // Chèn trong bảng: thêm cột tại vị trí tương đối, ghi ô tiêu đề.
+                    let at = column - ref.start.column
+                    var maxId = colsEl.children(NS.s, "tableColumn").compactMap { Int($0.attribute("id") ?? "") }.max() ?? 0
+                    var used = Set(colsEl.children(NS.s, "tableColumn").compactMap { $0.attribute("name") })
+                    let qualify: (String) -> String = { doc.root.qualifiedName($0, in: NS.s).name }
+                    let headerCount = Int(doc.root.attribute("headerRowCount") ?? "") ?? 1
+                    for i in 0..<delta {
+                        maxId += 1
+                        var k = maxId
+                        var colName = "Column\(k)"
+                        while used.contains(colName) { k += 1; colName = "Column\(k)" }
+                        used.insert(colName)
+                        let el = XElement(name: qualify("tableColumn"), attributes: [
+                            XAttribute(name: "id", value: String(maxId)),
+                            XAttribute(name: "name", value: colName)])
+                        colsEl.insert(el, at: at + i)
+                        if headerCount == 1 {
+                            try ws.setValue(.string(colName), at: CellReference(column: column + i, row: ref.start.row).a1)
+                        }
+                    }
+                    colsEl.setAttribute("count", String(colsEl.children(NS.s, "tableColumn").count))
+                    changed = true
+                } else if delta < 0 {
+                    // Xóa cột: bỏ các cột của bảng nằm trong vùng bị xóa.
+                    let delEnd = column + n - 1
+                    var removedNames: [String] = []
+                    for (idx, colEl) in colsEl.children(NS.s, "tableColumn").enumerated() {
+                        let absCol = ref.start.column + idx
+                        if absCol >= column && absCol <= delEnd {
+                            removedNames.append(colEl.attribute("name") ?? "")
+                            colEl.removeFromParent()
+                        }
+                    }
+                    if !removedNames.isEmpty {
+                        colsEl.setAttribute("count", String(colsEl.children(NS.s, "tableColumn").count))
+                        changed = true
+                        for colName in removedNames {
+                            _ = try invalidateStructuredRefs(table: tableName, column: colName)
+                        }
+                    }
+                }
             }
             if changed { package.markModified(t) }
         }
-        let xdr = XMLNamespace("http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", prefix: "xdr")
+        let xdr = XMLNamespace("http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+                               "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing", prefix: "xdr")
         for d in try package.relatedParts(from: ws.part, .drawing) where package.hasPart(d) {
             let doc = try package.xml(d)
             var changed = false
@@ -149,7 +205,25 @@ extension Workbook {
             }
             if changed { package.markModified(v) }
         }
+        try adjustPivotReferences(sheet: ws, using: { FormulaRewriter.adjustColumns($0, formulaSheet: ws.name, target: ws.name, at: column, delta: delta) })
         invalidateCalcChain()
         requestRecalculation()
+    }
+
+    /// Dịch `filterColumn@colId` khi cột chèn/xóa cắt ngang vùng autoFilter:
+    /// cột lọc trong vùng bị xóa thì bỏ, cột sau vùng bị xóa thì dịch theo.
+    static func adjustFilterColumnIds(_ afEl: XElement, autoFilterRef: CellRange, at column: Int, delta: Int) {
+        let n = abs(delta)
+        for fc in afEl.children(NS.s, "filterColumn") {
+            guard let colId = Int(fc.attribute("colId") ?? "") else { continue }
+            let absCol = autoFilterRef.start.column + colId
+            if delta > 0 {
+                if absCol >= column { fc.setAttribute("colId", String(colId + delta)) }
+            } else {
+                let delEnd = column + n - 1
+                if absCol >= column && absCol <= delEnd { fc.removeFromParent() }
+                else if absCol > delEnd { fc.setAttribute("colId", String(colId - n)) }
+            }
+        }
     }
 }

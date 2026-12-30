@@ -103,6 +103,67 @@ public final class Workbook {
         }
     }
 
+    // MARK: Tạo mới từ trống (GĐ A soạn thảo)
+
+    /// Tạo workbook trống mới: một sheet "Sheet1", styles + theme tối thiểu theo ECMA-376.
+    /// Gói tạo ra lưu được bằng `save()` hiện có và mở lại được bằng chính thư viện.
+    /// `sharedStrings.xml` không có sẵn — được tạo khi ghi chuỗi đầu tiên (như Excel).
+    public static func new() throws -> Workbook {
+        let package = OPCPackage()
+        let workbookPart = PartName("/xl/workbook.xml")
+        let sheetPart = PartName("/xl/worksheets/sheet1.xml")
+        let stylesPart = PartName("/xl/styles.xml")
+        let themePart = PartName("/xl/theme/theme1.xml")
+        let corePart = PartName("/docProps/core.xml")
+        let appPart = PartName("/docProps/app.xml")
+
+        // Quan hệ trước để lấy đúng rId cho <sheet r:id="…"> trong workbook.xml.
+        let sheetRid = try package.relationships(of: workbookPart).add(.worksheet, to: sheetPart, reuseExisting: false)
+        try package.relationships(of: workbookPart).add(.styles, to: stylesPart, reuseExisting: false)
+        try package.relationships(of: workbookPart).add(.theme, to: themePart, reuseExisting: false)
+
+        let doc = try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <workbook xmlns="\(NS.s.primaryURI)" xmlns:r="\(NS.r.primaryURI)"><bookViews><workbookView/></bookViews><sheets><sheet name="Sheet1" sheetId="1" r:id="\(sheetRid)"/></sheets></workbook>
+        """)
+        package.setXML(doc, for: workbookPart, contentType: ContentType.workbook)
+
+        // Cùng mẫu sheet rỗng mà `addWorksheet(named:)` vẫn dùng.
+        let sheet = try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="\(NS.s.primaryURI)" xmlns:r="\(NS.r.primaryURI)"><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
+        """)
+        package.setXML(sheet, for: sheetPart, contentType: ContentType.worksheet)
+
+        package.setXML(try minimalStyles(), for: stylesPart, contentType: ContentType.spreadsheetStyles)
+        package.setXML(try BlankDocument.themeDocument(), for: themePart, contentType: ContentType.theme)
+        package.setXML(try BlankDocument.corePropertiesDocument(), for: corePart, contentType: ContentType.coreProperties)
+        package.setXML(try minimalAppProperties(), for: appPart, contentType: ContentType.extendedProperties)
+
+        let rootRels = try package.relationships(of: .root)
+        rootRels.add(.officeDocument, to: workbookPart)
+        rootRels.add(.coreProperties, to: corePart)
+        rootRels.add(.extendedProperties, to: appPart)
+
+        return try Workbook(package: package)
+    }
+
+    /// styles.xml tối thiểu chuẩn của Excel: 1 phông Calibri 11, 2 fill, 1 border, 1 xf + style Normal.
+    private static func minimalStyles() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <styleSheet xmlns="\(NS.s.primaryURI)"><fonts count="1"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>
+        """)
+    }
+
+    /// docProps/app.xml với TitlesOfParts/HeadingPairs cho 1 sheet — để `updateAppTitles` giữ đúng khi thêm/đổi tên sheet.
+    private static func minimalAppProperties() throws -> XDocument {
+        try XDocument(string: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>1</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector size="1" baseType="lpstr"><vt:lpstr>Sheet1</vt:lpstr></vt:vector></TitlesOfParts><AppVersion>16.0300</AppVersion></Properties>
+        """)
+    }
+
     // MARK: Sheet
 
     private var sheetsElement: XElement? { document.root.firstChild(NS.s, "sheets") }
@@ -321,6 +382,104 @@ public final class Workbook {
         }
     }
 
+    // MARK: Tên định nghĩa (M7 lát 31)
+
+    /// Thêm hoặc cập nhật một tên định nghĩa (named range) do người dùng đặt, ghi vào
+    /// `xl/workbook.xml` để `save()` giữ lại (mở lại vẫn thấy; `FormulaEngine(workbook:)` nạp để tính).
+    /// - Parameters:
+    ///   - name: tên theo quy tắc Excel (không giống địa chỉ ô, không khoảng trắng, không tiền tố `_xlnm`).
+    ///   - formula: đích của tên — vùng/ô (`Sheet!$A$1:$B$2`), hằng (`1.5`) hay biểu thức;
+    ///     dấu `=` đầu (nếu có) được bỏ. Tham chiếu tới workbook ngoài chưa hỗ trợ nên bị từ chối.
+    ///   - localSheet: tên sheet làm phạm vi cục bộ; `nil` = phạm vi workbook. Cùng tên + cùng
+    ///     phạm vi thì lần định nghĩa sau ghi đè lần trước (như Name Manager của Excel).
+    ///   - hidden: tên ẩn (không hiện trong Name Manager nhưng công thức vẫn tính được).
+    public func defineName(_ name: String, formula: String, localSheet: String? = nil, hidden: Bool = false) throws {
+        let key = try Workbook.validateDefinedName(name)
+        var text = formula.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("=") { text.removeFirst() }
+        guard !text.isEmpty else {
+            throw SpreadsheetError.invalidDefinedName("công thức của tên \"\(key)\" đang trống")
+        }
+        guard (try? FormulaParser.parse(text)) != nil else {
+            throw SpreadsheetError.invalidDefinedName("không phân tích được công thức \"\(text)\" của tên \"\(key)\"")
+        }
+        let localIndex = try localSheetIndex(for: localSheet)
+        let dns = document.root.firstChild(NS.s, "definedNames") ?? {
+            let element = XElement(name: document.root.qualifiedName("definedNames", in: NS.s).name)
+            document.root.insertChild(element, schemaOrder: Workbook.workbookOrder)
+            return element
+        }()
+        if let existing = dns.children(NS.s, "definedName").first(where: {
+            ($0.attribute("name") ?? "").caseInsensitiveCompare(key) == .orderedSame
+                && $0.attribute("localSheetId").flatMap(Int.init) == localIndex
+        }) {
+            existing.setText(text)
+            if hidden { existing.setAttribute("hidden", "1") } else { existing.removeAttribute("hidden") }
+        } else {
+            var attrs = [XAttribute(name: "name", value: key)]
+            if let li = localIndex { attrs.append(XAttribute(name: "localSheetId", value: String(li))) }
+            if hidden { attrs.append(XAttribute(name: "hidden", value: "1")) }
+            let element = XElement(name: document.root.qualifiedName("definedName", in: NS.s).name, attributes: attrs)
+            element.setText(text)
+            dns.append(element)
+        }
+        package.markModified(workbookPart)
+    }
+
+    /// Gỡ một tên định nghĩa (phạm vi workbook hoặc cục bộ `localSheet`).
+    public func removeDefinedName(_ name: String, localSheet: String? = nil) throws {
+        let key = try Workbook.validateDefinedName(name)
+        let localIndex = try localSheetIndex(for: localSheet)
+        guard let dns = document.root.firstChild(NS.s, "definedNames"),
+              let element = dns.children(NS.s, "definedName").first(where: {
+                  ($0.attribute("name") ?? "").caseInsensitiveCompare(key) == .orderedSame
+                      && $0.attribute("localSheetId").flatMap(Int.init) == localIndex
+              }) else {
+            throw SpreadsheetError.invalidDefinedName("không có tên \"\(key)\"\(localSheet.map { " trên sheet \"\($0)\"" } ?? "") để gỡ")
+        }
+        element.removeFromParent()
+        if dns.elements.isEmpty { dns.removeFromParent() }
+        package.markModified(workbookPart)
+    }
+
+    /// Chỉ số sheet của tên cục bộ (`nil` = phạm vi workbook).
+    private func localSheetIndex(for localSheet: String?) throws -> Int? {
+        guard let localSheet else { return nil }
+        guard let index = sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(localSheet) == .orderedSame }) else {
+            throw SpreadsheetError.sheetNotFound(localSheet)
+        }
+        return index
+    }
+
+    /// Kiểm tra tên định nghĩa theo quy tắc Excel; trả về tên gốc khi hợp lệ.
+    public static func validateDefinedName(_ name: String) throws -> String {
+        let lower = name.lowercased()
+        guard !name.isEmpty, name.count <= 255 else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" phải dài 1–255 ký tự")
+        }
+        guard !lower.hasPrefix("_xlnm") else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" dùng tiền tố hệ thống _xlnm")
+        }
+        guard lower != "c" && lower != "r" else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" trùng với hàng/cột hiện tại (C/R)")
+        }
+        if name.range(of: "^[A-Za-z]{1,3}[0-9]+$", options: .regularExpression) != nil {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" trông giống địa chỉ ô (dạng A1)")
+        }
+        if name.range(of: "^R[0-9]*C[0-9]*$", options: [.regularExpression, .caseInsensitive]) != nil {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" trông giống địa chỉ ô (dạng R1C1)")
+        }
+        guard let first = name.unicodeScalars.first,
+              CharacterSet.letters.contains(first) || first == "_" || first == "\\" else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" phải bắt đầu bằng chữ, _ hoặc \\")
+        }
+        let allowed = CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: "_.\\"))
+        guard name.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            throw SpreadsheetError.invalidDefinedName("tên \"\(name)\" chỉ được chứa chữ, số, _ . \\")
+        }
+        return name
+    }
+
     static let workbookOrder = ["fileVersion", "fileSharing", "workbookPr", "workbookProtection", "bookViews", "sheets",
                                 "functionGroups", "externalReferences", "definedNames", "calcPr", "oleSize",
                                 "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing",
@@ -342,10 +501,18 @@ public final class Workbook {
             throw SpreadsheetError.duplicateSheetName(name)
         }
         let part = package.uniquePartName(prefix: workbookPart.directory + "/worksheets/sheet", ext: "xml")
-        let rootNS = NS.s.primaryURI
+        // GĐ C: sheet mới dùng đúng namespace của workbook gốc (Strict giữ Strict,
+        // Transitional giữ Transitional) thay vì luôn Transitional. `namespaceURI`
+        // của root chính là URI s của workbook; r lấy theo tiền tố đã khai báo
+        // (namespaceURI(forPrefix:) cần nil cho namespace mặc định, không phải "").
+        let rootNS = document.root.namespaceURI ?? NS.s.primaryURI
+        let rNS: String = {
+            guard let p = document.root.prefix(for: NS.r) else { return NS.r.primaryURI }
+            return document.root.namespaceURI(forPrefix: p.isEmpty ? nil : p) ?? NS.r.primaryURI
+        }()
         let doc = try XDocument(string: """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <worksheet xmlns="\(rootNS)" xmlns:r="\(NS.r.primaryURI)"><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
+        <worksheet xmlns="\(rootNS)" xmlns:r="\(rNS)"><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>
         """)
         package.setXML(doc, for: part, contentType: ContentType.worksheet)
         let rid = try package.relationships(of: workbookPart).add(.worksheet, to: part, reuseExisting: false)

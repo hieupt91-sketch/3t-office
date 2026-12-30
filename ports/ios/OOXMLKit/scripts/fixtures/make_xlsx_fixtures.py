@@ -312,3 +312,89 @@ def named_expr(path):
 
 named_expr(os.path.join(D, "named-expr.xlsx"))
 print("named-expr.xlsx written")
+
+# cf-visual.xlsx — GĐ C: quy tắc CF dạng hình ảnh (colorScale/dataBar/iconSet) +
+# expression/top10 để đọc/sửa: mỗi loại một vùng, dxfId trỏ đúng dxfs trong styles.
+def cf_visual(path):
+    X = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    wb = (DECL + f'<workbook xmlns="{X}" xmlns:r="{R_NS}"><sheets><sheet name="CF" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    st = (DECL + f'<styleSheet xmlns="{X}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+          '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+          '<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+          '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+          '<dxfs count="2"><dxf><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>'
+          '<dxf><font><color rgb="FF006100"/></font></dxf></dxfs></styleSheet>')
+    rows = "".join(
+        f'<row r="{r}"><c r="A{r}"><v>{r * 10}</v></c><c r="B{r}"><v>{r * 10}</v></c>'
+        f'<c r="C{r}"><v>{r * 10}</v></c><c r="D{r}"><v>{r * 10}</v></c><c r="E{r}"><v>{r * 10}</v></c></row>'
+        for r in range(1, 6))
+    sheet = (DECL + f'<worksheet xmlns="{X}"><dimension ref="A1:E5"/><sheetData>{rows}</sheetData>'
+        '<conditionalFormatting sqref="A1:A5"><cfRule type="colorScale" priority="1"><colorScale>'
+        '<cfvo type="min"/><cfvo type="percent" val="50"/><cfvo type="max"/>'
+        '<color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color rgb="FF63BE7B"/></colorScale></cfRule></conditionalFormatting>'
+        '<conditionalFormatting sqref="B1:B5"><cfRule type="dataBar" priority="2"><dataBar showValue="1">'
+        '<cfvo type="num" val="0"/><cfvo type="num" val="50"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting>'
+        '<conditionalFormatting sqref="C1:C5"><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows" showValue="1" reverse="0">'
+        '<cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule></conditionalFormatting>'
+        '<conditionalFormatting sqref="D1:D5"><cfRule type="expression" dxfId="0" priority="4"><formula>$D1&gt;30</formula></cfRule></conditionalFormatting>'
+        '<conditionalFormatting sqref="E1:E5"><cfRule type="top10" dxfId="1" priority="5" rank="3"/></conditionalFormatting>'
+        '</worksheet>')
+    write_package(path, [
+        ("[Content_Types].xml", content_types([("rels", "application/vnd.openxmlformats-package.relationships+xml"), ("xml", "application/xml")],
+            [("/xl/workbook.xml", CT + "sheet.main+xml"), ("/xl/worksheets/sheet1.xml", CT + "worksheet+xml"), ("/xl/styles.xml", CT + "styles+xml")])),
+        ("_rels/.rels", rels([("rId1", "officeDocument", "xl/workbook.xml")])),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", rels([("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "styles", "styles.xml")])),
+        ("xl/styles.xml", st), ("xl/worksheets/sheet1.xml", sheet)])
+
+cf_visual(os.path.join(D, "cf-visual.xlsx"))
+print("cf-visual.xlsx written")
+
+# table-structured-ref.xlsx — bảng Bang1 (Data!A1:B5, có hàng tổng) + 23 công thức tham chiếu có cấu trúc trên KQ.
+# Dùng inlineStr (không có sharedStrings.xml) để test thấy rõ khi thư viện phải tạo mới phần này.
+def table_structured_ref(path):
+    def txt(ref, t):
+        return f'<c r="{ref}" t="inlineStr"><is><t>{t}</t></is></c>'
+    def fml(ref, f, v):
+        if isinstance(v, str):
+            return f'<c r="{ref}" t="{"e" if v.startswith("#") else "str"}"><f>{f}</f><v>{v}</v></c>'
+        return f'<c r="{ref}"><f>{f}</f><v>{v}</v></c>'
+    data = (f'<row r="1">{txt("A1", "Ten")}{txt("B1", "Gia")}</row>'
+            f'<row r="2">{txt("A2", "a")}<c r="B2"><v>10</v></c>{fml("D2", "Bang1[@Gia]", 10)}</row>'
+            f'<row r="3">{txt("A3", "b")}<c r="B3"><v>20</v></c>{fml("D3", "Bang1[@Ten]", "b")}</row>'
+            f'<row r="4">{txt("A4", "c")}<c r="B4"><v>30</v></c>{fml("D4", "Bang1[[#This Row],[Gia]]", 30)}</row>'
+            f'<row r="5">{txt("A5", "Tong")}{fml("B5", "SUBTOTAL(109,Bang1[Gia])", 60)}</row>')
+    kq = [("SUM(Bang1[Gia])", 60), ("SUM(Bang1[[#Data],[Gia]])", 60), ("SUM(Bang1[[#Headers],[Gia]])", 0),
+          ("Bang1[[#Headers],[Ten]]", "Ten"), ("SUM(Bang1[#Data])", 60), ("SUM(Bang1[#All])", 120),
+          ("SUM(Bang1[#Totals])", 60), ("ROWS(Bang1[Gia])", 3), ("ROWS(Bang1[#Headers])", 1),
+          ("INDEX(Bang1[Gia],2)", 20), ("SUM(Bang1[Ten])", 0), ("SUM(Bang1[[#Totals],[Gia]])", 60),
+          ("COUNTA(Bang1[Ten])", 3), ("SUM(Bang1[KhongCo])", "#REF!"), ("SUM(BangX[Gia])", "#REF!"),
+          ("SUM(Bang1)", 120), ("SUM(Bang1[[#Headers],[#Data],[Gia]])", 60), ("SUM(Bang1[[Gia],[Ten]])", 60),
+          ("Bang1[@Gia]", "#VALUE!"), ("COLUMNS(Bang1[#Data])", 2), ("ROWS(Bang1[#All])", 5),
+          ("ROWS(Bang1[#Totals])", 1), ("SUM(Bang1[[#This Row],[Gia]])", "#VALUE!")]
+    kq_rows = "".join(f'<row r="{i}">{fml(f"A{i}", f, v)}</row>' for i, (f, v) in enumerate(kq, 1))
+    table = (DECL + f'<table xmlns="{S}" id="1" name="Bang1" displayName="Bang1" ref="A1:B5" totalsRowCount="1"><autoFilter ref="A1:B4"/>'
+             '<tableColumns count="2"><tableColumn id="1" name="Ten" totalsRowLabel="Tong"/><tableColumn id="2" name="Gia" totalsRowFunction="sum"/></tableColumns>'
+             '<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0" showRowStripes="1" showColumnStripes="0"/></table>')
+    st = (DECL + f'<styleSheet xmlns="{S}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+          '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+          '<borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+          '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>')
+    write_package(path, [
+        ("[Content_Types].xml", content_types([("rels", "application/vnd.openxmlformats-package.relationships+xml"), ("xml", "application/xml")],
+            [("/xl/workbook.xml", CT + "sheet.main+xml"), ("/xl/worksheets/sheet1.xml", CT + "worksheet+xml"),
+             ("/xl/worksheets/sheet2.xml", CT + "worksheet+xml"), ("/xl/tables/table1.xml", CT + "table+xml"), ("/xl/styles.xml", CT + "styles+xml")])),
+        ("_rels/.rels", rels([("rId1", "officeDocument", "xl/workbook.xml")])),
+        ("xl/workbook.xml", DECL + f'<workbook xmlns="{S}" xmlns:r="{R_NS}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/>'
+            '<sheet name="KQ" sheetId="2" r:id="rId2"/></sheets></workbook>'),
+        ("xl/_rels/workbook.xml.rels", rels([("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "worksheet", "worksheets/sheet2.xml"),
+                                             ("rId3", "styles", "styles.xml")])),
+        ("xl/styles.xml", st),
+        ("xl/worksheets/sheet1.xml", DECL + f'<worksheet xmlns="{S}" xmlns:r="{R_NS}"><dimension ref="A1:D5"/><sheetData>{data}</sheetData>'
+            '<tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>'),
+        ("xl/worksheets/_rels/sheet1.xml.rels", rels([("rId1", "table", "../tables/table1.xml")])),
+        ("xl/worksheets/sheet2.xml", DECL + f'<worksheet xmlns="{S}"><dimension ref="A1:A23"/><sheetData>{kq_rows}</sheetData></worksheet>'),
+        ("xl/tables/table1.xml", table)])
+
+table_structured_ref(os.path.join(D, "table-structured-ref.xlsx"))
+print("table-structured-ref.xlsx written")

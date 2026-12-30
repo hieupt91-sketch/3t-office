@@ -10,6 +10,8 @@ public enum WordError: Error, Equatable, CustomStringConvertible {
     case invalidField(String)
     case invalidSection(String)
     case invalidTextEffect(String)
+    case invalidTable(String)
+    case invalidComment(String)
 
     public var description: String {
         switch self {
@@ -21,6 +23,8 @@ public enum WordError: Error, Equatable, CustomStringConvertible {
         case .invalidField(let message): return message
         case .invalidSection(let message): return message
         case .invalidTextEffect(let message): return message
+        case .invalidTable(let message): return message
+        case .invalidComment(let message): return message
         }
     }
 }

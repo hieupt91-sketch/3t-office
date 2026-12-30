@@ -86,8 +86,22 @@ enum WordText {
         }
     }
 
-    /// Thay toàn bộ chữ của đoạn, giữ: thuộc tính đoạn, bookmark/phạm vi chú thích, và run "neo"
-    /// (ảnh, tham chiếu footnote/comment). Định dạng chữ lấy theo run chữ đầu tiên.
+    /// Xóa chữ hiển thị trong một phần tử (giữ nguyên cấu trúc bên trong).
+    /// Dùng khi thay chữ cả đoạn: liên kết/trường còn đó (đích liên kết, mã
+    /// trường) nhưng không còn chữ cũ — chữ mới sẽ nằm trong run riêng.
+    static func clearText(_ e: XElement) {
+        for t in e.descendants(NS.w, "t") { t.removeFromParent() }
+    }
+
+    /// Loại ký tự trường (fldCharType) của một run, nếu có.
+    static func fieldCharType(_ r: XElement) -> String? {
+        r.firstChild(NS.w, "fldChar")?.attribute(qn(r, "fldCharType"))
+    }
+
+    /// Thay toàn bộ chữ của đoạn, giữ: thuộc tính đoạn, bookmark/phạm vi chú thích, run "neo"
+    /// (ảnh, tham chiếu footnote/comment), LIÊN KẾT (w:hyperlink giữ nguyên r:id) và TRƯỜNG
+    /// (w:fldSimple giữ nguyên mã lệnh; trường phức hợp giữ nguyên các run begin/instrText/
+    /// separate/end, chỉ xóa chữ kết quả). Định dạng chữ lấy theo run chữ đầu tiên.
     static func setParagraphText(_ p: XElement, _ text: String) {
         let firstTextRun = textRuns(p).first { !runText($0).isEmpty && !isAnchorRun($0) }
         let rPr = firstTextRun?.firstChild(NS.w, "rPr")?.deepCopy()
@@ -101,6 +115,9 @@ enum WordText {
                 }
             }
         }
+        // Trạng thái trường phức hợp khi quét các run con trực tiếp của đoạn:
+        // sau "separate" thì các run chữ là kết quả trường (giữ run, xóa chữ).
+        var inFieldResult = false
         var insertAt: Int?
         var i = 0
         while i < p.children.count {
@@ -119,6 +136,29 @@ enum WordText {
                 continue
             }
             if e.localName == "r" && isAnchorRun(e) {
+                i += 1
+                continue
+            }
+            if e.localName == "r", let type = fieldCharType(e) {
+                // Run đánh dấu trường: giữ nguyên (begin/instrText/separate/end
+                // đều không mang chữ hiển thị).
+                if type == "separate" { inFieldResult = true }
+                if type == "end" { inFieldResult = false }
+                i += 1
+                continue
+            }
+            if e.localName == "r", e.firstChild(NS.w, "instrText") != nil {
+                i += 1 // run mã lệnh trường: giữ nguyên
+                continue
+            }
+            if e.localName == "r", inFieldResult {
+                clearText(e) // run kết quả trường: giữ run, xóa chữ
+                i += 1
+                continue
+            }
+            if e.localName == "hyperlink" || e.localName == "fldSimple" {
+                // Liên kết/trường đơn: giữ nguyên cấu trúc, xóa chữ bên trong.
+                clearText(e)
                 i += 1
                 continue
             }

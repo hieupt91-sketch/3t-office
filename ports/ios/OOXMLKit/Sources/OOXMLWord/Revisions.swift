@@ -170,6 +170,27 @@ extension Paragraph {
     private func insertionIndexAfterPPr() -> Int {
         element.children.firstIndex { $0.element?.localName == "pPr" }.map { $0 + 1 } ?? 0
     }
+
+    /// Thay chữ dưới dạng thay đổi được theo dõi: toàn bộ chữ cũ của đoạn vào
+    /// `w:del`, chữ mới (sau khi thay) vào `w:ins` — cùng độ chi tiết như
+    /// `setText(_:revision:)`. Trả về số lần thay trong chữ hiển thị của đoạn.
+    /// Giới hạn: chỉ xử lý chữ trong run trực tiếp của đoạn; chữ trong liên kết/
+    /// trường không được bọc (giữ nguyên như `setText(_:revision:)`).
+    @discardableResult
+    public func replaceText(_ find: String, with replacement: String, revision: Revision) -> Int {
+        guard !find.isEmpty, find != replacement else { return 0 }
+        let oldText = text
+        guard oldText.contains(find) else { return 0 }
+        var count = 0
+        var from = oldText.startIndex
+        while let r = oldText.range(of: find, range: from..<oldText.endIndex) {
+            count += 1
+            from = r.upperBound
+        }
+        guard count > 0 else { return 0 }
+        setText(oldText.replacingOccurrences(of: find, with: replacement), revision: revision)
+        return count
+    }
 }
 
 extension WordDocument {
@@ -192,6 +213,42 @@ extension WordDocument {
         p.story.markModified()
         return p
     }
+
+    /// Đánh dấu một đoạn đã có là "chèn mới được theo dõi": thêm `w:pPr/w:rPr/w:ins`
+    /// (để Từ chối xóa được cả đoạn) và bọc các run con trực tiếp trong một `w:ins`.
+    /// Dùng cho `insertImage(..., revision:)` — không sửa `appendParagraph(_:revision:)`
+    /// đang chạy tốt.
+    func markParagraphInserted(_ p: Paragraph, revision: Revision) {
+        let q = { (l: String) in WordText.qn(p.element, l) }
+        let attrs = { [XAttribute(name: q("id"), value: String(self.nextRevisionId())),
+                       XAttribute(name: q("author"), value: revision.author),
+                       XAttribute(name: q("date"), value: revision.dateString)] }
+        let pPr = WordText.ensurePPr(p.element)
+        let rPr: XElement
+        if let existing = pPr.firstChild(NS.w, "rPr") {
+            rPr = existing
+        } else {
+            rPr = XElement(name: q("rPr"))
+            pPr.insertChild(rPr, schemaOrder: WordText.pPrOrder)
+        }
+        if rPr.firstChild(NS.w, "ins") == nil {
+            rPr.append(XElement(name: q("ins"), attributes: attrs()))
+        }
+        // Bọc các run con trực tiếp (chưa nằm trong w:ins) trong một w:ins.
+        let runs = p.element.children.compactMap { node -> XElement? in
+            guard let e = node.element, WordText.isW(e), e.localName == "r" else { return nil }
+            return e
+        }
+        guard let firstRun = runs.first,
+              let idx = p.element.children.firstIndex(where: { $0.element === firstRun }) else { return }
+        let ins = XElement(name: q("ins"), attributes: attrs())
+        p.element.insert(ins, at: idx)
+        for r in runs {
+            r.removeFromParent()
+            ins.append(r)
+        }
+        p.story.markModified()
+    }
 }
 
 extension Run {
@@ -213,6 +270,36 @@ extension Run {
         change.append(snapshot)
         rPr.append(change)
         paragraph.story.markModified()
+    }
+
+    /// Bật/tắt đậm và ghi dấu thay đổi định dạng (w:rPrChange) để theo dõi.
+    public func setBold(_ on: Bool, revision: Revision) {
+        markFormattingChange(revision: revision)
+        setBold(on)
+    }
+
+    /// Bật/tắt nghiêng và ghi dấu thay đổi định dạng (w:rPrChange) để theo dõi.
+    public func setItalic(_ on: Bool, revision: Revision) {
+        markFormattingChange(revision: revision)
+        setItalic(on)
+    }
+
+    /// Bật/tắt gạch chân và ghi dấu thay đổi định dạng (w:rPrChange) để theo dõi.
+    public func setUnderline(_ on: Bool, revision: Revision) {
+        markFormattingChange(revision: revision)
+        setUnderline(on)
+    }
+
+    /// Đổi màu chữ và ghi dấu thay đổi định dạng (w:rPrChange) để theo dõi.
+    public func setColor(_ hex: String?, revision: Revision) {
+        markFormattingChange(revision: revision)
+        setColor(hex)
+    }
+
+    /// Đổi cỡ chữ và ghi dấu thay đổi định dạng (w:rPrChange) để theo dõi.
+    public func setFontSize(_ pt: Double, revision: Revision) {
+        markFormattingChange(revision: revision)
+        setFontSize(pt)
     }
 }
 

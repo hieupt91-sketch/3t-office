@@ -139,6 +139,7 @@ extension Workbook {
         }
         try rewriteCharts(rewrite(""))
         try shiftTables(of: ws, at: row, delta: delta)
+        try adjustPivotReferences(sheet: ws, using: { FormulaRewriter.adjustRows($0, formulaSheet: ws.name, target: ws.name, at: row, delta: delta) })
         try shiftDrawingsAndComments(of: ws, at: row, delta: delta)
         invalidateCalcChain()
         requestRecalculation()
@@ -147,11 +148,34 @@ extension Workbook {
     private func shiftTables(of ws: Worksheet, at row: Int, delta: Int) throws {
         for t in try package.relatedParts(from: ws.part, .table) where package.hasPart(t) {
             let doc = try package.xml(t)
+            guard let tableName = doc.root.attribute("name"),
+                  let ref = doc.root.attribute("ref") else { continue }
+            let n = FormulaRewriter.adjustRows(ref, formulaSheet: ws.name, target: ws.name, at: row, delta: delta)
+            if n.contains("#REF!") {
+                // Bảng bị xóa hết hàng → gỡ bảng + vô hiệu tham chiếu cấu trúc.
+                try removeTable(t, from: ws)
+                _ = try invalidateStructuredRefs(table: tableName)
+                continue
+            }
             var changed = false
-            for e in [doc.root] + doc.root.children(NS.s, "autoFilter") {
-                guard let ref = e.attribute("ref") else { continue }
-                let n = FormulaRewriter.adjustRows(ref, formulaSheet: ws.name, target: ws.name, at: row, delta: delta)
-                if n != ref && !n.contains("#REF!") { e.setAttribute("ref", n); changed = true }
+            if n != ref { doc.root.setAttribute("ref", n); changed = true }
+            // Hàng tổng bị xóa cùng hàng → tắt hàng tổng (hàm tổng đã bị xóa theo hàng).
+            if delta < 0, let totalsCount = Int(doc.root.attribute("totalsRowCount") ?? ""), totalsCount == 1,
+               let oldRef = CellRange(ref) {
+                let delEnd = row - delta - 1
+                if row <= oldRef.end.row && oldRef.end.row <= delEnd {
+                    doc.root.setAttribute("totalsRowCount", "0")
+                    doc.root.removeAttribute("totalsRowShown")
+                    for colEl in doc.root.firstChild(NS.s, "tableColumns")?.children(NS.s, "tableColumn") ?? [] {
+                        colEl.removeAttribute("totalsRowFunction")
+                    }
+                    changed = true
+                }
+            }
+            for e in doc.root.children(NS.s, "autoFilter") {
+                guard let aref = e.attribute("ref") else { continue }
+                let an = FormulaRewriter.adjustRows(aref, formulaSheet: ws.name, target: ws.name, at: row, delta: delta)
+                if an != aref && !an.contains("#REF!") { e.setAttribute("ref", an); changed = true }
             }
             if changed { package.markModified(t) }
         }
@@ -159,7 +183,8 @@ extension Workbook {
 
     /// Ảnh/biểu đồ neo theo ô (xdr:from/to, chỉ số hàng từ 0) và bình luận (comments@ref, VML x:Row).
     private func shiftDrawingsAndComments(of ws: Worksheet, at row: Int, delta: Int) throws {
-        let xdr = XMLNamespace("http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", prefix: "xdr")
+        let xdr = XMLNamespace("http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+                               "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing", prefix: "xdr")
         for d in try package.relatedParts(from: ws.part, .drawing) where package.hasPart(d) {
             let doc = try package.xml(d)
             var changed = false
