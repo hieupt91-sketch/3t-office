@@ -15318,7 +15318,9 @@ export class WriterAdapter {
     const trimmed = String(html || "").replace(
       /(<br\s*\/?>)?( *)\n\s*((?:<\/(?:font|span|a|b|i|u|s|strong|em|sub|sup)>\s*)*)<\/(p|h[1-6])>/gi,
       (match, lineBreak, spaces, closing, tag) => (lineBreak ? match : `${spaces}${closing.replace(/\s+/g, "")}</${tag}>`)
-    );
+      // Đoạn từ tệp: hai dấu cách liền nhau bị xuống dòng thành " ⏎" hoặc "⏎ ". LibreOffice mới gộp lại còn một.
+    ).replace(/<(p|h[1-6])\b[^>]*\sdata-vno-(?:pfx|untouched|ppr-same)=[^>]*>(?:(?!<\/\1\s*>)[\s\S])*/gi,
+      (paragraph) => paragraph.replace(/ \n(?=(?:<\/?(?:font|span|b|i|u|s|a)\b[^>]*>)*[^\s<])/g, "  ").replace(/([^\s>])\n (?=[^\s<])/g, "$1  "));
     return trimmed.replace(TAB_LAYOUT_RE, "$1").replace(
       /<(p|h[1-6]|li)\b([^>]*)>((?:(?!<\/\1\s*>)[\s\S])*?data-vno-tab-character(?:(?!<\/\1\s*>)[\s\S])*)<\/\1\s*>/gi,
       (match, tag, attrs, inner) => {

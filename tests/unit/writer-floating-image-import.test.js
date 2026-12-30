@@ -613,6 +613,7 @@ export async function runWriterFloatingImageImportTests() {
     const tidy = (html) => new WriterAdapter(null)._tabCharactersForExport(html);
     check(tidy("<p><b>một </b>hết.\n</p>") === "<p><b>một </b>hết.</p>", "Layout newline before </p> becomes an extra space");
     check(tidy("<p>hết. <b>x \n</b>\n</p>") === "<p>hết. <b>x </b></p>", "Real trailing space must stay");
+    check(tidy('<p data-vno-pfx="pst=-">số 5.0 \nđường\n ba\nhết</p>') === '<p data-vno-pfx="pst=-">số 5.0  đường  ba\nhết</p>', "Two spaces split by a line break must stay two");
     check(tidy("<p><br/>\n\n</p>") === "<p><br/>\n\n</p>", "Empty paragraph must not change");
     check(out.endsWith("<p>không tab</p>") && !out.includes("width:40px"), `Untouched parts changed: ${out}`);
   });
