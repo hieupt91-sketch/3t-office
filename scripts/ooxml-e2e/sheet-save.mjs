@@ -31,7 +31,7 @@ const cases = [
   { name: "sửa rồi hoàn tác thì không đổi ô nào", edit: g => { g.setCellValue("B", 2, "5"); g.undo(); g.setCellValue("A", 47, "x"); }, engine: true,
     expect: { [`${D}!A47`]: { v: "x" } } },
   { name: "sửa ở sheet khác", edit: g => { g.switchSheet("Tổng hợp"); g.setCellValue("A", 2, "đã sửa"); }, engine: true,
-    expect: { "Tổng hợp!A2": { v: "đã sửa" } } },
+    expect: { "Tổng hợp!A2": { v: "đã sửa" }, "@active": "Tổng hợp" } },
   { name: "thay công thức bằng số", edit: g => g.setCellValue("C", 4, "7"), engine: true, expect: { [`${D}!C4`]: { f: "", v: 7 } } },
   { name: "chèn hàng", edit: g => g.insertRow(5), engine: false },
   { name: "chèn hàng rồi hoàn tác", edit: g => { g.insertRow(5); g.undo(); g.setCellValue("A", 47, "x"); }, engine: false },

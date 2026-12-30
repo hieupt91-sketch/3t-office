@@ -50,6 +50,7 @@ export async function runSheetEngineSaveTests() {
       cells: [{ sheet: S, ref: "A1", value: 10, type: "number" }],
       recalculated: [{ sheet: S, ref: "B1", cached: 12, cachedType: "number" }],
       cleared_cells: [],
+      activeSheet: S,
     }, "delta");
   });
 

@@ -13,6 +13,7 @@ import re
 import zipfile
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 SAVE_TIMEOUT = 60.0
 READ_TIMEOUT = 30.0
@@ -147,6 +148,79 @@ def _has_group_formula(source: str, changed_parts: list[str]) -> bool:
     return False
 
 
+_WORKBOOK_VIEW = re.compile(rb"<(?:\w+:)?workbookView\b[^>]*>")
+_SHEET_VIEW = re.compile(rb"<(?:\w+:)?sheetView\b[^>]*>")
+_ACTIVE_TAB = re.compile(rb"\s+activeTab\s*=\s*(?:\"[^\"]*\"|'[^']*')")
+_TAB_SELECTED = re.compile(rb"\s+tabSelected\s*=\s*(?:\"[^\"]*\"|'[^']*')")
+
+
+def _set_attribute(tag: bytes, existing: re.Pattern[bytes], attribute: bytes) -> bytes:
+    tag = existing.sub(b"", tag)
+    end = -2 if tag.endswith(b"/>") else -1
+    return tag[:end].rstrip() + attribute + tag[end:]
+
+
+def _active_sheet_changes(package: zipfile.ZipFile, active_sheet: str) -> dict[str, bytes]:
+    """Các phần phải viết lại để tệp mở ra đúng ``active_sheet``; rỗng khi tệp đã đúng hoặc không chắc chắn."""
+    workbook = package.read("xl/workbook.xml")
+    sheets = [item for item in ElementTree.fromstring(workbook).iter() if item.tag.rpartition("}")[2] == "sheet"]
+    names = [item.get("name") for item in sheets]
+    view = _WORKBOOK_VIEW.search(workbook)
+    if active_sheet not in names or view is None:
+        return {}
+    index = names.index(active_sheet)
+    current = re.search(rb"\sactiveTab\s*=\s*[\"'](\d+)", view.group(0))
+    if (int(current.group(1)) if current else 0) == index or sheets[index].get("state", "visible") != "visible":
+        return {}
+    changes = {"xl/workbook.xml": workbook[:view.start()]
+               + _set_attribute(view.group(0), _ACTIVE_TAB, b' activeTab="%d"' % index) + workbook[view.end():]}
+    targets = {rel.get("Id"): str(rel.get("Target") or "")
+               for rel in ElementTree.fromstring(package.read("xl/_rels/workbook.xml.rels"))}
+    for position, item in enumerate(sheets):
+        relation = next((value for key, value in item.attrib.items() if key.endswith("}id")), None)
+        target = targets.get(relation, "")
+        part = target.lstrip("/") if target.startswith("/") else "xl/" + target
+        body = package.read(part)
+        # Khung nhìn luôn đứng trước sheetData, nên không phải dò cả trang tính lớn.
+        data = re.search(rb"<(?:\w+:)?sheetData\b", body)
+        match = _SHEET_VIEW.search(body, 0, data.start() if data else len(body))
+        if match is None:
+            if position == index:
+                return {}  # không có khung nhìn để đánh dấu: giữ nguyên trang đang mở của tệp
+            continue
+        tag = (_set_attribute(match.group(0), _TAB_SELECTED, b' tabSelected="1"') if position == index
+               else _TAB_SELECTED.sub(b"", match.group(0)))
+        if tag != match.group(0):
+            changes[part] = body[:match.start()] + tag + body[match.end():]
+    return changes
+
+
+def _apply_active_sheet(target: str, active_sheet: Any) -> None:
+    """Ghi trang tính đang mở vào tệp tạm. Chỉ là tiện ích: không làm được thì tệp vẫn giữ trang mở cũ."""
+    if not isinstance(active_sheet, str) or not active_sheet:
+        return
+    rewritten = f"{target}.tab"
+    try:
+        with zipfile.ZipFile(target) as before:
+            changes = _active_sheet_changes(before, active_sheet)
+            if not changes:
+                return
+            for body in changes.values():
+                ElementTree.fromstring(body)
+            with zipfile.ZipFile(rewritten, "w", compression=zipfile.ZIP_DEFLATED) as after:
+                for item in before.infolist():
+                    info = zipfile.ZipInfo(item.filename, item.date_time)
+                    info.compress_type = item.compress_type
+                    info.external_attr = item.external_attr
+                    after.writestr(info, changes.get(item.filename) or before.read(item))
+        os.replace(rewritten, target)
+    except Exception:
+        try:
+            os.remove(rewritten)
+        except OSError:
+            pass
+
+
 def save_cells(client: Any, *, source: str, target: str, delta: Any) -> dict[str, Any]:
     """Ghi ``delta`` vào ``target`` (tệp tạm, khác ``source``). Trả ``{"path", "changedParts"}``."""
     cells, recalculated, cleared = _check_delta(delta)
@@ -165,6 +239,7 @@ def save_cells(client: Any, *, source: str, target: str, delta: Any) -> dict[str
     if response.get("ok") is not True or not Path(target).is_file():
         raise EngineSaveFallback(f"engine_refused:{response.get('code') or 'unknown'}")
     changed_parts = [str(part) for part in response.get("changedParts") or []]
+    _apply_active_sheet(target, delta.get("activeSheet"))
     _verify_package(source, target, changed_parts)
     # Đường DOM bung công thức mảng thành công thức thường khi ghi vào ô đầu mảng: không để điều đó tới tệp của người dùng.
     if response.get("path") != "patch" and _has_group_formula(source, changed_parts):
