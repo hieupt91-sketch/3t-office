@@ -15,6 +15,8 @@ import faulthandler
 import json
 import os
 import sys
+import threading
+import time
 import traceback
 import types
 from pathlib import Path
@@ -42,6 +44,16 @@ def install_fake_webview() -> None:
     sys.modules["webview"] = fake
 
 
+def dump_stacks() -> None:
+    """Cứ 50 giây in ngăn xếp mọi luồng: kẹt ở đâu thì nhật ký CI thấy ở đó. Chạy trong Python (giữ GIL) nên không đọc
+    khung đang đổi như faulthandler.dump_traceback_later."""
+    while True:
+        time.sleep(50)
+        for ident, frame in sys._current_frames().items():
+            if ident != threading.get_ident():
+                print(f"[luồng {ident}]\n" + "".join(traceback.format_stack(frame)[-8:]), file=sys.stderr, flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", default="sheet")
@@ -49,7 +61,8 @@ def main() -> int:
     options = parser.parse_args()
 
     if os.environ.get("CI"):
-        faulthandler.dump_traceback_later(50, repeat=True)  # kẹt ở đâu thì nhật ký CI có ngăn xếp của mọi luồng
+        faulthandler.enable()
+        threading.Thread(target=dump_stacks, daemon=True).start()
     install_fake_webview()
     sys.path.insert(0, str(ROOT))
     import main as app

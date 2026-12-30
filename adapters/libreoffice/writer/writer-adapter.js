@@ -9174,27 +9174,157 @@ export class WriterAdapter {
     return { html: source, applied: false };
   }
 
+  /** Chữ của HTML bỏ khoảng trắng, kèm vị trí từng ký tự; bỏ số chú thích cuối trang vì trong OOXML nó không phải chữ. */
+  _compactHtmlText(html) {
+    const chars = [];
+    const starts = [];
+    const ends = [];
+    let skipUntil = "";
+    const tokenRe = /<!--[\s\S]*?-->|<(style|script|title)\b[\s\S]*?<\/\1\s*>|<[^>]*>|&(?:#\d+|#x[0-9a-f]+|\w+);|[\s\S]/giu;
+    for (const match of String(html || "").matchAll(tokenRe)) {
+      const token = match[0];
+      if (token.length > 1 && token[0] === "<") {
+        if (/^<a\b[^>]*class=["']?sd(?:foot|end)note(?:anc|sym)/i.test(token)) skipUntil = "a";
+        else if (skipUntil && /^<\/a\b/i.test(token)) skipUntil = "";
+        continue;
+      }
+      if (skipUntil) continue;
+      const char = token.length > 2 && token[0] === "&" ? (/^&(?:nbsp|#160|#xa0);$/i.test(token) ? " " : this._decodeXmlEntities(token)) : token;
+      if (!char.trim()) continue;
+      chars.push(char);
+      starts.push(match.index);
+      ends.push(match.index + token.length);
+    }
+    return { chars, starts, ends };
+  }
+
+  /** Chữ của word/document.xml bỏ khoảng trắng, kèm vị trí đầu và cuối phạm vi từng ghi chú. */
+  _compactOoxmlComments(documentXml) {
+    const chars = [];
+    const ranges = new Map();
+    const xml = String(documentXml || "").replace(/<mc:Fallback\b[\s\S]*?<\/mc:Fallback>/gi, "");
+    for (const match of xml.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>|<w:(commentRangeStart|commentRangeEnd|commentReference)\b[^>]*\bw:id="([^"]*)"[^>]*>/gi)) {
+      if (match[1] !== undefined) {
+        for (const char of this._decodeXmlEntities(match[1])) if (char.trim()) chars.push(char);
+        continue;
+      }
+      const range = ranges.get(match[3]) || {};
+      if (/Start$/i.test(match[2])) range.start = chars.length;
+      else if (range.end === undefined) range.end = chars.length;
+      if (range.start === undefined) range.start = range.end;
+      ranges.set(match[3], range);
+    }
+    return { chars, ranges };
+  }
+
+  /**
+   * Tìm chỗ gắn ghi chú trong HTML theo chữ đứng quanh nó. Chữ lặp lại nhiều lần thì lấy đúng lần thứ mấy; ghi chú gắn vào
+   * nửa từ, vắt qua chú thích cuối trang hoặc chỉ đặt tại một điểm vẫn tìm được. Trả về [đầu, cuối] trong HTML.
+   */
+  _locateCommentRange(range, source, target) {
+    if (!range || range.end === undefined || !target.chars.length) return null;
+    let { start, end } = range;
+    // Ghi chú tại một điểm (không có chữ): gắn vào ký tự ngay trước, không có thì ký tự ngay sau.
+    if (end <= start) { start = Math.max(0, start - 1); end = start + 1; }
+    const text = source.text ??= source.chars.join("");
+    const offsets = compact => {
+      if (compact.offsets) return compact.offsets;
+      let at = 0;
+      compact.offsets = compact.chars.map(char => { const here = at; at += char.length; return here; });
+      compact.offsets.push(at);
+      return compact.offsets;
+    };
+    const sourceAt = offsets(source);
+    const targetText = target.text ??= target.chars.join("");
+    const targetAt = offsets(target);
+    const byOffset = target.byOffset ??= new Map(targetAt.map((offset, index) => [offset, index]));
+    for (const [before, after] of [[24, 24], [24, 0], [0, 24], [8, 0], [0, 8], [0, 0]]) {
+      const from = Math.max(0, start - before);
+      const to = Math.min(source.chars.length, end + after);
+      const needle = text.slice(sourceAt[from], sourceAt[to]);
+      if (!needle || (!before && !after && needle.length < 3)) continue;
+      let order = 0;
+      for (let at = text.indexOf(needle); at !== -1 && at < sourceAt[from]; at = text.indexOf(needle, at + 1)) order++;
+      let hit = targetText.indexOf(needle);
+      for (let step = 0; hit !== -1 && step < order; step++) {
+        const next = targetText.indexOf(needle, hit + 1);
+        if (next === -1) break;
+        hit = next;
+      }
+      const index = hit === -1 ? undefined : byOffset.get(hit);
+      if (index !== undefined) return [index + start - from, index + end - from];
+    }
+    return null;
+  }
+
+  /** Bọc <mark> quanh khoảng ký tự; khoảng vắt qua ranh giới thẻ thì lấy phần dài nhất nằm trọn trong một thẻ cha. */
+  _balancedHtmlSpan(html, target, first, last) {
+    // Thẻ định dạng mở ngay trước hoặc đóng ngay sau khoảng chữ thì gồm luôn vào: "chủ <b>số</b>" vẫn bọc trọn.
+    const openers = index => html.slice(index ? target.ends[index - 1] : 0, target.starts[index]).match(/(?:<(?!\/|!|(?:p|h[1-6]|li|t[dhr]|div|br|img|table)\b)[a-z][^>]*>\s*)+$/i)?.[0] || "";
+    const closers = index => html.slice(target.ends[index]).match(/^(?:\s*<\/(?!(?:p|h[1-6]|li|t[dhr]|div|table)\b)[a-z][^>]*>)+/i)?.[0] || "";
+    let best = null;
+    for (let from = first; from < last;) {
+      const opening = openers(from);
+      const opened = (opening.match(/</g) || []).length;
+      let depth = 0;
+      let lowest = 0;
+      let to = from;
+      let span = [from, from, target.starts[from], target.ends[from]];
+      for (let index = from + 1; index < last; index++) {
+        const gap = html.slice(target.ends[index - 1], target.starts[index]);
+        let broken = /<\/?(?:p|h[1-6]|li|ul|ol|div|t[dhr]|table|tbody|thead)\b/i.test(gap);
+        for (const tag of gap.matchAll(/<(\/?)([a-z][\w-]*)\b[^>]*?(\/?)>/gi)) {
+          if (tag[3] || /^(?:br|img|hr|wbr|input|col)$/i.test(tag[2])) continue;
+          depth += tag[1] ? -1 : 1;
+          lowest = Math.min(lowest, depth);
+        }
+        if (broken || -lowest > opened) break;
+        to = index;
+        const closing = depth > lowest ? closers(index).match(/\s*<[^>]*>/g) || [] : [];
+        if (depth - lowest > closing.length) continue;
+        const before = lowest ? opening.match(/<[^>]*>\s*/g).slice(lowest).join("").length : 0;
+        span = [from, index, target.starts[from] - before, target.ends[index] + closing.slice(0, depth - lowest).join("").length];
+      }
+      if (!best || span[1] - span[0] > best[1] - best[0]) best = span;
+      from = Math.max(to, from) + 1;
+    }
+    return best && [best[2], best[3]];
+  }
+
   _applyOoxmlCommentsToHtml(html, documentXml, commentsXml, commentsExtendedXml = "") {
     const bodies = this._extractOoxmlCommentBodies(commentsXml, commentsExtendedXml);
     const anchors = this._extractOoxmlCommentAnchors(documentXml);
     if (!bodies.size) return { html: String(html || ""), comments: [] };
     let next = String(html || "");
     const imported = [];
+    let located = null;
+    const locate = (ooxmlId, markOpen) => {
+      located ??= this._compactOoxmlComments(documentXml);
+      const target = this._compactHtmlText(next);
+      const found = this._locateCommentRange(located.ranges.get(ooxmlId), located, target);
+      const span = found && this._balancedHtmlSpan(next, target, found[0], found[1]);
+      if (!span) return false;
+      next = `${next.slice(0, span[0])}${markOpen}${next.slice(span[0], span[1])}</mark>${next.slice(span[1])}`;
+      return true;
+    };
     for (const [ooxmlId, body] of bodies) {
       if (body.parentParaId) continue;
       const anchor = anchors.get(ooxmlId) || { text: "", prefix: "", suffix: "" };
       const id = `writer-comment-import-${ooxmlId}`;
-      const wrapped = this._wrapImportedCommentInHtml(next, {
-        id,
-        anchorText: anchor.text,
-        prefix: this._lastWords(anchor.prefix, 4),
-        suffix: this._firstWords(anchor.suffix, 4),
-        content: body.content,
-        author: body.author,
-        resolved: body.resolved, paraId: body.paraId, parentParaId: body.parentParaId
-      });
-      if (!wrapped.applied) continue;
-      next = wrapped.html;
+      // Tìm theo từng ký tự trước (đúng lần lặp thứ mấy), rồi mới theo cụm chữ. Ghi chú không gắn được sẽ mất hẳn khi lưu.
+      if (!locate(ooxmlId, this._importedCommentMarkOpen({ id, anchorText: anchor.text, author: body.author }))) {
+        const wrapped = this._wrapImportedCommentInHtml(next, {
+          id,
+          anchorText: anchor.text,
+          prefix: this._lastWords(anchor.prefix, 4),
+          suffix: this._firstWords(anchor.suffix, 4),
+          content: body.content,
+          author: body.author,
+          resolved: body.resolved, paraId: body.paraId, parentParaId: body.parentParaId
+        });
+        if (!wrapped.applied) continue;
+        next = wrapped.html;
+      }
       const replies = [...bodies.values()]
         .filter(reply => reply.parentParaId && reply.parentParaId === body.paraId)
         .map(reply => ({
