@@ -5090,6 +5090,7 @@ export class SheetGridController {
     this.sheets = [defaultSheetName];
     this.activeSheet = defaultSheetName;
     this.sheetsData = { [defaultSheetName]: new Map() };
+    this.resetFormulaState();
     this.sheetStates = {
       [defaultSheetName]: { hiddenRows: new Set(), activeFilters: new Map(), isFilterActive: false, isFrozenPanes: false, frozenRows: 0, frozenCols: 0, splitRow: 0, splitCol: 0, splitX: 0, splitY: 0, selectedCoord: { r: 1, c: "A" } }
     };
@@ -8275,6 +8276,12 @@ export class SheetGridController {
     };
     for (const id of formulaIds) if (!visit(id)) return null;
     return ordered.map(id => graph.formulas.get(id));
+  }
+
+  /** Quên đồ thị phụ thuộc và bộ đệm công thức; gọi khi dữ liệu các sheet bị thay cả cụm mà không qua sửa ô. */
+  resetFormulaState() {
+    this._formulaDependencyGraph = null;
+    this.formulaEngine?.clearCache?.();
   }
 
   _recalculateAllFormulas(excludeKey, force = false, incremental = null) {
@@ -18209,6 +18216,8 @@ export class SheetGridController {
   }
 
   _shiftGridMetadata(axis, insertionPoint, direction = 1) {
+    // Hàng/cột dịch chỗ: lưu theo từng ô không diễn tả được, phải lưu cả tài liệu.
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const sheet = this.activeSheet;
     const cmp = value => direction > 0 ? value >= insertionPoint : value > insertionPoint;
     const shiftRange = range => this._shiftRange(range, axis, insertionPoint, direction);
@@ -18440,6 +18449,7 @@ export class SheetGridController {
     const shiftAmount = endColIdx - startColIdx + 1;
     if (startColIdx < 0 || endColIdx < 0 || shiftAmount <= 0) return false;
 
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const before = this._snapshotGridStructure();
 
     let maxColIdx = endColIdx;
@@ -18498,6 +18508,7 @@ export class SheetGridController {
     const shiftAmount = normalized.end.r - normalized.start.r + 1;
     if (startColIdx < 0 || endColIdx < 0 || shiftAmount <= 0) return false;
 
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const before = this._snapshotGridStructure();
 
     let maxRow = normalized.end.r;
@@ -18554,6 +18565,7 @@ export class SheetGridController {
     const shiftAmount = endColIdx - startColIdx + 1;
     if (startColIdx < 0 || endColIdx < 0 || shiftAmount <= 0) return false;
 
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const before = this._snapshotGridStructure();
 
     for (let r = normalized.start.r; r <= normalized.end.r; r++) {
@@ -18599,6 +18611,7 @@ export class SheetGridController {
     const shiftAmount = normalized.end.r - normalized.start.r + 1;
     if (startColIdx < 0 || endColIdx < 0 || shiftAmount <= 0) return false;
 
+    this.structureRevision = (this.structureRevision || 0) + 1;
     const before = this._snapshotGridStructure();
 
     for (let cIdx = startColIdx; cIdx <= endColIdx; cIdx++) {

@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""So tệp XLSX trước và sau khi lưu qua engine: chỉ đúng các ô dự kiến được đổi, mọi phần khác giữ nguyên byte.
+
+  python compare_saved.py goc.xlsx da-luu.xlsx '{"Sheet1!B3": {"v": 123.5}, "Sheet1!D9": {"f": "SUM(B1:B3)", "v": 6}}'
+In JSON {"ok": bool, "problems": [...]}. Khóa "v" thiếu = không so giá trị; {"v": null} = ô phải trống.
+"""
+
+import json
+import re
+import sys
+import zipfile
+from xml.etree import ElementTree as ET
+
+M = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+MAY_CHANGE = {"[Content_Types].xml", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/sharedStrings.xml", "xl/calcChain.xml"}
+
+
+def read(path):
+    package = zipfile.ZipFile(path)
+    assert package.testzip() is None
+    names = package.namelist()
+    assert len(names) == len(set(names)), "mục ZIP trùng tên"
+    for name in names:
+        if name.endswith((".xml", ".rels")):
+            ET.fromstring(package.read(name))
+    strings = []
+    if "xl/sharedStrings.xml" in names:
+        for item in ET.fromstring(package.read("xl/sharedStrings.xml")).findall(f"{M}si"):
+            strings.append("".join(t.text or "" for r in [item, *item.findall(f"{M}r")] for t in r.findall(f"{M}t")))
+    rels = {rel.get("Id"): rel.get("Target") for rel in ET.fromstring(package.read("xl/_rels/workbook.xml.rels"))}
+    cells, parts = {}, {}
+    for sheet in ET.fromstring(package.read("xl/workbook.xml")).iter(f"{M}sheet"):
+        target = rels[sheet.get(f"{R}id")]
+        part = target.lstrip("/") if target.startswith("/") else "xl/" + target
+        if "worksheets/" not in part:
+            continue
+        parts[sheet.get("name")] = part
+        shared = {}
+        for cell in ET.fromstring(package.read(part)).iter(f"{M}c"):
+            kind, value, formula = cell.get("t", "n"), cell.find(f"{M}v"), cell.find(f"{M}f")
+            raw = value.text if value is not None else None
+            if kind == "s" and raw is not None:
+                raw = strings[int(raw)]
+            elif kind == "inlineStr":
+                raw = "".join(t.text or "" for t in cell.iter(f"{M}t"))
+            elif kind == "n" and raw is not None:
+                raw = float(raw)
+            text = None
+            if formula is not None:
+                text = formula.text or f"<{formula.get('t')} {formula.get('si')}>"
+                if formula.get("t") == "shared" and formula.text:
+                    shared[formula.get("si")] = formula.text
+            cells[f"{sheet.get('name')}!{cell.get('r')}"] = (raw, text, cell.get("s", "0"), kind if kind in ("b", "e") else "")
+    return package, cells, parts
+
+
+def main():
+    source, saved, expected = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+    before, old, _ = read(source)
+    after, new, _ = read(saved)
+    problems = []
+    if set(before.namelist()) - set(after.namelist()) - {"xl/calcChain.xml"}:
+        problems.append("mất phần: " + ", ".join(set(before.namelist()) - set(after.namelist())))
+    for name in before.namelist():
+        if name in after.namelist() and name not in MAY_CHANGE and not name.startswith("xl/worksheets/sheet"):
+            if before.read(name) != after.read(name):
+                problems.append(f"phần bị đổi: {name}")
+    for part in [n for n in before.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)]:
+        # So dạng chuẩn hóa: <a></a> và <a/> là một; <dimension> được phép nới khi thêm ô ngoài vùng cũ.
+        strip = lambda data: ET.canonicalize(re.sub(rb"<(\w+:)?sheetData\b.*</(\w+:)?sheetData>|<(\w+:)?dimension[^>]*>", b"", data, flags=re.S).decode("utf-8"))
+        if strip(before.read(part)) != strip(after.read(part)):
+            problems.append(f"ngoài sheetData bị đổi: {part}")
+    empty = (None, None, "0", "")
+    for ref in sorted(set(old) | set(new)):
+        a, b = old.get(ref, empty), new.get(ref, empty)
+        if ref in expected:
+            want = expected[ref]
+            if "f" in want and (b[1] or "") != (want["f"] or ""):
+                problems.append(f"{ref}: công thức {b[1]!r}, chờ {want['f']!r}")
+            if "v" in want:
+                same = b[0] == want["v"] or (isinstance(b[0], float) and isinstance(want["v"], (int, float)) and abs(b[0] - want["v"]) < 1e-9)
+                if not same:
+                    problems.append(f"{ref}: giá trị {b[0]!r}, chờ {want['v']!r}")
+            if "s" in want and b[2] != str(want["s"]):
+                problems.append(f"{ref}: định dạng {b[2]}, chờ {want['s']}")
+            elif "s" not in want and a[2] != b[2]:
+                problems.append(f"{ref}: định dạng đổi {a[2]} -> {b[2]}")
+        elif a != b:
+            problems.append(f"{ref}: {a} -> {b}")
+    for ref in expected:
+        if ref not in new and expected[ref].get("v", None) is not None:
+            problems.append(f"{ref}: không có trong tệp đã lưu")
+    print(json.dumps({"ok": not problems, "problems": problems[:40]}, ensure_ascii=False))
+    return 0 if not problems else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

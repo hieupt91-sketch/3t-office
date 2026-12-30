@@ -14,6 +14,7 @@ import { getVnCommand } from "../common/command-dispatch-mapper.js";
 import { overlayFodsStructureProtection } from "./xlsx-workbook-protection.js";
 import { overlayActiveSheetToFods } from "./xlsx-active-sheet.js";
 import { buildSheetPayloadModel, toPlain as sheetPayloadToPlain } from "./sheet-payload-parser.js";
+import { buildSaveDelta, captureSaveBaseline } from "./sheet-engine-save.js";
 import {
   applyEngineWindow,
   buildEngineWorkbook,
@@ -206,6 +207,9 @@ export class SheetAdapter {
     this._engineLoadedRanges = null;
     this._engineMaterializedSheets = null;
     this._engineWindowInFlight = new Map();
+    // W3: trạng thái lúc mở để lưu qua engine (null khi cờ VNO_OOXML_ENGINE tắt).
+    this._engineSaveEnabled = false;
+    this._engineSaveBaseline = null;
     if (this.grid) {
       this.grid.ensureEngineWindow = (sheet, r0, r1) => this.ensureEngineWindow(sheet, r0, r1);
     }
@@ -6319,6 +6323,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       if (!snapshot.has(key)) delete this.grid[key];
     }
     for (const [key, value] of snapshot) this.grid[key] = value;
+    this.grid.resetFormulaState?.();
     try {
       this.grid._renderSheetTabs?.();
       if (this.grid.activeSheet) this.grid.switchSheet?.(this.grid.activeSheet, { skipSave: true });
@@ -6381,6 +6386,8 @@ ${pristineXlsxMarker}${docPropsMarker}
       this.grid.printAreaBySheet[sheetName] = workbook.printAreaBySheet[sheetName] || null;
       this.grid.pageSetupBySheet[sheetName] = workbook.pageSetupBySheet[sheetName];
     }
+    // Sổ khác hẳn: đồ thị phụ thuộc và bộ đệm vùng của sổ trước mà còn thì sửa ô đầu tiên không tính lại công thức.
+    this.grid.resetFormulaState?.();
     this.grid.conditionalFormattingBySheet = {};
     this.grid.dataValidationsBySheet = {};
     this.grid.pivotTablesBySheet = {};
@@ -6790,6 +6797,8 @@ ${pristineXlsxMarker}${docPropsMarker}
     this.externalLinkCells = 0;
     this.sourceFileName = "BangTinh";
     this.sourceFilePath = "";
+    this._engineSaveEnabled = false;
+    this._engineSaveBaseline = null;
     this.isDirty = false;
     this.documentProperties = normalizeDocumentProperties();
     this.isFinal = false;
@@ -6868,6 +6877,58 @@ ${pristineXlsxMarker}${docPropsMarker}
     return this.grid?.sheets?.length || (this.grid?.sheetsData ? Object.keys(this.grid.sheetsData).length : 1);
   }
 
+  /** Công thức của lưới → công thức ghi trong XLSX (tiền tố _xlfn, Table[Cột]); "" khi không đổi được. */
+  formulaForXlsxFile(formula, sheetName, coordinate) {
+    const text = String(formula || "");
+    if (!text.startsWith("=") || this._isExternalOdfFormula(this._formulaToOdf(text)) || /\[[^\]]*\][^!]*!/.test(text)) return "";
+    const source = this.grid.hasStructuredReference?.(text)
+      ? this.grid.structuredFileFormula(text, sheetName, coordinate)
+      : text;
+    return mapOoxmlFunctionPrefixes(String(source || "").replace(/^=/, ""), { write: true });
+  }
+
+  /**
+   * W3: thử lưu chỉ các ô đã đổi qua ooxml-engine. Trả null khi phải lưu bằng LibreOffice như cũ
+   * (cờ tắt, thay đổi ngoài phạm vi, engine từ chối, tệp trên đĩa đã đổi…).
+   */
+  async _trySaveThroughEngine() {
+    if (!this._engineSaveEnabled || !this._engineSaveBaseline) return null;
+    const api = globalUnoBridge?.desktopApi;
+    if (typeof api?.save_sheet_cells_in_place !== "function") return null;
+    try {
+      const built = buildSaveDelta(this, this._engineSaveBaseline);
+      this._engineSaveReason = built.ok ? "" : built.reason;
+      if (!built.ok) return null;
+      const result = await api.save_sheet_cells_in_place(built.delta, this.sourceFilePath);
+      if (result?.status === "ok") return result;
+      this._engineSaveReason = result?.reason || result?.status || "unknown";
+    } catch (error) {
+      this._engineSaveReason = "error";
+      console.warn("[SheetAdapter] Lưu qua engine không thành công, chuyển sang LibreOffice:", error);
+    }
+    return null;
+  }
+
+  /** Chụp trạng thái để lưu qua engine; phải gọi TRƯỚC khi chờ ghi tệp, để ô sửa trong lúc chờ vẫn là thay đổi. */
+  _captureEngineSaveBaseline(options) {
+    if (!this._engineSaveEnabled) return null;
+    try {
+      return captureSaveBaseline(this, options);
+    } catch (error) {
+      console.warn("[SheetAdapter] Không chụp được trạng thái để lưu qua engine:", error);
+      return null;
+    }
+  }
+
+  _installEngineSaveBaseline(baseline, throughEngine = false) {
+    if (baseline) {
+      baseline.path = this.sourceFilePath || null;
+      // Tệp do LibreOffice ghi lại có thể đánh số định dạng khác với các ô trong lưới.
+      baseline.fromDisk = throughEngine && this._engineSaveBaseline?.fromDisk !== false;
+    }
+    this._engineSaveBaseline = baseline;
+  }
+
   /**
    * Lưu bảng tính:
    * - Nếu bảng tính đã có đường dẫn gốc (sourceFilePath): Ctrl+S / Lưu lưu thẳng vào tệp đó,
@@ -6883,10 +6944,12 @@ ${pristineXlsxMarker}${docPropsMarker}
       return await this.saveAs();
     }
 
-    const fodsContent = this.serializeToFods();
-    const result = await saveInPlaceCheckingExternalChange(
+    const savedState = this._captureEngineSaveBaseline();
+    const engineResult = await this._trySaveThroughEngine();
+    const writtenState = engineResult ? savedState : this._captureEngineSaveBaseline();
+    const result = engineResult || await saveInPlaceCheckingExternalChange(
       "sheet",
-      fodsContent,
+      this.serializeToFods(),
       this.sourceFilePath,
       this.sourceFilePath,
       () => this.saveAs()
@@ -6895,6 +6958,7 @@ ${pristineXlsxMarker}${docPropsMarker}
     if (result.status === "saved_copy") return true;
     if (result.status === "ok") {
       this.isDirty = false;
+      this._installEngineSaveBaseline(writtenState, Boolean(engineResult));
       const savedPath = result.path || this.sourceFilePath;
       if (savedPath) {
         const savedFileName = savedPath.split(/[/\\]/).pop();
@@ -6926,6 +6990,7 @@ ${pristineXlsxMarker}${docPropsMarker}
     if (this.grid?.calculationMode === "manual" && this.grid?.calculateBeforeSave !== false) {
       this.grid?.recalculateAll?.();
     }
+    const writtenState = this._captureEngineSaveBaseline();
     const fodsContent = this.serializeToFods();
     const currentName = this.sourceFileName || "BangTinh";
     const originalSuggestedName = this.sourceFilePath
@@ -6958,6 +7023,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       this.isDirty = false;
       if (savedPath) {
         this.sourceFilePath = savedPath;
+        this._installEngineSaveBaseline(writtenState);
         const savedFileName = savedPath.split(/[/\\]/).pop();
         if (savedFileName) {
           this.sourceFileName = savedFileName.replace(/\.[^/.]+$/, "");
@@ -7090,7 +7156,9 @@ ${pristineXlsxMarker}${docPropsMarker}
         gridSnapshot: this._snapshotGridForOpen(),
         sourceFileName: this.sourceFileName,
         sourceFilePath: this.sourceFilePath,
-        isDirty: this.isDirty
+        isDirty: this.isDirty,
+        engineSaveEnabled: this._engineSaveEnabled,
+        engineSaveBaseline: this._engineSaveBaseline
       };
 
       if (result.enginePayload) {
@@ -7193,6 +7261,9 @@ ${pristineXlsxMarker}${docPropsMarker}
           dismissible: !this.isFinal
         });
       }
+      // Chụp trước khi áp các ô người dùng đã sửa trong bản xem nhanh: chúng là thay đổi, không phải nội dung tệp.
+      this._engineSaveEnabled = result.engineSave === true;
+      this._engineSaveBaseline = this._captureEngineSaveBaseline();
       const quickView = typeof window !== "undefined" ? window.__vnoSheetQuickViewController : null;
       quickView?.applyPendingEditsToGrid?.(this.grid);
       if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("vno:sheet-full-model-ready"));
@@ -7207,6 +7278,8 @@ ${pristineXlsxMarker}${docPropsMarker}
         this.sourceFileName = previous.sourceFileName;
         this.sourceFilePath = previous.sourceFilePath;
         this.isDirty = previous.isDirty;
+        this._engineSaveEnabled = previous.engineSaveEnabled;
+        this._engineSaveBaseline = previous.engineSaveBaseline;
       }
       reportOpenIssue("SheetOpenError", "Workbook opening failed; the previously open workbook was preserved.");
       if (typeof window !== "undefined") window.__vnoSheetOpenStartedAt = null;

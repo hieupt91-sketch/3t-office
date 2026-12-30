@@ -214,6 +214,7 @@ _OFFICE_COM_PATH = Path(__file__).resolve().parent / "platform" / "print" / "off
 _OFFICE_COM_MODULE = None
 _OOXML_ENGINE_CLIENT_PATH = Path(__file__).resolve().parent / "platform" / "ooxml" / "engine_client.py"
 _OOXML_ENGINE_OPEN_PATH = Path(__file__).resolve().parent / "platform" / "ooxml" / "engine_open.py"
+_OOXML_ENGINE_SAVE_PATH = Path(__file__).resolve().parent / "platform" / "ooxml" / "engine_save.py"
 _LAZY_LOCAL_MODULE_LOCK = threading.Lock()
 
 
@@ -4568,6 +4569,9 @@ class VnOfficeApi:
         )
         if isinstance(result, dict) and result.get("status") not in {"ok", "cancelled"}:
             _notify_document_open_failed(self)
+        if app_kind == "sheet" and isinstance(result, dict) and result.get("status") == "ok" and self._sheet_engine_save_ready():
+            # Giao diện chỉ chụp trạng thái ban đầu của các ô khi đường lưu qua engine thật sự dùng được.
+            result["engineSave"] = True
         return result
 
     def open_writer_reference_document(self):
@@ -6160,6 +6164,72 @@ class VnOfficeApi:
                 return {"status": "error", "message": f"Không đọc được tệp bảng tính {file_name}. Hãy kiểm tra tệp và thử lại."}
 
         return {"status": "error", "message": f"Định dạng tệp không được hỗ trợ: {ext}"}
+
+    def _sheet_engine_save_ready(self) -> bool:
+        try:
+            if not _load_local_module("vno_ooxml_engine_save", _OOXML_ENGINE_SAVE_PATH).engine_save_enabled():
+                return False
+            return bool(_load_local_module("vno_ooxml_engine_client", _OOXML_ENGINE_CLIENT_PATH).find_engine_path())
+        except Exception:
+            return False
+
+    def save_sheet_cells_in_place(self, delta, target_path):
+        """Lưu XLSX đang mở bằng danh sách ô đã đổi qua ooxml-engine (cờ VNO_OOXML_ENGINE=1).
+
+        Trả ``fallback`` khi cờ tắt hoặc có bất kỳ điều gì không chắc chắn; giao diện khi đó lưu bằng LibreOffice
+        như cũ. Tệp đích chỉ bị thay sau khi tệp tạm đã được mở lại kiểm tra.
+        """
+        return self._invoke_reported_api("save_sheet_cells_in_place", self._save_sheet_cells_in_place_impl, delta, target_path)
+
+    def _save_sheet_cells_in_place_impl(self, delta, target_path):
+        started = time.perf_counter()
+
+        def fallback(reason):
+            _open_perf_log("sheet_engine_save", (time.perf_counter() - started) * 1000, ok=False, reason=reason)
+            return {"status": "fallback", "reason": reason}
+
+        if not self._sheet_engine_save_ready():
+            return fallback("disabled")
+        if self._document_password:
+            return fallback("password")
+        target_path = str(target_path or "")
+        if not target_path.lower().endswith(".xlsx") or not os.path.isfile(target_path):
+            return fallback("target")
+        if self._fingerprint_store().get(self._fingerprint_key(target_path)) is None:
+            # Không biết tệp trên đĩa có đúng là bản đã mở không thì không được vá lên nó.
+            return fallback("unknown_source")
+        save_module = _load_local_module("vno_ooxml_engine_save", _OOXML_ENGINE_SAVE_PATH)
+        client_module = _load_local_module("vno_ooxml_engine_client", _OOXML_ENGINE_CLIENT_PATH)
+        self._reporting_file_path = target_path
+        self._reporting_operation = "save.xlsx"
+        client = None
+        try:
+            self._raise_if_changed_on_disk(target_path)
+            client = client_module.EngineClient(client_module.find_engine_path())
+            with tempfile.TemporaryDirectory(prefix="vnoffice_save_engine_") as tmp:
+                out_path = os.path.join(tmp, "saved.xlsx")
+                try:
+                    saved = save_module.save_cells(client, source=target_path, target=out_path, delta=delta)
+                except save_module.EngineSaveFallback as exc:
+                    return fallback(exc.reason)
+
+                def before_replace(dest):
+                    self._raise_if_changed_on_disk(target_path)
+                    _keep_save_backup(dest, None)
+
+                _atomic_replace_file(out_path, target_path, before_replace=before_replace)
+                _verify_saved_file(target_path)
+        except ExternalFileChangeError as exc:
+            return {"status": "external_change", "message": str(exc), "path": exc.path, "fingerprint": exc.fingerprint}
+        except Exception as exc:
+            return fallback(f"error:{type(exc).__name__}")
+        finally:
+            if client is not None:
+                client.close()
+        self._current_file_path = target_path
+        self._record_disk_fingerprint(target_path)
+        _open_perf_log("sheet_engine_save", (time.perf_counter() - started) * 1000, ok=True, route=saved["path"])
+        return {"status": "ok", "message": f"Đã lưu tại {target_path}", "path": target_path, "engine": True}
 
     def _save_document_in_place_impl(self, content, app_kind="writer", target_path=None, source_path=None):
         """Lưu nội dung trực tiếp vào tệp đích (Ctrl+S / Save-in-place),

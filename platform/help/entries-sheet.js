@@ -2039,6 +2039,21 @@ export const SHEET_HELP_ENTRIES = [
       "Nếu tệp có tính năng chưa thuộc diện mở nhanh (ví dụ biểu đồ, ảnh, định dạng có điều kiện), Sheet tự mở bằng cách thông thường như trước; toàn bộ dữ liệu vẫn đầy đủ và bạn không cần làm gì thêm.",
       "Nếu vùng dữ liệu tiếp theo không nạp được, thanh trạng thái sẽ báo để bạn thử cuộn lại hoặc mở lại tệp; nội dung đã hiển thị vẫn giữ nguyên."
     ]
+  },
+  {
+    id: "sheet.file.fastEngineSave",
+    app: "sheet",
+    commandIds: ["common.file.save"],
+    title: "Lưu tệp XLSX chỉ ghi những ô bạn đã sửa",
+    summary: "Khi chế độ lưu nhanh được bật trên máy và bạn chỉ sửa nội dung ô, Sheet ghi đúng các ô đó vào tệp .xlsx gốc. Biểu đồ, ảnh, định dạng và những phần khác của tệp được giữ nguyên như lúc mở.",
+    ribbon: { tab: "Tệp", tabId: "file", group: "Lưu" },
+    keywords: ["lưu nhanh", "lưu xlsx", "ctrl+s", "giữ nguyên biểu đồ", "giữ định dạng", "lưu tệp lớn"],
+    steps: [
+      "Mở tệp .xlsx, sửa số, chữ hoặc công thức rồi nhấn Ctrl+S (hoặc Tệp > Lưu) như thường lệ. Sheet ghi các ô đã sửa cùng kết quả của những công thức phụ thuộc vào chúng.",
+      "Nếu bạn thay đổi thứ khác ngoài nội dung ô, ví dụ in đậm, đổi độ rộng cột, chèn hàng, thêm trang tính hoặc ghi chú, Sheet tự lưu toàn bộ tệp theo cách thông thường. Bạn không cần chọn gì thêm.",
+      "Trước khi thay tệp cũ, Sheet kiểm tra lại tệp vừa ghi. Nếu có điều gì không chắc chắn, Sheet bỏ bản đó và lưu theo cách thông thường, tệp của bạn không bị ảnh hưởng.",
+      "Tệp có mật khẩu, tệp .xls, .ods, .csv và lệnh Lưu bản sao luôn được lưu theo cách thông thường."
+    ]
   }
 ];
 
