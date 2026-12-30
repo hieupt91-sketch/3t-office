@@ -8128,6 +8128,13 @@ export class WriterAdapter {
     const layoutGaps = [];
     const boxAnchorByImage = new Map();
     const pairedAnchors = new Set();
+    const dropFrames = (part) => decodeAttr(part.replace(/<span\b[^>]*\bid="Frame[^>]*>[\s\S]*?<\/p>\s*<\/span>/gi, "").replace(/<[^>]*>/g, "")).replace(/\s+/g, " ");
+    let flowTextCache = null;
+    const flowText = () => {
+      flowTextCache ??= [...String(ooxmlDocumentXml || "").replace(/<w:txbxContent\b[\s\S]*?<\/w:txbxContent>/gi, "")
+        .matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>|<\/w:p>|<w:(?:tab|br)\b/gi)].map((m) => (m[1] === undefined ? " " : decodeAttr(m[1]))).join("").replace(/\s+/g, " ");
+      return flowTextCache;
+    };
     if (inlineImages.length && anchors.some((a) => a.boxText)) {
       for (let sIdx = 0; sIdx < spans.length; sIdx++) {
         const sp = spans[sIdx];
@@ -8142,9 +8149,13 @@ export class WriterAdapter {
         boxAnchorByImage.set(imgInfo, anchorAt);
         // LibreOffice xuống dòng sau ảnh nền ngay giữa từ ("Đ⏎oạn"): đó không phải dấu cách của tài liệu.
         if (imgInfo.end < sp.startPos) layoutGaps.push({ start: imgInfo.end, end: sp.startPos, value: "" });
-        const before = spans[sIdx - 1];
-        if (before && boxAnchorBySpan.has(sIdx - 1) && before.endPos < imgInfo.start && !src.slice(before.endPos, imgInfo.start).trim()) {
-          layoutGaps.push({ start: before.endPos, end: imgInfo.start, value: "" });
+        // Từ hộp thứ hai trở đi còn xuống dòng cả trước ảnh nền ("h⏎[ảnh]ết"): bỏ khi tài liệu gốc viết liền.
+        const gapStart = imgInfo.start - (src.slice(0, imgInfo.start).match(/\s+$/)?.[0].length || 0);
+        if (gapStart < imgInfo.start && src[gapStart] === "\n") {
+          const headAt = Math.max(src.lastIndexOf("<p", gapStart), spans[sIdx - 1]?.endPos <= gapStart ? spans[sIdx - 1].endPos : 0);
+          const head = dropFrames(src.slice(headAt, gapStart)).trimStart().slice(-12);
+          const tail = dropFrames(src.slice(sp.endPos).split(/<\/p>|<img\b/i, 1)[0]).slice(0, 3);
+          if (head && tail && flowText().includes(head + tail)) layoutGaps.push({ start: gapStart, end: imgInfo.start, value: "" });
         }
       }
     }

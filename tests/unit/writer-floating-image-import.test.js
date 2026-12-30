@@ -548,6 +548,14 @@ export async function runWriterFloatingImageImportTests() {
     check(/style="position:absolute;left:10cm;top:1cm;width:5cm;min-height:2cm;/.test(box), `Box not at its anchor: ${box}`);
     check(box.includes("background:transparent") && !box.includes("#ffffff"), `Box must not cover text: ${box}`);
     check(!/<\/span>\n<span data-vno-float="textbox"/.test(out), "Layout newline left inside a word");
+    // Hộp thứ hai trong cùng đoạn: LibreOffice xuống dòng cả trước ảnh nền, ngay giữa từ.
+    const frame = (n, text, before = "") => `${before}<img src="g" name="Shape${n}" align="left" width="9" height="9">\n<span id="Frame${n}" style="float: left; width: 1in"><p>\n\t${text}</p>\n</span>`;
+    const two = adapter._preserveImportedFloatingFrames(
+      `<p>B${frame(1, "hộp một")}áo cáo h${frame(2, "hộp hai", "\n")}ết và\nhết</p>`,
+      `<w:body><w:p>${run("A", "hộp một")}<w:r><w:t>Báo cáo </w:t></w:r>${run("B", "hộp hai")}<w:r><w:t>hết và hết</w:t></w:r></w:p></w:body>`,
+      { margins: { left: 30, top: 20 } });
+    const words = two.replace(/<p>\s*hộp (?:một|hai)<\/p>\s*/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    check(words === "Báo cáo hết và hết", `Words were cut around the boxes: ${words}`);
     check(/data-vno-relative-h="page"[^>]*left:2cm/.test(out), `Named picture took another anchor: ${out}`);
     check(adapter._ooxmlImportedBasicShapes(xml).length === 0, "A text box must not get an extra shape drawn over it");
   });
