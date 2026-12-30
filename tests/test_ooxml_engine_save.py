@@ -115,7 +115,7 @@ def tabbed(path, tab="", view2='<sheetViews><sheetView workbookViewId="0"><pane/
 
 def test_the_open_sheet_is_kept(tmp_path):
     path = tabbed(tmp_path / "t.xlsx")
-    engine_save._apply_active_sheet(str(path), "A & B")
+    engine_save._finish_package(str(path), "A & B", None)
     with zipfile.ZipFile(path) as saved:
         assert 'activeTab="1"' in saved.read("xl/workbook.xml").decode()
         first, second, third = (saved.read(f"xl/worksheets/sheet{n}.xml").decode() for n in (1, 2, 3))
@@ -128,14 +128,14 @@ def test_the_open_sheet_is_kept(tmp_path):
 def test_the_file_is_untouched_when_the_open_sheet_needs_no_change(tmp_path, name, tab):
     path = tabbed(tmp_path / "t.xlsx", tab)
     before = path.read_bytes()
-    engine_save._apply_active_sheet(str(path), name)
+    engine_save._finish_package(str(path), name, None)
     assert path.read_bytes() == before
 
 
 def test_a_sheet_without_a_view_keeps_the_old_open_sheet(tmp_path):
     path = tabbed(tmp_path / "t.xlsx", view2="")
     before = path.read_bytes()
-    engine_save._apply_active_sheet(str(path), "A & B")
+    engine_save._finish_package(str(path), "A & B", None)
     assert path.read_bytes() == before
 
 

@@ -729,11 +729,17 @@ public final class OOXMLBridge {
         }
 
         for (index, cell) in cells.enumerated() {
-            let keys: Set<String> = ["sheet", "ref", "value", "type", "formula", "cached", "cachedType", "styleIndex"]
+            let keys: Set<String> = ["sheet", "ref", "value", "type", "formula", "cached", "cachedType", "styleIndex", "styleOnly"]
             for key in cell.keys where !keys.contains(key) {
                 unsupported.append("cells[\(index)].\(key)")
             }
-            if cell["formula"] == nil {
+            if let flag = cell["styleOnly"] {
+                // Chỉ đổi định dạng, nội dung ô giữ nguyên: không được kèm nội dung nào.
+                if flag as? Bool != true || !(cell["styleIndex"] is Int)
+                    || !Set(cell.keys).isDisjoint(with: ["value", "type", "formula", "cached", "cachedType"]) {
+                    unsupported.append("cells[\(index)].styleOnly")
+                }
+            } else if cell["formula"] == nil {
                 guard cell["value"] != nil, let type = cell["type"] as? String,
                       ["number", "string", "bool", "boolean", "error", "empty"].contains(type) else {
                     unsupported.append("cells[\(index)]: value/type")
@@ -791,7 +797,7 @@ public final class OOXMLBridge {
                 let cachedType = cell["cachedType"] as? String ?? (cachedValue is String ? "string" : "number")
                 let cached = try deltaCellValue(cachedValue, type: cachedValue == nil ? "empty" : cachedType)
                 try worksheet.setFormula(formula, at: reference, cachedValue: cached)
-            } else {
+            } else if cell["styleOnly"] == nil {
                 try worksheet.setValue(deltaCellValue(cell["value"], type: cell["type"] as? String ?? "empty"), at: reference)
             }
             if let style = cell["styleIndex"] as? Int { try worksheet.setStyleIndex(style, at: reference) }
@@ -858,7 +864,7 @@ public final class OOXMLBridge {
                     guard try sheet.cell(reference)?.formula == (formula.hasPrefix("=") ? String(formula.dropFirst()) : formula) else {
                         throw BridgeError("reopen", "công thức \(reference) không khớp sau khi mở lại")
                     }
-                } else {
+                } else if cell["styleOnly"] == nil {
                     let expected = try deltaCellValue(cell["value"], type: cell["type"] as? String ?? "empty")
                     guard try sheet.value(reference) == expected else {
                         throw BridgeError("reopen", "giá trị \(reference) không khớp sau khi mở lại")
@@ -870,8 +876,10 @@ public final class OOXMLBridge {
                     }
                 }
             }
+            try verifyStyleOnly(cells, clearedCells, sourceURL: sourceURL, savedURL: targetURL)
             let changedParts = try Self.changedZipParts(before: sourceData, after: savedData)
-            return ["ok": true, "changedParts": changedParts, "unsupported": [String](), "path": "dom"]
+            return ["ok": true, "changedParts": changedParts, "unsupported": [String](), "path": "dom",
+                    "styleOnly": cells.filter { $0["styleOnly"] != nil }.count]
         } catch {
             try? FileManager.default.removeItem(at: targetURL)
             throw error
@@ -906,6 +914,8 @@ public final class OOXMLBridge {
                 edits.append(Edit(sheet: sheetName, ref: ref, value: nil,
                                   formula: formula.hasPrefix("=") ? String(formula.dropFirst()) : formula,
                                   cached: cached, style: style))
+            } else if cell["styleOnly"] != nil {
+                edits.append(Edit(sheet: sheetName, ref: ref, value: nil, formula: nil, cached: .empty, style: style))
             } else {
                 edits.append(Edit(sheet: sheetName, ref: ref,
                                   value: try deltaCellValue(cell["value"], type: cell["type"] as? String ?? "empty"),
@@ -1024,11 +1034,40 @@ public final class OOXMLBridge {
                     throw BridgeError("reopen", "ô \(cell.reference.a1) còn nội dung sau khi xóa")
                 }
             }
+            try verifyStyleOnly(cells, clearedCells, sourceURL: sourceURL, savedURL: targetURL)
             let changedParts = try Self.changedZipParts(beforeURL: sourceURL, afterURL: targetURL)
-            return ["ok": true, "changedParts": changedParts, "unsupported": [String](), "path": "patch"]
+            return ["ok": true, "changedParts": changedParts, "unsupported": [String](), "path": "patch",
+                    "styleOnly": cells.filter { $0["styleOnly"] != nil }.count]
         } catch {
             try? FileManager.default.removeItem(at: targetURL)
             throw error
+        }
+    }
+
+    /// Ô chỉ đổi định dạng (và không nằm trong vùng xóa, không có lần ghi nội dung nào khác) phải còn đúng nội dung của tệp gốc.
+    private func verifyStyleOnly(_ cells: [[String: Any]], _ clearedCells: [[String: Any]], sourceURL: URL, savedURL: URL) throws {
+        func key(_ cell: [String: Any]) -> String {
+            "\((cell["sheet"] as? String ?? "").lowercased())\u{0}\((cell["ref"] as? String ?? "").uppercased())"
+        }
+        let only = cells.filter { $0["styleOnly"] != nil }
+        guard !only.isEmpty else { return }
+        let written = Set(cells.filter { $0["styleOnly"] == nil }.map(key))
+        let clears = clearedCells.compactMap { c -> (String, CellRange)? in
+            guard let sheet = c["sheet"] as? String, let text = c["range"] as? String, let range = CellRange(text) else { return nil }
+            return (sheet.lowercased(), range)
+        }
+        let before = try Workbook(contentsOf: sourceURL, deferValidation: true, lazyModel: true)
+        let after = try Workbook(contentsOf: savedURL, deferValidation: true, lazyModel: true)
+        var readers: [String: (SheetRowReader, SheetRowReader)] = [:]
+        for cell in only where !written.contains(key(cell)) {
+            guard let sheet = cell["sheet"] as? String, let text = cell["ref"] as? String, let ref = CellReference(text),
+                  !clears.contains(where: { $0.0 == sheet.lowercased() && $0.1.contains(ref) }) else { continue }
+            let pair = try readers[sheet] ?? (before.rowReader(forSheetNamed: sheet), after.rowReader(forSheetNamed: sheet))
+            readers[sheet] = pair
+            let old = try pair.0.cell(ref), new = try pair.1.cell(ref)
+            guard (old?.value ?? .empty) == (new?.value ?? .empty), old?.formula == new?.formula else {
+                throw BridgeError("reopen", "nội dung ô \(ref.a1) bị đổi khi chỉ đổi định dạng")
+            }
         }
     }
 

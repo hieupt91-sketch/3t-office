@@ -13672,7 +13672,7 @@ export class SheetGridController {
     const current = item?.style?.numberFormat;
     const config = structuredClone(current || { category: "general" });
     if (["text", "date", "time"].includes(config.category)) return false;
-    let displayedDecimals = Number(config.decimals) || 0;
+    let displayedDecimals = Number(config.decimals ?? NumberFormatter.formatCodeDecimals(config.excelCode || config.customPattern)) || 0;
     if (config.category === "general") {
       const text = String(item?.val ?? "");
       const decimalPart = text.match(/[.,](\d+)(?:[eE][+-]?\d+)?$/)?.[1];
@@ -13682,6 +13682,16 @@ export class SheetGridController {
       config.negativeStyle = 0;
     }
     config.decimals = Math.max(0, Math.min(30, displayedDecimals + (direction > 0 ? 1 : -1)));
+    // Tệp nhập vào mang sẵn mã Excel và kiểu ODF gốc; bản lưu ưu tiên chúng nên phải đổi theo, nếu không lần lưu mất thay đổi.
+    delete config.odf;
+    if (config.excelCodeInferred) {
+      delete config.excelCode;
+      delete config.excelCodeInferred;
+    } else {
+      for (const key of ["excelCode", "code", "customPattern"]) {
+        if (config[key]) config[key] = NumberFormatter.formatCodeWithDecimals(config[key], config.decimals);
+      }
+    }
     return this.applyNumberFormat(config);
   }
 

@@ -55,6 +55,44 @@ def read(path):
     return package, cells, parts
 
 
+STYLES = "xl/styles.xml"
+
+
+def describe(root, index):
+    """Các thuộc tính định dạng cần kiểm của một chỉ số cellXfs."""
+    xf = root.find(f"{M}cellXfs")[int(index)]
+    font = root.find(f"{M}fonts")[int(xf.get("fontId", 0))]
+    fill = root.find(f"{M}fills")[int(xf.get("fillId", 0))].find(f"{M}patternFill/{M}fgColor")
+    codes = {n.get("numFmtId"): n.get("formatCode") for n in root.iter(f"{M}numFmt")}
+    number = xf.get("numFmtId", "0")
+    color = font.find(f"{M}color")
+    return {"bold": font.find(f"{M}b") is not None, "italic": font.find(f"{M}i") is not None,
+            "font": font.find(f"{M}name").get("val"), "size": float(font.find(f"{M}sz").get("val")),
+            "color": dict(color.attrib) if color is not None else None,
+            "fill": fill.get("rgb") if fill is not None else None, "code": codes.get(number, number)}
+
+
+def appended_only(before, after):
+    """Định dạng có sẵn trong styles.xml phải còn nguyên, đúng thứ tự; chỉ được nối thêm vào cuối."""
+    text = lambda node: ET.canonicalize(ET.tostring(node, encoding="unicode"))
+    old, new = ET.fromstring(before), ET.fromstring(after)
+    for node in old:
+        other = new.find(node.tag)
+        if other is None or [text(n) for n in node] != [text(n) for n in other][:len(node)]:
+            return False
+        if node.tag in {f"{M}{n}" for n in ("fonts", "fills", "borders", "cellXfs", "numFmts")} and int(other.get("count", len(other))) != len(other):
+            return False
+    return True
+
+
+def column_widths(package, part):
+    result = {}
+    for col in ET.fromstring(package.read(part)).iter(f"{M}col"):
+        for index in range(int(col.get("min")), min(int(col.get("max")), 200) + 1):
+            result[index] = dict(col.attrib, min="", max="")
+    return result
+
+
 def main():
     source, saved, expected = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
     before, old, _ = read(source)
@@ -71,9 +109,25 @@ def main():
             selected = any(v.get("tabSelected") in ("1", "true") for v in ET.fromstring(after.read(part)).iter(f"{M}sheetView"))
             if selected != (name == active):
                 problems.append(f"tabSelected sai ở {name}")
+    # "@widths": {"Trang!2": độ rộng ký tự}: đúng các cột này đổi độ rộng, cột khác và thuộc tính khác giữ nguyên.
+    widths = expected.pop("@widths", None)
+    if widths is not None:
+        for name, part in parts.items():
+            was, now = column_widths(before, part), column_widths(after, part)
+            for index in sorted(set(was) | set(now)):
+                want = widths.get(f"{name}!{index}")
+                if want is None and was.get(index) != now.get(index):
+                    problems.append(f"cột {name}!{index}: {was.get(index)} -> {now.get(index)}")
+                elif want is not None and abs(float(now[index].get("width", 0)) - want) > 0.01:
+                    problems.append(f"cột {name}!{index}: rộng {now[index].get('width')}, chờ {want}")
+    formatted = any("fmt" in want for want in expected.values())
+    if formatted and not appended_only(before.read(STYLES), after.read(STYLES)):
+        problems.append("định dạng có sẵn trong styles.xml bị đổi")
     if set(before.namelist()) - set(after.namelist()) - {"xl/calcChain.xml"}:
         problems.append("mất phần: " + ", ".join(set(before.namelist()) - set(after.namelist())))
     for name in before.namelist():
+        if formatted and name == STYLES:
+            continue
         if name in after.namelist() and name not in MAY_CHANGE and not name.startswith("xl/worksheets/sheet"):
             if before.read(name) != after.read(name):
                 problems.append(f"phần bị đổi: {name}")
@@ -83,6 +137,9 @@ def main():
         if active is not None:
             plain = strip
             strip = lambda data, plain=plain: plain(re.sub(rb'\s+tabSelected="[^"]*"', b"", data))
+        if widths is not None:
+            keep = strip
+            strip = lambda data, keep=keep: keep(re.sub(rb"<cols>.*?</cols>", b"", data, flags=re.S))
         if strip(before.read(part)) != strip(after.read(part)):
             problems.append(f"ngoài sheetData bị đổi: {part}")
     empty = (None, None, "0", "")
@@ -96,7 +153,12 @@ def main():
                 same = b[0] == want["v"] or (isinstance(b[0], float) and isinstance(want["v"], (int, float)) and abs(b[0] - want["v"]) < 1e-9)
                 if not same:
                     problems.append(f"{ref}: giá trị {b[0]!r}, chờ {want['v']!r}")
-            if "s" in want and b[2] != str(want["s"]):
+            if "fmt" in want:
+                was = describe(ET.fromstring(before.read(STYLES)), a[2])
+                now = describe(ET.fromstring(after.read(STYLES)), b[2])
+                if now != {**was, **want["fmt"]}:
+                    problems.append(f"{ref}: định dạng {now}, chờ {want['fmt']} trên nền {was}")
+            elif "s" in want and b[2] != str(want["s"]):
                 problems.append(f"{ref}: định dạng {b[2]}, chờ {want['s']}")
             elif "s" not in want and a[2] != b[2]:
                 problems.append(f"{ref}: định dạng đổi {a[2]} -> {b[2]}")

@@ -6249,7 +6249,8 @@ class VnOfficeApi:
         self._current_file_path = target_path
         self._record_disk_fingerprint(target_path)
         _open_perf_log("sheet_engine_save", (time.perf_counter() - started) * 1000, ok=True, route=saved["path"])
-        return {"status": "ok", "message": f"Đã lưu tại {target_path}", "path": target_path, "engine": True}
+        return {"status": "ok", "message": f"Đã lưu tại {target_path}", "path": target_path, "engine": True,
+                "styles": saved.get("styles") or []}
 
     def _save_document_in_place_impl(self, content, app_kind="writer", target_path=None, source_path=None):
         """Lưu nội dung trực tiếp vào tệp đích (Ctrl+S / Save-in-place),

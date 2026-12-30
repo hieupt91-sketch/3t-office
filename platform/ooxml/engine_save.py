@@ -8,8 +8,13 @@ gọi lưu bằng LibreOffice như cũ.
 
 from __future__ import annotations
 
+import copy
+import importlib.util
 import os
 import re
+import shutil
+import struct
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -22,6 +27,7 @@ MAX_CELLS = 200_000
 _WINDOW_GAP = 50
 _WINDOW_ROWS = 2000
 _REF = re.compile(r"^([A-Z]{1,3})([1-9][0-9]{0,6})$")
+_STYLES_PART = "xl/styles.xml"
 _ALWAYS_ALLOWED_PARTS = {
     "[Content_Types].xml", "xl/workbook.xml", "xl/_rels/workbook.xml.rels",
     "xl/sharedStrings.xml", "xl/calcChain.xml",
@@ -115,7 +121,8 @@ def _with_source_formulas(client: Any, source: str, recalculated: list[dict[str,
                 if not formula:
                     raise EngineSaveFallback("source_formula_missing")
                 result.append({"sheet": sheet, "ref": ref, "formula": formula,
-                               "cached": item.get("cached"), "cachedType": item.get("cachedType")})
+                               "cached": item.get("cached"), "cachedType": item.get("cachedType"),
+                               **({"styleIndex": item["styleIndex"]} if "styleIndex" in item else {})})
         return result
     finally:
         try:
@@ -160,30 +167,42 @@ def _set_attribute(tag: bytes, existing: re.Pattern[bytes], attribute: bytes) ->
     return tag[:end].rstrip() + attribute + tag[end:]
 
 
-def _active_sheet_changes(package: zipfile.ZipFile, active_sheet: str) -> dict[str, bytes]:
+def _sheet_parts(package: zipfile.ZipFile) -> list[tuple[str, str, str]]:
+    """(tên, trạng thái, phần) của mọi trang tính theo thứ tự trong sổ."""
+    targets = {rel.get("Id"): str(rel.get("Target") or "")
+               for rel in ElementTree.fromstring(package.read("xl/_rels/workbook.xml.rels"))}
+    result = []
+    for item in ElementTree.fromstring(package.read("xl/workbook.xml")).iter():
+        if item.tag.rpartition("}")[2] == "sheet":
+            target = targets.get(next((value for key, value in item.attrib.items() if key.endswith("}id")), None), "")
+            result.append((item.get("name"), item.get("state", "visible"),
+                           target.lstrip("/") if target.startswith("/") else "xl/" + target))
+    return result
+
+
+def _before_sheet_data(body: bytes) -> int:
+    """Khung nhìn và độ rộng cột luôn đứng trước sheetData, nên không phải dò cả trang tính lớn."""
+    data = re.search(rb"<(?:\w+:)?sheetData\b", body)
+    return data.start() if data else len(body)
+
+
+def _active_sheet_changes(package: zipfile.ZipFile, active_sheet: str, changes: dict[str, bytes]) -> dict[str, bytes]:
     """Các phần phải viết lại để tệp mở ra đúng ``active_sheet``; rỗng khi tệp đã đúng hoặc không chắc chắn."""
     workbook = package.read("xl/workbook.xml")
-    sheets = [item for item in ElementTree.fromstring(workbook).iter() if item.tag.rpartition("}")[2] == "sheet"]
-    names = [item.get("name") for item in sheets]
+    sheets = _sheet_parts(package)
+    names = [name for name, _state, _part in sheets]
     view = _WORKBOOK_VIEW.search(workbook)
     if active_sheet not in names or view is None:
         return {}
     index = names.index(active_sheet)
     current = re.search(rb"\sactiveTab\s*=\s*[\"'](\d+)", view.group(0))
-    if (int(current.group(1)) if current else 0) == index or sheets[index].get("state", "visible") != "visible":
+    if (int(current.group(1)) if current else 0) == index or sheets[index][1] != "visible":
         return {}
-    changes = {"xl/workbook.xml": workbook[:view.start()]
-               + _set_attribute(view.group(0), _ACTIVE_TAB, b' activeTab="%d"' % index) + workbook[view.end():]}
-    targets = {rel.get("Id"): str(rel.get("Target") or "")
-               for rel in ElementTree.fromstring(package.read("xl/_rels/workbook.xml.rels"))}
-    for position, item in enumerate(sheets):
-        relation = next((value for key, value in item.attrib.items() if key.endswith("}id")), None)
-        target = targets.get(relation, "")
-        part = target.lstrip("/") if target.startswith("/") else "xl/" + target
-        body = package.read(part)
-        # Khung nhìn luôn đứng trước sheetData, nên không phải dò cả trang tính lớn.
-        data = re.search(rb"<(?:\w+:)?sheetData\b", body)
-        match = _SHEET_VIEW.search(body, 0, data.start() if data else len(body))
+    result = {"xl/workbook.xml": workbook[:view.start()]
+              + _set_attribute(view.group(0), _ACTIVE_TAB, b' activeTab="%d"' % index) + workbook[view.end():]}
+    for position, (_name, _state, part) in enumerate(sheets):
+        body = changes.get(part) or package.read(part)
+        match = _SHEET_VIEW.search(body, 0, _before_sheet_data(body))
         if match is None:
             if position == index:
                 return {}  # không có khung nhìn để đánh dấu: giữ nguyên trang đang mở của tệp
@@ -191,57 +210,201 @@ def _active_sheet_changes(package: zipfile.ZipFile, active_sheet: str) -> dict[s
         tag = (_set_attribute(match.group(0), _TAB_SELECTED, b' tabSelected="1"') if position == index
                else _TAB_SELECTED.sub(b"", match.group(0)))
         if tag != match.group(0):
-            changes[part] = body[:match.start()] + tag + body[match.end():]
-    return changes
+            result[part] = body[:match.start()] + tag + body[match.end():]
+    return result
 
 
-def _apply_active_sheet(target: str, active_sheet: Any) -> None:
-    """Ghi trang tính đang mở vào tệp tạm. Chỉ là tiện ích: không làm được thì tệp vẫn giữ trang mở cũ."""
-    if not isinstance(active_sheet, str) or not active_sheet:
-        return
+def _with_column_widths(body: bytes, widths: dict[int, float]) -> bytes:
+    """Đặt độ rộng (đơn vị ký tự của Excel) cho vài cột; kiểu, ẩn, nhóm và các cột khác giữ nguyên."""
+    end = _before_sheet_data(body)
+    head = body[:end]
+    if re.search(rb"<\w+:worksheet\b", head) or b"<!--" in head:
+        raise EngineSaveFallback("columns_prefix")
+    block = re.search(rb"<cols\s*>(.*?)</cols\s*>", head, re.S)
+    if block is None and re.search(rb"<cols\b", head):
+        raise EngineSaveFallback("columns_shape")
+    columns: list[tuple[int, int, dict[str, str]]] = []
+    if block:
+        for item in ElementTree.fromstring(b"<cols>" + block.group(1) + b"</cols>"):
+            if any("}" in key for key in item.attrib) or len(item):
+                raise EngineSaveFallback("columns_shape")
+            columns.append((int(item.get("min")), int(item.get("max")), dict(item.attrib)))
+    for column, width in widths.items():
+        rest: list[tuple[int, int, dict[str, str]]] = []
+        attributes: dict[str, str] = {}
+        for first, last, item in columns:
+            if not first <= column <= last:
+                rest.append((first, last, item))
+                continue
+            attributes = dict(item)
+            if first < column:
+                rest.append((first, column - 1, item))
+            if column < last:
+                rest.append((column + 1, last, item))
+        attributes.pop("bestFit", None)
+        attributes.update(width=f"{width:.8g}", customWidth="1")
+        columns = sorted(rest + [(column, column, attributes)], key=lambda item: item[0])
+    markup = "<cols>" + "".join(
+        "<col " + " ".join(f'{key}="{value}"' for key, value in {**item, "min": first, "max": last}.items()) + "/>"
+        for first, last, item in columns) + "</cols>"
+    start, stop = block.span() if block else (end, end)
+    return body[:start] + markup.encode("ascii") + body[stop:]
+
+
+def _column_changes(package: zipfile.ZipFile, columns: Any) -> dict[str, bytes]:
+    if not columns:
+        return {}
+    if not isinstance(columns, list) or len(columns) > MAX_CELLS:
+        raise EngineSaveFallback("delta_invalid")
+    digit = _load_styles_module().default_digit_width(package.read(_STYLES_PART))
+    by_sheet: dict[str, dict[int, float]] = {}
+    for item in columns:
+        name, pixels = str(item.get("col") or ""), item.get("px")
+        if not re.fullmatch(r"[A-Z]{1,3}", name) or not isinstance(pixels, (int, float)) or not 0 < pixels <= 2000:
+            raise EngineSaveFallback("delta_invalid")
+        # Excel cắt xuống 1/256 ký tự; cộng nửa bước để tính ngược lại ra đúng số điểm ảnh.
+        by_sheet.setdefault(str(item.get("sheet")), {})[_column_number(name)] = round(pixels / digit * 256) / 256
+    parts = {name: part for name, _state, part in _sheet_parts(package)}
+    if not by_sheet.keys() <= parts.keys():
+        raise EngineSaveFallback("columns_sheet")
+    return {parts[name]: _with_column_widths(package.read(parts[name]), widths) for name, widths in by_sheet.items()}
+
+
+def _finish_package(target: str, active_sheet: Any, columns: Any) -> None:
+    """Ghi độ rộng cột và trang tính đang mở vào tệp tạm. Trang đang mở chỉ là tiện ích: không làm được thì tệp vẫn
+    giữ trang mở cũ; độ rộng cột thì bắt buộc, không ghi được phải lưu bằng LibreOffice."""
     rewritten = f"{target}.tab"
     try:
         with zipfile.ZipFile(target) as before:
-            changes = _active_sheet_changes(before, active_sheet)
-            if not changes:
-                return
-            for body in changes.values():
-                ElementTree.fromstring(body)
-            with zipfile.ZipFile(rewritten, "w", compression=zipfile.ZIP_DEFLATED) as after:
-                for item in before.infolist():
-                    info = zipfile.ZipInfo(item.filename, item.date_time)
-                    info.compress_type = item.compress_type
-                    info.external_attr = item.external_attr
-                    after.writestr(info, changes.get(item.filename) or before.read(item))
+            changes = _column_changes(before, columns)
+            if isinstance(active_sheet, str) and active_sheet:
+                try:
+                    changes |= _active_sheet_changes(before, active_sheet, changes)
+                except Exception:
+                    pass
+        if not changes:
+            return
+        for body in changes.values():
+            ElementTree.fromstring(body)
+        _replace_parts(target, rewritten, changes)
         os.replace(rewritten, target)
-    except Exception:
+    except Exception as exc:
         try:
             os.remove(rewritten)
         except OSError:
             pass
+        if columns:
+            raise exc if isinstance(exc, EngineSaveFallback) else EngineSaveFallback(f"columns:{type(exc).__name__}") from exc
+
+
+def _replace_parts(source: str, target: str, changes: dict[str, bytes]) -> None:
+    """Chép gói ZIP, thay vài phần. Phần không đổi được chép nguyên dữ liệu đã nén nên tệp lớn không phải nén lại."""
+    with open(source, "rb") as raw, zipfile.ZipFile(source) as before, \
+            zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as after:
+        for item in before.infolist():
+            if item.filename in changes:
+                info = zipfile.ZipInfo(item.filename, item.date_time)
+                info.compress_type, info.external_attr = zipfile.ZIP_DEFLATED, item.external_attr
+                after.writestr(info, changes[item.filename])
+                continue
+            raw.seek(item.header_offset)
+            header = raw.read(30)
+            if header[:4] != b"PK\x03\x04" or item.flag_bits & 1:
+                raise ValueError("mục ZIP lạ")
+            raw.seek(item.header_offset + 30 + sum(struct.unpack("<HH", header[26:30])))
+            info = copy.copy(item)
+            info.flag_bits &= ~8  # kích thước đã biết, ghi thẳng vào đầu mục
+            info.extra = b""
+            info.header_offset = after.fp.tell()
+            after.fp.write(info.FileHeader(False))
+            remaining = item.compress_size
+            while remaining:
+                block = raw.read(min(remaining, 1 << 20))
+                if not block:
+                    raise ValueError("mục ZIP bị cụt")
+                after.fp.write(block)
+                remaining -= len(block)
+            after.filelist.append(info)
+            after.NameToInfo[info.filename] = info
+            after.start_dir = after.fp.tell()
+            after._didModify = True
+
+
+def _load_styles_module() -> Any:
+    spec = importlib.util.spec_from_file_location("vno_ooxml_engine_styles", Path(__file__).with_name("engine_styles.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _source_with_formats(source: str, directory: str, formats: Any) -> tuple[str, bytes | None, list[int]]:
+    """Tệp gốc đã thêm các định dạng mới vào cuối ``styles.xml``; trả thêm chỉ số của từng định dạng."""
+    if not formats:
+        return source, None, []
+    if not isinstance(formats, list) or not all(isinstance(item, dict) for item in formats):
+        raise EngineSaveFallback("delta_invalid")
+    module = _load_styles_module()
+    try:
+        with zipfile.ZipFile(source) as package:
+            styles, indexes = module.add_cell_formats(package.read(_STYLES_PART), formats)
+        prepared = os.path.join(directory, "source.xlsx")
+        _replace_parts(source, prepared, {_STYLES_PART: styles})
+    except Exception as exc:
+        raise EngineSaveFallback(f"styles:{exc}" if isinstance(exc, module.StyleError) else f"styles:{type(exc).__name__}") from exc
+    return prepared, styles, indexes
+
+
+def _with_style_indexes(items: list[dict[str, Any]], indexes: list[int]) -> list[dict[str, Any]]:
+    result = []
+    for item in items:
+        if "format" in item:
+            position = item["format"]
+            if not isinstance(position, int) or not 0 <= position < len(indexes):
+                raise EngineSaveFallback("delta_invalid")
+            item = {**{key: value for key, value in item.items() if key != "format"}, "styleIndex": indexes[position]}
+        result.append(item)
+    return result
 
 
 def save_cells(client: Any, *, source: str, target: str, delta: Any) -> dict[str, Any]:
-    """Ghi ``delta`` vào ``target`` (tệp tạm, khác ``source``). Trả ``{"path", "changedParts"}``."""
+    """Ghi ``delta`` vào ``target`` (tệp tạm, khác ``source``). Trả ``{"path", "changedParts"}``, thêm ``"styles"``
+    (chỉ số định dạng trong tệp của từng mục ``delta["formats"]``) khi có định dạng mới."""
     cells, recalculated, cleared = _check_delta(delta)
-    if not (cells or recalculated or cleared):
+    columns = delta.get("columns")
+    if not (cells or recalculated or cleared or columns):
         raise EngineSaveFallback("nothing_changed")
-    try:
-        engine_cells = cells + _with_source_formulas(client, source, recalculated)
-        response = client.request("xlsx.save", {
-            "source_document_path": source, "target_path": target,
-            "delta": {"cells": engine_cells, "cleared_cells": cleared, "structural_ops": []},
-        }, timeout=SAVE_TIMEOUT)
-    except EngineSaveFallback:
-        raise
-    except Exception as exc:
-        raise EngineSaveFallback(f"engine_error:{type(exc).__name__}") from exc
+    if not (cells or recalculated or cleared):
+        shutil.copyfile(source, target)
+        _finish_package(target, delta.get("activeSheet"), columns)
+        _verify_package(source, target, [])
+        return {"path": "patch", "changedParts": []}
+    with tempfile.TemporaryDirectory(prefix="vnoffice_styles_") as directory:
+        prepared, styles, indexes = _source_with_formats(source, directory, delta.get("formats"))
+        cells, recalculated = _with_style_indexes(cells, indexes), _with_style_indexes(recalculated, indexes)
+        style_only = sum(1 for item in cells if item.get("styleOnly"))
+        try:
+            engine_cells = cells + _with_source_formulas(client, source, recalculated)
+            response = client.request("xlsx.save", {
+                "source_document_path": prepared, "target_path": target,
+                "delta": {"cells": engine_cells, "cleared_cells": cleared, "structural_ops": []},
+            }, timeout=SAVE_TIMEOUT)
+        except EngineSaveFallback:
+            raise
+        except Exception as exc:
+            raise EngineSaveFallback(f"engine_error:{type(exc).__name__}") from exc
     if response.get("ok") is not True or not Path(target).is_file():
         raise EngineSaveFallback(f"engine_refused:{response.get('code') or 'unknown'}")
+    if style_only and response.get("styleOnly") != style_only:
+        # Engine bản cũ không biết "chỉ đổi định dạng" và sẽ xóa nội dung ô: không bao giờ nhận tệp đó.
+        raise EngineSaveFallback("engine_too_old")
     changed_parts = [str(part) for part in response.get("changedParts") or []]
-    _apply_active_sheet(target, delta.get("activeSheet"))
+    _finish_package(target, delta.get("activeSheet"), columns)
     _verify_package(source, target, changed_parts)
+    if styles is not None:
+        with zipfile.ZipFile(target) as package:
+            if package.read(_STYLES_PART) != styles:
+                raise EngineSaveFallback("verify_styles")
     # Đường DOM bung công thức mảng thành công thức thường khi ghi vào ô đầu mảng: không để điều đó tới tệp của người dùng.
     if response.get("path") != "patch" and _has_group_formula(source, changed_parts):
         raise EngineSaveFallback("array_formula")
-    return {"path": response.get("path"), "changedParts": changed_parts}
+    return {"path": response.get("path"), "changedParts": changed_parts, **({"styles": indexes} if indexes else {})}
