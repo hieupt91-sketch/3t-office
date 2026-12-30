@@ -25494,10 +25494,13 @@ def _restore_edited_writer_textboxes(converted_xml: str, original_xml: str, sour
     def squash(xml: str) -> str:
         return re.sub(r"\s+", "", _unescape_xml("".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t\s*>", xml))))
 
-    def outer_run(xml: str, position: int) -> tuple[int, int] | None:
-        return next(
-            ((start, end) for start, end in _xml_element_ranges(xml, "w:r") if start <= position < end), None
-        )
+    def outer_drawing(xml: str, position: int) -> tuple[int, int] | None:
+        # Chỉ phần hình, không lấy cả run: LibreOffice hay để hình chung run với chữ đứng cạnh.
+        for tag in ("mc:AlternateContent", "w:drawing"):
+            for start, end in _xml_element_ranges(xml, tag):
+                if start <= position < end:
+                    return start, end
+        return None
 
     source_anchors = list(re.finditer(r"<wp:anchor\b[\s\S]*?</wp:anchor\s*>", original_xml, re.IGNORECASE))
     box_re = re.compile(
@@ -25510,29 +25513,30 @@ def _restore_edited_writer_textboxes(converted_xml: str, original_xml: str, sour
             continue
         used.add(index)
         text = re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", box.group(3))))
-        source_range = outer_run(original_xml, source_anchors[index].start())
+        source_range = outer_drawing(original_xml, source_anchors[index].start())
         if not text or not source_range:
             continue
-        source_run = original_xml[source_range[0]:source_range[1]]
-        if "<wpg:wgp" in source_run or re.search(r"\br:(?:embed|link|id|pict)=", source_run):
+        source_box = original_xml[source_range[0]:source_range[1]]
+        if "<wpg:wgp" in source_box or re.search(r"\br:(?:embed|link|id|pict)=", source_box):
             continue
-        content_ranges = _xml_element_ranges(source_run, "w:txbxContent")
-        if not content_ranges or len(re.findall(r"<wps:txbx\b", source_run)) > 1:
+        content_ranges = _xml_element_ranges(source_box, "w:txbxContent")
+        if not content_ranges or len(re.findall(r"<wps:txbx\b", source_box)) > 1:
             continue
         converted_range = None
         for match in _WRITER_ANCHOR_RE.finditer(converted_xml):
             if _writer_anchor_has_textbox(match.group(0)) and squash(match.group(0)) == text:
-                converted_range = outer_run(converted_xml, match.start())
+                converted_range = outer_drawing(converted_xml, match.start())
                 break
         if not converted_range:
             continue
-        converted_run = converted_xml[converted_range[0]:converted_range[1]]
-        content = re.search(r"<w:txbxContent\b[^>]*>([\s\S]*?)</w:txbxContent\s*>", converted_run, re.IGNORECASE)
+        converted_box = converted_xml[converted_range[0]:converted_range[1]]
+        content = re.search(r"<w:txbxContent\b[^>]*>([\s\S]*?)</w:txbxContent\s*>", converted_box, re.IGNORECASE)
         if not content:
             continue
-        restored = source_run
+        restored = source_box
         for start, end in reversed(content_ranges):
             restored = f"{restored[:start]}<w:txbxContent>{content.group(1)}</w:txbxContent>{restored[end:]}"
+        restored = f"<w:r>{restored}</w:r>"
 
         # Đoạn chứa hộp là đoạn <p> đầu tiên đứng sau (các) hộp chữ trong HTML xuất.
         rest = source_html[box.end():]
@@ -25551,7 +25555,7 @@ def _restore_edited_writer_textboxes(converted_xml: str, original_xml: str, sour
         if placeholder:
             for match in _WRITER_ANCHOR_RE.finditer(result):
                 if _writer_anchor_name(match.group(0)) == placeholder.group(1) and "<pic:pic" in match.group(0):
-                    stale = outer_run(result, match.start())
+                    stale = outer_drawing(result, match.start())
                     if stale:
                         result = result[:stale[0]] + result[stale[1]:]
                     break
@@ -25564,7 +25568,7 @@ def _restore_edited_writer_textboxes(converted_xml: str, original_xml: str, sour
                         target = start
                         break
         if target is None:
-            converted_xml = result.replace("\x1d", restored)
+            converted_xml = result.replace("\x1d", f"</w:r>{restored}<w:r>")
             continue
         head = re.match(
             r"<w:p\b[^>]*>\s*(?:<w:pPr\b[^>]*/>|<w:pPr\b[^>]*>[\s\S]*?</w:pPr\s*>)?", result[target:], re.IGNORECASE
@@ -27235,11 +27239,24 @@ def postprocess_writer_docx(
             ]
             native_xml = original_xml
             mapped_count = 0
+            converted_texts = {
+                _writer_flow_text(converted_xml[start:end]) for start, end in _document_paragraph_ranges(converted_xml)
+            }
+            # Đường tắt này trả về tệp gốc chỉ thay chữ trong hộp. Chỉ dùng khi mọi đoạn thường còn nguyên và mọi chỗ
+            # sửa đều nằm trong hộp, nếu không các sửa đổi khác bị bỏ mất.
+            body_unchanged = all(
+                _writer_flow_text(original_xml[start:end]) in converted_texts for start, end in source_flow
+            )
             for edited_text in edited_texts:
                 candidates = []
+                box_ranges = _xml_element_ranges(native_xml, "w:txbxContent")
                 for match in re.finditer(r"(<w:t\b[^>]*>)([\s\S]*?)(</w:t\s*>)", native_xml, re.IGNORECASE):
                     source_text = _unescape_xml(match.group(2))
-                    if len(source_text) >= 4 and edited_text.endswith(source_text):
+                    if (len(source_text) >= 4 and edited_text.endswith(source_text)
+                            and any(start <= match.start() < end for start, end in box_ranges)
+                            and _paragraph_plain_text(native_xml[
+                                max(native_xml.rfind("<w:p>", 0, match.start()), native_xml.rfind("<w:p ", 0, match.start())):
+                                native_xml.find("</w:p>", match.end())]).strip() == source_text.strip()):
                         candidates.append((len(source_text), match))
                 if not candidates:
                     continue
@@ -27249,7 +27266,7 @@ def postprocess_writer_docx(
                     + native_xml[match.end(2):]
                 )
                 mapped_count += 1
-            if mapped_count:
+            if mapped_count and mapped_count == len(edited_texts) and body_unchanged:
                 return patch_ooxml_zip(
                     source_docx, {"word/document.xml": native_xml.encode("utf-8")},
                 )

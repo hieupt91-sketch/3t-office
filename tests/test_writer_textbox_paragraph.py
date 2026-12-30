@@ -33,6 +33,37 @@ class TextBoxParagraphTests(unittest.TestCase):
         self.assertIn("mới", second)
         self.assertNotIn("cũ", second)
 
+    def test_text_sharing_a_run_with_the_edited_box_stays(self):
+        original = f"<w:body><w:p>{box('cũ', 'Hop 1')}<w:r><w:t>Đoạn đầu</w:t></w:r></w:p></w:body>"
+        shared = box("mới", "Frame1", "FFFFFF").replace("</w:drawing></w:r>", "</w:drawing><w:t>Đoạn </w:t></w:r>")
+        converted = "<w:body>" + para("đầu", "vno-untouched-1", shared) + "</w:body>"
+        html = ('<div data-vno-float-export="textbox" data-vno-source-anchor="0" style="S;"><p id="vno-edited-0">mới</p></div>'
+                '<p id="vno-untouched-1">Đoạn đầu</p>')
+        out = patcher._restore_edited_writer_textboxes(converted, original, html)
+        self.assertEqual(patcher._writer_flow_text(out), "Đoạn đầu")
+        self.assertEqual((out.count("mới"), out.count("<w:r>"), out.count("</w:r>")), (1, 4, 4))
+
+    def test_edit_outside_boxes_never_takes_the_box_only_shortcut(self):
+        # Từ năm ảnh neo trở lên trong tài liệu ngắn thì có đường tắt trả về tệp gốc.
+        boxes = "".join(f'<w:p><w:r><w:drawing><wp:anchor><wp:docPr id="{n + 1}" name="Ảnh {n}"/><pic:pic/></wp:anchor></w:drawing></w:r>'
+                        f"<w:r><w:t>Đoạn {n}</w:t></w:r></w:p>" for n in range(5))
+        tail = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Số 7.0 </w:t></w:r><w:r><w:t>hết.{}</w:t></w:r></w:p>"
+
+        def package(body):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                archive.writestr("word/document.xml", f"<w:document><w:body>{body}</w:body></w:document>")
+                archive.writestr("word/_rels/document.xml.rels", "<Relationships></Relationships>")
+                archive.writestr("[Content_Types].xml", "<Types></Types>")
+            return data.getvalue()
+
+        mark = '<w:p><w:bookmarkStart w:id="9" w:name="vno-edited-9"/>'
+        saved = patcher.postprocess_writer_docx(
+            package(boxes + tail.format("SỬA").replace("<w:p>", mark, 1)), source_docx=package(boxes + tail.format("SỬA")))
+        with zipfile.ZipFile(io.BytesIO(saved)) as archive:
+            text = patcher._writer_flow_text(archive.read("word/document.xml").decode())
+        self.assertEqual(text.count("Số 7.0"), 1)
+
     def test_paragraph_style_is_noted_around_a_box(self):
         xml = (f'<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Than"/></w:pPr>{box("hộp", "Hop")}'
                '<w:r><w:t>Đoạn văn</w:t></w:r></w:p></w:body></w:document>')
