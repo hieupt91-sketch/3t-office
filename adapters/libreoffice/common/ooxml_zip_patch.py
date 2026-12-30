@@ -26089,6 +26089,22 @@ def _restore_mid_document_sections(
     original_sections = _extract_all_docx_sections(original_xml)
     if not original_sections:
         return converted_xml, next_rid
+    # Bản chuyển đổi đã có đủ ngắt mục (phần dựng từ HTML gắn đúng chỗ): dấu ngắt trang còn lại là của người dùng.
+    if len(re.findall(r"<w:pPr\b(?:(?!</w:pPr)[\s\S])*?<w:sectPr\b", converted_xml, re.IGNORECASE)) >= len(original_sections):
+        return converted_xml, next_rid
+
+    # Ngắt trang thủ công trong tệp gốc: đoạn mang w:br, hoặc đoạn đứng ngay trước đoạn có w:pageBreakBefore. Suy theo
+    # thứ tự mà không loại các chỗ này thì ngắt mục rơi vào chỗ ngắt trang, sinh thêm một mục và một trang.
+    manual_break_texts: set[str] = set()
+    previous_text = ""
+    for match in re.finditer(r"<w:p\b(?![^>]*/>)[^>]*>[\s\S]*?</w:p\s*>", original_xml, re.IGNORECASE):
+        source_paragraph = match.group(0)
+        source_text = _paragraph_plain_text(source_paragraph)
+        if source_text and re.search(r'<w:br\b[^>]*w:type=["\']page["\']', source_paragraph, re.IGNORECASE):
+            manual_break_texts.add(source_text)
+        if previous_text and re.search(r"<w:pageBreakBefore\b(?![^>]*w:val=[\"'](?:0|false|off)[\"'])", source_paragraph, re.IGNORECASE):
+            manual_break_texts.add(previous_text)
+        previous_text = source_text
 
     # Build a map from preceding paragraph text -> section info
     # The section break in original is on a paragraph; the preceding paragraph
@@ -26152,6 +26168,8 @@ def _restore_mid_document_sections(
                 match_type = "prev_text"
 
         # Fallback: ordinal matching (nth page break -> nth section)
+        if matched_section is None and pb['para']['text'] in manual_break_texts:
+            continue
         if matched_section is None:
             # Count how many page breaks we've processed so far
             processed = len([r for r in replacements_list if r[0] < pb['para']['start']])
