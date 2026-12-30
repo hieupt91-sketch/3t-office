@@ -150,7 +150,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "macOS" ]]; then brew install --cask libreoffice; else choco install libreoffice-fresh -y --no-progress; fi
-          python -m pip install --quiet -r requirements.txt openpyxl pillow python-pptx
+          python -m pip install --quiet -r requirements.txt openpyxl pillow python-pptx python-docx
           npm install --no-save --no-package-lock playwright
           npx playwright install chromium
           ls -la "$VNOFFICE_SOFFICE_PATH"
@@ -187,6 +187,12 @@ jobs:
         shell: bash
         env: { PYTHON: python }
         run: node scripts/ooxml-e2e/slides-save.mjs 201 12
+      - name: Sửa và lưu DOCX ngẫu nhiên ba lần liền
+        timeout-minutes: 12
+        if: success() || failure()
+        shell: bash
+        env: { PYTHON: python }
+        run: node scripts/ooxml-e2e/writer-save.mjs 301 12
 
   app-windows:
     needs: engine-windows

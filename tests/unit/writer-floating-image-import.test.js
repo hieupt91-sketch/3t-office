@@ -580,5 +580,38 @@ export async function runWriterFloatingImageImportTests() {
     check(open('<wp:wrapSquare wrapText="bothSides"/>') === html, "Text must keep flowing around a square-wrapped picture");
   });
 
+  test("Spaces around an inline picture follow the source, not LibreOffice's line breaks", () => {
+    const open = (left, right, html) => new WriterAdapter(null)._preserveImportedFloatingFrames(
+      `<p>${html}</p>`,
+      `<w:body><w:p><w:r><w:t>nước 8.1${left}</w:t></w:r><w:r><w:drawing><wp:inline><a:x/></wp:inline></w:drawing></w:r><w:r><w:t>${right}thẩm ty</w:t></w:r></w:p></w:body>`,
+      { margins: { left: 30, top: 20 } }).replace(/<img[^>]*>/, "[]").replace(/<[^>]+>/g, "");
+    const image = '<img src="x" name="Picture 1" align="bottom" width="9" height="9">';
+    const cases = [
+      ["", "", `nước 8.1\n${image}\nthẩm ty`],
+      ["  ", "", `nước 8.1  \n${image}\nthẩm ty`],
+      ["", " ", `nước 8.1\n${image}\nthẩm ty`],
+      ["  ", "", `<b>nước 8.1 \n</b>\n${image}\nthẩm ty`]
+    ];
+    for (const [left, right, html] of cases) {
+      const out = open(left, right, html);
+      check(out === `nước 8.1${left}[]${right}thẩm ty`, `Wrong spaces: ${JSON.stringify([left, right, out])}`);
+    }
+  });
+
+  test("Text box anchored to a margin keeps its own background picture and anchor", () => {
+    const xml = '<w:body><w:p><w:r><w:t>số </w:t></w:r><wp:anchor><wp:positionH relativeFrom="margin"><wp:posOffset>1080000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>540000</wp:posOffset></wp:positionV><wp:extent cx="1440000" cy="540000"/><wp:wrapNone/><wp:docPr id="1" name="Hộp 1"/><wps:wsp><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>hộp</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></wp:anchor><w:r><w:t>đường</w:t></w:r></w:p></w:body>';
+    const html = '<p>số <span class="sd-abs-pos" style="position: absolute; top: 0.59in; left: 1.18in; width: 151px"><img src="g" name="Shape1" align="left" width="151" height="57">\n</span><span id="Frame1" style="position: absolute; top: 0in; left: 0in; width: 1.58in"><p>\n\thộp</p>\n</span>đường\n</p>';
+    const out = new WriterAdapter(null)._preserveImportedFloatingFrames(html, xml, { margins: { left: 30, top: 20 } });
+    const box = out.match(/<span data-vno-float="textbox"[^>]*>/)?.[0] || "";
+    check(/data-vno-source-anchor="0"/.test(box) && /style="position:absolute;left:3cm;top:1.5cm;width:4cm;/.test(box), `Box not at its anchor: ${box}`);
+  });
+
+  test("Tabs of imported paragraphs are written as tab characters, layout line breaks as spaces", () => {
+    const tab = '<span class="vno-tab-character" data-vno-tab-character="true" style="display:inline-block;width:40px">\t</span>';
+    const out = new WriterAdapter(null)._tabCharactersForExport(`<p data-vno-pfx="pst=-">Họ\ntên${tab}Phòng</p><p>không tab</p>`);
+    check(/<p[^>]*white-space:\s*pre-wrap[^>]*>Họ tên<span[^>]*>\t<\/span>Phòng<\/p>/.test(out), `Tab lost: ${out}`);
+    check(out.endsWith("<p>không tab</p>") && !out.includes("width:40px"), `Untouched parts changed: ${out}`);
+  });
+
   return results;
 }

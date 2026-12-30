@@ -25317,6 +25317,13 @@ def _restore_writer_page_breaks(converted_xml: str, source_xml: str) -> str:
     for i, (src_elem, conv_elem) in enumerate(zip(source_elements, converted_elements)):
         if src_elem['type'] != conv_elem['type'] or _flow_text(src_elem) != _flow_text(conv_elem):
             continue
+        # Hai đoạn trống trùng chỉ số chưa chắc là một: chữ trong hộp làm lệch chỉ số. Cần đoạn trước hoặc sau cũng khớp.
+        if not _flow_text(src_elem) and not any(
+            _flow_text(source_elements[i + step]) == _flow_text(converted_elements[i + step])
+            for step in (-1, 1)
+            if 0 <= i + step < min(len(source_elements), len(converted_elements))
+        ):
+            continue
         # W40b: chỉ ngắt trang THỦ CÔNG (br page / pageBreakBefore); sectPr không phải ngắt trang của chính đoạn đó
         # (d03/d23: đoạn mang sectPr nextPage/continuous bị gắn pageBreakBefore → 1 trang thành 2). Section đã được
         # W40 trả lại đúng thứ tự/kiểu nên Word tự xử lý ranh giới section.
@@ -25563,6 +25570,15 @@ def _restore_edited_writer_textboxes(converted_xml: str, original_xml: str, sour
             r"<w:p\b[^>]*>\s*(?:<w:pPr\b[^>]*/>|<w:pPr\b[^>]*>[\s\S]*?</w:pPr\s*>)?", result[target:], re.IGNORECASE
         )
         at = target + head.end()
+        # Giữ thứ tự các neo trong đoạn: lần lưu sau tìm hộp theo số thứ tự neo của tệp vừa lưu.
+        owner_start = next((start for start, end in _writer_body_paragraph_ranges(original_xml)
+                            if start <= source_range[0] < end), source_range[0])
+        before_box = len(_writer_outer_anchor_blocks(original_xml[owner_start:source_range[0]]))
+        target_end = next(end for start, end in _writer_body_paragraph_ranges(result) if start == target)
+        runs = [end for start, end in _xml_element_ranges(result[target:target_end], "w:r")
+                if _writer_outer_anchor_blocks(result[target + start:target + end])]
+        if before_box and runs:
+            at = target + runs[min(before_box, len(runs)) - 1]
         converted_xml = (result[:at] + restored + result[at:]).replace("\x1d", "")
     return converted_xml
 
@@ -25618,6 +25634,18 @@ def _relocate_passthrough_anchors(
             used_targets.add(0)
             last_target = 0
     pairs = sorted(expanded_pairs)
+    # Đoạn vừa sửa chữ không còn khớp chữ: giữa hai đoạn đã khớp, số đoạn đã sửa bằng số đoạn gốc còn lại thì ghép
+    # theo thứ tự, để ảnh neo ở đoạn đó không bị dồn về đầu tài liệu.
+    edited_targets = {index for index, paragraph in enumerate(converted) if "vno-edited-" in paragraph}
+    if edited_targets:
+        for (source_start, target_start), (source_end, target_end) in zip(
+            [(-1, -1), *pairs], [*pairs, (len(source), len(converted))]
+        ):
+            source_open = [i for i in range(source_start + 1, source_end) if _writer_flow_text(source[i])]
+            target_open = [i for i in range(target_start + 1, target_end) if target_flow_texts[i]]
+            if len(source_open) == len(target_open) and edited_targets.issuperset(target_open):
+                expanded_pairs.extend(zip(source_open, target_open))
+        pairs = sorted(expanded_pairs)
     source_to_target = dict(pairs)
 
     # An edited document no longer carries the document-wide pristine marker.
@@ -25886,6 +25914,21 @@ def _relocate_passthrough_anchors(
     # discard only surplus drawing-free breaks. Prefer LO artifacts without
     # section geometry so rebuilt source carriers retain their page setup.
     source_break_count = sum(_writer_has_page_break(paragraph) for paragraph in source)
+    # Đoạn ngắt trang riêng vừa được dựng lại, mà LibreOffice đã chuyển chỗ ngắt sang đoạn chữ ngay sau: bỏ chỗ ngắt
+    # thừa ở đoạn chữ đó, không xóa đoạn ngắt trang của tài liệu.
+    break_before = re.compile(r"<w:pageBreakBefore\b[^>]*/>", re.IGNORECASE)
+    after_break = {
+        _writer_flow_text(paragraph) for previous, paragraph in zip(source, source[1:])
+        if not _writer_flow_text(previous) and _writer_has_page_break(previous)
+        and _writer_flow_text(paragraph) and not _writer_has_page_break(paragraph)
+    }
+    if after_break:
+        result_ranges = _writer_body_paragraph_ranges(result)
+        for (previous_start, previous_end), (start, end) in reversed(list(zip(result_ranges, result_ranges[1:]))):
+            previous, paragraph = result[previous_start:previous_end], result[start:end]
+            if (_writer_flow_text(paragraph) in after_break and break_before.search(paragraph)
+                    and not _writer_flow_text(previous) and _writer_has_page_break(previous)):
+                result = result[:start] + break_before.sub("", paragraph, count=1) + result[end:]
     result_ranges = _writer_body_paragraph_ranges(result)
     result_break_count = sum(
         _writer_has_page_break(result[start:end]) for start, end in result_ranges
@@ -26600,6 +26643,8 @@ def _drop_starwriter_duplicate_pics(
         name for name in (_writer_anchor_name(anchor) for anchor in _writer_outer_anchor_blocks(xml))
         if name
     }
+    # Ảnh thường giữ tên riêng, LibreOffice chỉ đếm ShapeN trên các hình vẽ và hộp chữ.
+    source = [anchor for anchor in source if re.search(r"<wps:wsp\b|<wpg:wgp\b", anchor, re.IGNORECASE)] or source
     records = _relationship_records(rels_xml)
     ranges = _xml_element_ranges(xml, "wp:anchor")
     outer = [
@@ -29874,13 +29919,12 @@ def _writer_restore_source_toc(document_xml: str, source_xml: str) -> str:
     """
     if re.search(r"<w:instrText\b[^>]*>[^<]*\bTOC\b", document_xml):
         return document_xml
-    paragraph_re = re.compile(r"<w:p\b(?:[^>]*/>|[^>]*>[\s\S]*?</w:p\s*>)", re.IGNORECASE)
     type_re = re.compile(r'<w:fldChar\b[^>]*\bw:fldCharType="(begin|end)"')
     entries: list[str] = []
     closing = None
     depth = 0
-    for match in paragraph_re.finditer(source_xml):
-        paragraph = match.group(0)
+    for start, end in _writer_body_paragraph_ranges(source_xml):
+        paragraph = source_xml[start:end]
         if not entries and not re.search(r"<w:instrText\b[^>]*>\s*TOC\b[^<]*\\o\b", paragraph):
             continue
         if not entries and type_re.search(paragraph[:paragraph.index("<w:instrText")]) is None:
@@ -29901,8 +29945,10 @@ def _writer_restore_source_toc(document_xml: str, source_xml: str) -> str:
     if not entries or depth != 0 or any(re.search(r"\br:\w+=", entry) for entry in entries):
         return document_xml
 
-    paragraphs = list(paragraph_re.finditer(document_xml))
-    keys = [_paragraph_match_key(paragraph.group(0)) for paragraph in paragraphs]
+    paragraphs = _writer_body_paragraph_ranges(document_xml)
+    # LibreOffice gom hình nổi về đoạn đầu tài liệu, tức dòng đầu mục lục: so chữ không kể chữ trong hộp.
+    flow = [re.sub(r"<w:txbxContent\b[\s\S]*?</w:txbxContent\s*>", "", document_xml[start:end]) for start, end in paragraphs]
+    keys = [_paragraph_match_key(paragraph) for paragraph in flow]
     first_key, last_key = _paragraph_match_key(entries[0]), _paragraph_match_key(entries[-1])
     first = next((index for index, key in enumerate(keys) if key == first_key), None)
     if first is None:
@@ -29926,9 +29972,15 @@ def _writer_restore_source_toc(document_xml: str, source_xml: str) -> str:
     output: list[str] = []
     previous = 0
     for index in sorted(replacements):
-        output.append(document_xml[previous:paragraphs[index].start()])
-        output.append(replacements[index])
-        previous = paragraphs[index].end()
+        start, end = paragraphs[index]
+        # Hình nổi đang nằm nhờ ở dòng này thì giữ lại.
+        drawings = "".join(
+            run for run in (document_xml[start:end][a:b] for a, b in _xml_element_ranges(document_xml[start:end], "w:r"))
+            if "<wp:anchor" in run and "<w:txbxContent" not in run[:run.index("<wp:anchor")]
+        ) if "<wp:anchor" in document_xml[start:end] else ""
+        output.append(document_xml[previous:start])
+        output.append(re.sub(r"</w:p\s*>$", lambda close: drawings + close.group(0), replacements[index]) if drawings else replacements[index])
+        previous = end
     output.append(document_xml[previous:])
     return "".join(output)
 
@@ -34687,7 +34739,7 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
         return html_text
     document_xml = _run_fx_split_boxes(document_xml, _run_fx_xml_box_spans(document_xml))
 
-    queues: dict[str, list[tuple[list[tuple[int, int, str]], list[str]]]] = {}
+    queues: dict[str, list[tuple[list[tuple[int, int, str]], list[str], dict[tuple[int, int], str]]]] = {}
     for para in _run_fx_xml_paragraphs(document_xml):
         runs = _RUN_FX_RUN_RE.findall(para.group(0))
         texts = [_run_fx_run_text(run) for run in runs]
@@ -34706,8 +34758,8 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
                 else:
                     ranges.append((offset, offset + count, fx))
             offset += count
-        queues.setdefault(key, []).append((ranges, _run_fx_para_tokens(para.group(0))))
-    if not any(ranges or ptokens for lst in queues.values() for ranges, ptokens in lst):
+        queues.setdefault(key, []).append((ranges, _run_fx_para_tokens(para.group(0)), _run_fx_source_tabs(para.group(0))))
+    if not any(any(item) for lst in queues.values() for item in lst):
         return html_text
 
     html_text = _run_fx_split_boxes(html_text, _run_fx_html_box_spans(html_text))
@@ -34718,8 +34770,8 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
         queue = queues.get(key)
         if not queue:
             continue
-        ranges, ptokens = queue.pop(0)
-        if not ranges and not ptokens:
+        ranges, ptokens, tabs = queue.pop(0)
+        if not ranges and not ptokens and not tabs:
             continue
         new_open = html_text[open_start:inner_start]
         if ptokens:
@@ -34729,10 +34781,65 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
             new_open = f'<{tag}{clean_attrs} data-vno-pfx="{html.escape(";".join(all_tokens), quote=True)}">'
         out.append(html_text[last:open_start])
         out.append(new_open)
+        inner = _run_fx_place_tabs(inner, tabs)
         out.append(_run_fx_wrap_inner(inner, ranges) if ranges else inner)
         last = inner_end
     out.append(html_text[last:])
     return _run_fx_join_boxes("".join(out))
+
+
+WRITER_TAB_SPAN = '<span class="vno-tab-character" data-vno-tab-character="true">\t</span>'
+
+
+def _run_fx_source_tabs(para_xml: str) -> dict[tuple[int, int], str]:
+    """Khoảng trắng có Tab trong đoạn gốc: {(số chữ đứng trước, số lần xuống dòng ngay trước): " \\t "}."""
+    gaps: dict[tuple[int, int], str] = {}
+    offset = breaks = 0
+    for run in _RUN_FX_RUN_RE.findall(para_xml):
+        run = re.sub(r"<w:rPr>[\s\S]*?</w:rPr>", "", run)
+        for match in re.finditer(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t\s*>|<w:(tab|br)\b[^>]*>", run):
+            if match.group(2) == "br":
+                breaks += 1
+                continue
+            for char in "\t" if match.group(2) else html.unescape(match.group(1)):
+                if char.isspace():
+                    gaps[(offset, breaks)] = gaps.get((offset, breaks), "") + (" " if char != "\t" else char)
+                else:
+                    offset += 1
+                    breaks = 0
+    return {place: gap for place, gap in gaps.items() if "\t" in gap}
+
+
+def _run_fx_place_tabs(inner: str, gaps: dict[tuple[int, int], str]) -> str:
+    """Đặt lại Tab của tài liệu vào HTML: LibreOffice xuất Tab lẫn với tab thụt dòng nên trình duyệt gộp thành dấu cách."""
+    if not gaps:
+        return inner
+    pending = dict(gaps)
+    out: list[str] = []
+    offset = breaks = 0
+
+    def gap() -> str:
+        return pending.pop((offset, breaks), "").replace("\t", WRITER_TAB_SPAN)
+
+    # Dấu giữ chỗ của hộp chữ (\x1d) bị Python coi là khoảng trắng: để nguyên như một thẻ.
+    for token in re.split(rf"(<[^>]+>|{_RUN_FX_BOX_MARK})", inner):
+        if token.startswith(("<", _RUN_FX_BOX_MARK)):
+            if re.match(r"<br\b", token, re.IGNORECASE):
+                out.append(gap())
+                breaks += 1
+            out.append(token)
+            continue
+        for piece in re.findall(r"\s+|&(?:#\w+|\w+);|[^\s]", token):
+            if piece.isspace() or html.unescape(piece).isspace():
+                # Cả khoảng trắng ở vị trí này được thay một lần; phần còn lại của nó (nếu bị thẻ cắt đôi) thì bỏ.
+                out.append(gap() if (offset, breaks) in pending else "" if (offset, breaks) in gaps else piece)
+                continue
+            out.append(gap())
+            out.append(piece)
+            offset += len(_run_fx_nws(html.unescape(piece)))
+            breaks = 0
+    out.append(gap())
+    return "".join(out)
 
 
 def _run_fx_wrap_inner(inner: str, ranges: list[tuple[int, int, str]]) -> str:

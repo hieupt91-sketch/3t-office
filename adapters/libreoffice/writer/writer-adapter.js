@@ -440,6 +440,8 @@ const WRITER_BLOCK_DELTA_MAX_TEXT = 60000;
 // rong nghia cho chinh viec trang tri chinh ta. Do tren ban co dinh 62 trang: 8/9 delta bi
 // tu choi vi dung le nay.
 const WRITER_DELTA_UNWRAP_SELECTOR = '[class*="vno-spelling-"]';
+// Bề rộng và ký tự dẫn của Tab do màn hình tính ra (styleTabElement), không phải nội dung người dùng sửa.
+const TAB_LAYOUT_RE = /(<span\b[^>]*\bdata-vno-tab-character=["']true["'][^>]*?)\s+style="[^"]*"/gi;
 const WRITER_DELTA_DROP_SELECTOR = ".vno-page-auto-gap";
 
 export class WriterAdapter {
@@ -4929,6 +4931,7 @@ export class WriterAdapter {
 
   _untouchedParagraphFingerprint(html) {
     const normalized = String(html || "")
+      .replace(TAB_LAYOUT_RE, "$1")
       .replace(/<a\b[^>]*\bname=["']vno-untouched-\d+["'][^>]*>\s*<\/a>/gi, "")
       .replace(/\s+data-vno-(?:src-hash|src-props|untouched)=["'][^"']*["']/gi, "")
       .replace(/<span\b(?=[^>]*\bclass=["'][^"']*\bvno-spelling-(?:error|uncertain)\b[^"']*["'])[^>]*>([\s\S]*?)<\/span>/gi, "$1")
@@ -4944,6 +4947,7 @@ export class WriterAdapter {
 
   _editorDomFingerprint() {
     const normalized = this._stripAutoPageGaps(this.editorDom?.innerHTML || "")
+      .replace(TAB_LAYOUT_RE, "$1")
       .replace(/\s+data-vno-(?:src-hash|src-props|untouched)=["'][^"']*["']/gi, "")
       .replace(/\s+(?:aria-readonly|data-track-display)=["'][^"']*["']/gi, "")
       .replace(/<span\b(?=[^>]*\bclass=["'][^"']*\bvno-spelling-(?:error|uncertain)\b[^"']*["'])[^>]*>([\s\S]*?)<\/span>/gi, "$1")
@@ -8127,54 +8131,84 @@ export class WriterAdapter {
     const boxAnchorBySpan = new Map();
     const layoutGaps = []; // các đoạn HTML thay ngay lúc mở: khoảng trắng dàn trang và ảnh neo theo cột
     const boxAnchorByImage = new Map();
+    const imageAnchorBySpan = new Map();
     const pairedAnchors = new Set();
-    const dropFrames = (part) => decodeAttr(part.replace(/<span\b[^>]*\bid="Frame[^>]*>[\s\S]*?<\/p>\s*<\/span>/gi, "").replace(/<[^>]*>/g, "")).replace(/\s+/g, " ");
+    const floats = [];
+    const plainText = (part) => decodeAttr(part.replace(/<[^>]*>/g, ""));
+    // Chữ của tài liệu gốc, giữ nguyên số dấu cách; \uFFFC là chỗ có ảnh trong dòng.
     let flowTextCache = null;
     const flowText = () => {
       flowTextCache ??= [...String(ooxmlDocumentXml || "").replace(/<w:txbxContent\b[\s\S]*?<\/w:txbxContent>/gi, "")
-        .matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>|<\/w:p>|<w:(?:tab|br)\b/gi)].map((m) => (m[1] === undefined ? " " : decodeAttr(m[1]))).join("").replace(/\s+/g, " ");
+        .matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>|<\/w:p>|<w:(?:tab|br)\b|<wp:inline\b/gi)]
+        .map((m) => (m[1] !== undefined ? decodeAttr(m[1]) : /^<wp:inline/i.test(m[0]) ? "\uFFFC" : /^<w:tab/i.test(m[0]) ? "\t" : "\n")).join("");
       return flowTextCache;
     };
-    if (inlineImages.length && anchors.some((a) => a.boxText)) {
+    const loose = (text) => text.trim().split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+    // LibreOffice xuống dòng quanh hình ngay giữa từ ("h⏎[ảnh]⏎ết") hoặc thêm dòng mới sau dấu cách thật. So với chữ
+    // của tài liệu gốc để trả đúng số dấu cách hai bên hình.
+    let previousFloatEnd = 0;
+    const trimAround = (start, end, inline = false) => {
+      const before = src.slice(previousFloatEnd, start).match(/\s+$/)?.[0] || "";
+      const after = src.slice(end).match(/^\s+/)?.[0] || "";
+      const headHtml = src.slice(Math.max(src.lastIndexOf("<p", start), previousFloatEnd), start - before.length);
+      const head = plainText(headHtml);
+      const tail = plainText(src.slice(end + after.length).split(/<\/p>|<img\b|<span\b[^>]*\b(?:sd-abs-pos|id="Frame)/i, 1)[0]);
+      previousFloatEnd = end;
+      // Dòng mới có thể nằm trong thẻ chữ ngay trước hình: "8.1 ⏎</b></font>⏎[ảnh]".
+      const inner = headHtml.match(/(\s*\n\s*)((?:<\/\w+>)+)$/);
+      if (!(inner || (before + after).includes("\n")) || !head.trim() || !tail.trim()) return;
+      const gap = flowText().match(new RegExp(`${loose(head.trim().slice(-12))}( *)${inline ? "\\uFFFC( *)" : "()"}${loose(tail.trim().slice(0, 3))}`));
+      if (!gap) return;
+      const left = inner ? "" : " ".repeat(Math.max(0, gap[1].length - head.match(/\s*$/)[0].length));
+      const right = " ".repeat(Math.max(0, gap[2].length - tail.match(/^\s*/)[0].length));
+      if (inner) {
+        const innerEnd = start - before.length - inner[2].length;
+        layoutGaps.push({ start: innerEnd - inner[1].length, end: innerEnd, value: gap[1] });
+      }
+      if (before !== left) layoutGaps.push({ start: start - before.length, end: start, value: left });
+      if (after !== right) layoutGaps.push({ start: end, end: end + after.length, value: right });
+      previousFloatEnd = end + after.length;
+    };
+    if (anchors.some((a) => a.boxText)) {
       for (let sIdx = 0; sIdx < spans.length; sIdx++) {
         const sp = spans[sIdx];
-        if (!sp.isTextbox || matchedWspBySpan.has(sIdx) || /\bposition\s*:\s*absolute\b/i.test(sp.style)) continue;
+        if (!sp.isTextbox || matchedWspBySpan.has(sIdx)) continue;
+        // Neo theo cột: <img name="ShapeN"> trần rồi khung trôi trái. Neo theo lề/trang: ảnh nằm trong <span class="sd-abs-pos">
+        // rồi khung tuyệt đối ở (0,0).
         const imgInfo = inlineImages.find((item) => item.end <= sp.startPos && !src.slice(item.end, sp.startPos).trim());
-        if (!imgInfo) continue;
+        const imgSpanAt = !imgInfo && spans[sIdx - 1]?.isImage && !src.slice(spans[sIdx - 1].endPos, sp.startPos).trim()
+          && /^\s*<img\b[^>]*\bname="Shape\d+"[^>]*>\s*$/i.test(spans[sIdx - 1].inner) ? sIdx - 1 : -1;
+        if (!imgInfo && imgSpanAt < 0) continue;
         const text = normalizeText(sp.inner).replace(/\s+/g, "");
         const anchorAt = anchors.findIndex((a, index) => !pairedAnchors.has(index) && a.boxText && a.boxText === text);
         if (anchorAt < 0) continue;
         pairedAnchors.add(anchorAt);
         boxAnchorBySpan.set(sIdx, anchorAt);
-        boxAnchorByImage.set(imgInfo, anchorAt);
-        // LibreOffice xuống dòng sau ảnh nền ngay giữa từ ("Đ⏎oạn"): đó không phải dấu cách của tài liệu.
-        if (imgInfo.end < sp.startPos) layoutGaps.push({ start: imgInfo.end, end: sp.startPos, value: "" });
-        // Từ hộp thứ hai trở đi còn xuống dòng cả trước ảnh nền ("h⏎[ảnh]ết"): bỏ khi tài liệu gốc viết liền.
-        const gapStart = imgInfo.start - (src.slice(0, imgInfo.start).match(/\s+$/)?.[0].length || 0);
-        if (gapStart < imgInfo.start && src[gapStart] === "\n") {
-          const headAt = Math.max(src.lastIndexOf("<p", gapStart), spans[sIdx - 1]?.endPos <= gapStart ? spans[sIdx - 1].endPos : 0);
-          const head = dropFrames(src.slice(headAt, gapStart)).trimStart().slice(-12);
-          const tail = dropFrames(src.slice(sp.endPos).split(/<\/p>|<img\b/i, 1)[0]).slice(0, 3);
-          if (head && tail && flowText().includes(head + tail)) layoutGaps.push({ start: gapStart, end: imgInfo.start, value: "" });
-        }
+        const from = imgInfo ? imgInfo.start : spans[imgSpanAt].startPos;
+        const to = imgInfo ? imgInfo.end : spans[imgSpanAt].endPos;
+        if (imgInfo) boxAnchorByImage.set(imgInfo, anchorAt);
+        else imageAnchorBySpan.set(imgSpanAt, anchorAt);
+        if (to < sp.startPos) layoutGaps.push({ start: to, end: sp.startPos, value: "" });
+        floats.push([from, sp.endPos]);
       }
     }
     // Ảnh neo giữ nguyên tên gốc: ghép theo tên khi tên không trùng. Ghép theo thứ tự sẽ lệch khi có ảnh neo
     // được LibreOffice xuất thành <img align> trần.
     const anchorsByName = new Map();
     anchors.forEach((a, index) => { if (a.name) anchorsByName.set(a.name, anchorsByName.has(a.name) ? -1 : index); });
-    const imageAnchorBySpan = new Map();
     spans.forEach((sp, sIdx) => {
-      if (!sp.isImage) return;
+      if (!sp.isImage || imageAnchorBySpan.has(sIdx)) return;
       const at = anchorsByName.get(decodeAttr(sp.inner.match(/<img\b[^>]*\bname="([^"]*)"/i)?.[1]));
       if (!(at >= 0) || pairedAnchors.has(at) || anchors[at].sourceGroup) return;
       pairedAnchors.add(at);
       imageAnchorBySpan.set(sIdx, at);
+      floats.push([sp.startPos, sp.endPos]);
     });
     for (const bare of src.matchAll(/<img\b[^>]*\bname="([^"]*)"[^>]*>/gi)) {
       const at = anchorsByName.get(decodeAttr(bare[1]));
       if (!(at >= 0) || anchors[at].sourceGroup) continue;
       pairedAnchors.add(at);
+      if (!insideSpan(bare.index)) floats.push([bare.index, bare.index + bare[0].length]);
       // Ảnh nằm trên hoặc dưới chữ, vị trí theo cột: LibreOffice xuất <img align=left> không kèm vị trí, ảnh rơi về đầu đoạn.
       const meta = anchors[at];
       if (insideSpan(bare.index) || meta.wrap !== "wrapNone" || meta.leftCm == null || meta.topCm == null
@@ -8187,6 +8221,10 @@ export class WriterAdapter {
         value: `<span data-vno-float="image" data-vno-source-group="0" data-vno-left="${meta.leftCm}" data-vno-top="${meta.topCm}" data-vno-width="${meta.widthCm}" data-vno-height="${meta.heightCm}" data-vno-relative-h="${meta.relativeH}" data-vno-relative-v="${meta.relativeV}" data-vno-wrap="${meta.wrap}" data-vno-behind="${meta.behindDoc ? "1" : "0"}" style="position:absolute;left:${meta.leftCm}cm;top:${top}cm;width:${meta.widthCm}cm;height:${meta.heightCm}cm;z-index:${meta.behindDoc ? 0 : 1};">${picture}</span>`
       });
     }
+    for (const image of src.matchAll(/<img\b[^>]*\bname="(?!Shape\d)([^"]*)"[^>]*>/gi)) {
+      if (!insideSpan(image.index) && !anchorsByName.has(decodeAttr(image[1]))) floats.push([image.index, image.index + image[0].length, true]);
+    }
+    floats.sort((a, b) => a[0] - b[0]).forEach((range) => trimAround(...range));
     const nextAnchorIndex = () => {
       while (pairedAnchors.has(anchorIndex)) anchorIndex++;
       return anchorIndex++;
@@ -8247,7 +8285,7 @@ export class WriterAdapter {
           ? `position:absolute;left:${canvasLeft}cm;top:${canvasTop}cm;`
           : `position:absolute;left:${displayLeft}cm;top:${displayTop}cm;`;
 
-      const spanHtml = `<span data-vno-float="image" data-vno-source-group="${meta.sourceGroup ? "1" : "0"}" data-vno-left="${left}" data-vno-top="${top}" data-vno-width="${width}" data-vno-height="${height}" data-vno-relative-h="${meta.relativeH}" data-vno-relative-v="${meta.relativeV}" data-vno-wrap="${meta.wrap}" data-vno-behind="${meta.behindDoc ? "1" : "0"}"${isRepeatedPageWatermark ? ' data-vno-imported-watermark="1"' : ""}${isPageImage ? ' data-vno-page-image="1"' : ""} style="${canvasGeometry}${width ? `width:${width}cm;` : ""}${height ? `height:${height}cm;` : ""}${meta.behindDoc ? "z-index:0;" : "z-index:1;"}${cleanedStyle}">${inner}</span>`;
+      const spanHtml = `<span data-vno-float="image" data-vno-source-group="${meta.sourceGroup ? "1" : "0"}" data-vno-left="${left}" data-vno-top="${top}" data-vno-width="${width}" data-vno-height="${height}" data-vno-relative-h="${meta.relativeH}" data-vno-relative-v="${meta.relativeV}" data-vno-wrap="${meta.wrap}" data-vno-behind="${meta.behindDoc ? "1" : "0"}"${isRepeatedPageWatermark ? ' data-vno-imported-watermark="1"' : ""}${isPageImage ? ' data-vno-page-image="1"' : ""} style="${canvasGeometry}${width ? `width:${width}cm;` : ""}${height ? `height:${height}cm;` : ""}${meta.behindDoc ? "z-index:0;" : "z-index:1;"}${cleanedStyle}">${inner.trim()}</span>`;
 
       imageSpans.push({ imgK, spanHtml, startPos, endPos });
     }
@@ -15275,10 +15313,19 @@ export class WriterAdapter {
    * (đo thật: đặt ở span thì Tab bị đổi thành dấu cách → "TABA TABB" thay vì w:tab). Chỉ thêm cho đoạn có Tab.
    */
   _tabCharactersForExport(html) {
-    return String(html || "").replace(
+    return String(html || "").replace(TAB_LAYOUT_RE, "$1").replace(
       /<(p|h[1-6]|li)\b([^>]*)>((?:(?!<\/\1\s*>)[\s\S])*?data-vno-tab-character(?:(?!<\/\1\s*>)[\s\S])*)<\/\1\s*>/gi,
       (match, tag, attrs, inner) => {
         if (/white-space\s*:\s*pre/i.test(attrs)) return match;
+        // Đoạn đến từ tệp còn xuống dòng do LibreOffice dàn mã HTML: đó là dấu cách, để nguyên thì pre-wrap thành ngắt dòng.
+        if (/\sdata-vno-(?:pfx|untouched|ppr-same)=/i.test(attrs)) {
+          inner = inner
+            .replace(/^((?:\s*<[^>]*>)*)\n[ \t]*/, "$1")
+            .replace(/\n[ \t]*((?:<\/[^>]*>\s*)*)$/, "$1")
+            .replace(/(<(?:img|br)\b[^>]*>)\n[ \t]*/gi, "$1")
+            // LibreOffice xuống dòng THAY cho một dấu cách, nên dấu cách đứng cạnh dòng mới là dấu cách thật.
+            .replace(/\n\t*/g, " ");
+        }
         const styled = /\bstyle=(["'])([^"']*)\1/i.test(attrs)
           ? attrs.replace(/\bstyle=(["'])([^"']*)\1/i, (m, quote, value) => `style=${quote}${value.replace(/;?\s*$/, "")}; white-space: pre-wrap${quote}`)
           : `${attrs} style="white-space: pre-wrap"`;
