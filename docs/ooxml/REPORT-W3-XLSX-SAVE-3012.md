@@ -62,3 +62,21 @@ LibreOffice lệch màn hình.
 - **Ô chưa có phông riêng bị ghi Arial 10**: nay dùng phông Normal của tệp gốc.
 
 Còn lệch, ảnh hưởng nhỏ: mất trạng thái thu gọn của nhóm, mất mã số của ô trống có định dạng.
+
+### Mở tệp và chèn, xóa hàng cột (đường mặc định): lỗi có sẵn đã sửa
+
+- **Mở XLSX có biểu đồ neo vào ô có dữ liệu**: ô đó bị nhân lên và phần còn lại của hàng bị đẩy sang phải, lưu lại là
+  hỏng dữ liệu. Bước tối ưu lấy nhầm số cột lặp của bảng nằm trong biểu đồ làm số lặp của ô chủ.
+- **Tiêu đề in ghi nhầm trang** khi có biểu đồ ở trang đứng trước: bảng trong biểu đồ bị đếm thành một trang tính.
+- **Chèn, xóa hàng cột**: vùng của bảng, bộ lọc, tên vùng, nhóm hàng cột, tiêu đề in, vùng nguồn biểu đồ và công thức trong
+  định dạng có điều kiện không dời theo ô. Riêng bảng còn làm tệp có thể bị Excel báo hỏng. Nay dời theo cùng quy tắc với
+  công thức trong ô (`apps/sheet/structure-shift.js`), hoàn tác và làm lại khớp.
+- **Lưu sau khi chèn, xóa**: phép sửa theo tệp gốc dùng toạ độ cũ nên ô lỗi và siêu liên kết hiện lại ở chỗ cũ. Giao diện
+  nay gửi danh sách lần dời (`vno:moved`).
+- **Hàng đã bỏ ẩn bị ẩn lại** sau khi lưu.
+- **Chép trang có bảng**: bản chép mất bảng. Nay có bảng với tên riêng, công thức trong bản chép trỏ sang bảng đó.
+- **Tên trang có dấu nháy kép** làm công thức trỏ tới trang đó thành lỗi.
+
+`scripts/ooxml-e2e/sheet-structure-fuzz.mjs` làm ngẫu nhiên chèn, xóa, đổi tên, chép, dời trang, ẩn hàng, nhóm, tên vùng, biểu
+đồ rồi so màn hình với tệp mở lại. Hai lượt cuối, mỗi lượt 24: 20/24 và 20/24 khớp hẳn. Các chỗ lệch còn lại không phải dữ
+liệu: độ rộng cột trống ngoài vùng dữ liệu, biểu đồ và nhóm đặt trên hàng trống.

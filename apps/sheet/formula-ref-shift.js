@@ -23,9 +23,20 @@ const colLabel = number => {
   return label;
 };
 
+/** Tách công thức thành [ngoài chuỗi, "chuỗi", ngoài chuỗi, ...]. Dấu " nằm trong tên trang ('Bảng "mới"'!A1) không mở chuỗi. */
+export function splitFormulaStrings(formula) {
+  const parts = []; let outside = "";
+  for (const [token] of String(formula).matchAll(/'(?:''|[^'])*'|"(?:""|[^"])*"|[^'"]+|['"]/g)) {
+    if (token.length > 1 && token[0] === '"') { parts.push(outside, token); outside = ""; }
+    else outside += token;
+  }
+  parts.push(outside);
+  return parts;
+}
+
 /** Gọi `fn` cho từng tham chiếu ngoài chuỗi và ngoài ngoặc vuông. fn trả về chuỗi thay thế (hoặc undefined = giữ nguyên). */
 function mapReferences(formula, fn) {
-  return String(formula).split(/("(?:""|[^"])*")/).map((segment, index) => {
+  return splitFormulaStrings(formula).map((segment, index) => {
     if (index % 2 === 1) return segment;
     return segment.split(/(\[(?:[^\[\]]|\[[^\[\]]*\])*\])/).map((part, partIndex) => {
       if (partIndex % 2 === 1) return part;
