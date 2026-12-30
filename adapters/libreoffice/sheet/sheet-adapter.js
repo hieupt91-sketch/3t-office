@@ -15,6 +15,12 @@ import { overlayFodsStructureProtection } from "./xlsx-workbook-protection.js";
 import { overlayActiveSheetToFods } from "./xlsx-active-sheet.js";
 import { buildSheetPayloadModel, toPlain as sheetPayloadToPlain } from "./sheet-payload-parser.js";
 import {
+  applyEngineWindow,
+  buildEngineWorkbook,
+  engineMissingRanges,
+  engineRangeIsLoaded,
+} from "./sheet-engine-mapper.js";
+import {
   parseOfficeHtmlTable,
   parseOfficeTsv,
   serializeSheetRangeToClipboard
@@ -194,6 +200,15 @@ export class SheetAdapter {
     this._clipboardModel = null;
     this._clipboardSourceSheet = null;
     this._nativeClipboardHandlers = null;
+    // S3-2: phiên engine chỉ-đọc của tài liệu đang mở (null khi mở bằng FODS).
+    this._enginePayload = null;
+    this._engineOpenId = null;
+    this._engineLoadedRanges = null;
+    this._engineMaterializedSheets = null;
+    this._engineWindowInFlight = new Map();
+    if (this.grid) {
+      this.grid.ensureEngineWindow = (sheet, r0, r1) => this.ensureEngineWindow(sheet, r0, r1);
+    }
   }
 
   /**
@@ -6157,6 +6172,143 @@ ${pristineXlsxMarker}${docPropsMarker}
     }
   }
 
+  /**
+   * S3-2: mở workbook từ payload engine (S3-1) — dựng model metadata đầy đủ
+   * + cửa sổ đầu của sheet active rồi commit qua `_commitWorkbook` không đổi
+   * (phương án B+ §2). Lỗi map/commit ném ra để phía gọi rơi về FODS.
+   */
+  loadFromEngine(result) {
+    if (!this.grid) return false;
+    const payload = result?.enginePayload || result;
+    if (!payload || typeof payload !== "object" || !payload.styles || !payload.layouts) {
+      throw new Error("Payload engine không hợp lệ.");
+    }
+    const perfEnabled = typeof window !== "undefined" && window.__vnoPerfDebug === true;
+    const perfStart = perfEnabled ? performance.now() : 0;
+    if (perfEnabled) {
+      this.grid.__vnoPerfLoadAt = perfStart;
+      this.grid.__vnoPerfRenderLogged = false;
+    }
+    const workbook = buildEngineWorkbook(payload, this, { numberFormatFromExcelCode });
+    workbook.enginePayload = payload;
+    // Trạng thái phiên đặt trước commit: switchSheet/render trong commit đã
+    // có thể hỏi ensureEngineWindow và sổ đăng ký phải sẵn sàng.
+    this._enginePayload = payload;
+    this._engineOpenId = payload.openId || result?.openId || null;
+    this._engineLoadedRanges = workbook.engineLoadedRanges;
+    this._engineMaterializedSheets = workbook.engineMaterializedSheets;
+    this._engineWindowInFlight.clear();
+    try {
+      const loaded = this._commitWorkbook(workbook, perfStart, "loadFromEngine");
+      if (!loaded) throw new Error("Không dựng được sổ làm việc từ dữ liệu engine.");
+      return true;
+    } catch (error) {
+      this._enginePayload = null;
+      this._engineOpenId = null;
+      this._engineLoadedRanges = null;
+      this._engineMaterializedSheets = null;
+      this._engineWindowInFlight.clear();
+      throw error;
+    }
+  }
+
+  /** Gọi API cửa sổ của S3-1 qua cầu pywebview (hoặc hàm tiêm khi test). */
+  async _sheetEngineWindow(openId, sheet, r0, r1) {
+    if (typeof this.options?.sheetEngineWindow === "function") {
+      return await this.options.sheetEngineWindow(openId, sheet, r0, r1);
+    }
+    const api = globalUnoBridge?.desktopApi;
+    if (!api || typeof api.sheet_engine_window !== "function") {
+      return { ok: false, error: "Dịch vụ nạp dữ liệu theo cửa sổ chưa sẵn sàng." };
+    }
+    return await api.sheet_engine_window(String(openId || ""), String(sheet), Number(r0), Number(r1));
+  }
+
+  /** Fallback FODS khi map engine thất bại (API S3-2 trong main.py). */
+  async _sheetEngineFallback(openId) {
+    if (typeof this.options?.sheetEngineFallback === "function") {
+      return await this.options.sheetEngineFallback(openId);
+    }
+    const api = globalUnoBridge?.desktopApi;
+    if (!api || typeof api.sheet_engine_fallback !== "function") {
+      return { status: "error", message: "Không có dữ liệu dự phòng cho lần mở qua engine." };
+    }
+    return await api.sheet_engine_fallback(String(openId || ""));
+  }
+
+  /**
+   * S3-2 móc 2 (§2/§5.4): bảo đảm hàng [r0,r1] của sheet đã có trong model.
+   * Chỉ nạp phần còn thiếu theo sổ đăng ký, theo khối 200 hàng; trùng lặp
+   * đang bay được gộp. Điền xong vẽ lại đúng vùng đang hiển thị. Trả true
+   * khi vùng yêu cầu đã đủ dữ liệu (hoặc không phải phiên engine).
+   */
+  async ensureEngineWindow(sheet, r0, r1) {
+    if (!this._enginePayload || !this._engineOpenId || !this.grid) return false;
+    const sheetName = String(sheet || this.grid.activeSheet || "");
+    if (!sheetName || !this.grid.sheets?.includes(sheetName)) return false;
+    const registry = this._engineLoadedRanges || this.grid.__vnoEngineLoadedRanges;
+    if (!(registry instanceof Map)) return false;
+    this._engineLoadedRanges = registry;
+    const bounds = this.grid.contentBoundsBySheet?.[sheetName] || {};
+    const maxRow = Math.max(1, Number(this.grid.rowCount) || 1, Number(bounds.lastRow) || 0);
+    const start = Math.max(1, Math.min(maxRow, Math.trunc(Number(r0) || 1)));
+    const end = Math.max(start, Math.min(maxRow, Math.trunc(Number(r1) || start)));
+    if (engineRangeIsLoaded(registry, sheetName, start, end)) return true;
+
+    const missing = engineMissingRanges(registry, sheetName, start, end);
+    const chunks = [];
+    for (const [a, b] of missing) {
+      let chunkStart = Math.floor((a - 1) / 200) * 200 + 1;
+      while (chunkStart <= b && chunks.length < 5) {
+        chunks.push([chunkStart, Math.min(chunkStart + 199, maxRow)]);
+        chunkStart += 200;
+      }
+      if (chunks.length >= 5) break;
+    }
+    let allOk = true;
+    for (const [chunkStart, chunkEnd] of chunks) {
+      if (engineRangeIsLoaded(registry, sheetName, chunkStart, chunkEnd)) continue;
+      const key = `${sheetName}:${chunkStart}:${chunkEnd}`;
+      let pending = this._engineWindowInFlight.get(key);
+      if (!pending) {
+        pending = (async () => {
+          const result = await this._sheetEngineWindow(this._engineOpenId, sheetName, chunkStart, chunkEnd);
+          if (!result || result.ok !== true) {
+            throw new Error(result?.error || "Không nạp được cửa sổ dữ liệu.");
+          }
+          const applied = applyEngineWindow(this.grid, sheetName, result, this, {
+            payload: this._enginePayload,
+            numberFormatFromExcelCode,
+          });
+          for (const coord of applied.staleCells || []) this.grid.__vnoEngineStaleCells?.add(coord);
+          const lastRow = Number(bounds.lastRow) || 0;
+          if (lastRow > 0 && engineRangeIsLoaded(registry, sheetName, 1, lastRow)) {
+            this._engineMaterializedSheets?.add(sheetName);
+          }
+          return applied;
+        })();
+        this._engineWindowInFlight.set(key, pending);
+        pending.catch(() => {}).finally(() => {
+          if (this._engineWindowInFlight.get(key) === pending) this._engineWindowInFlight.delete(key);
+        });
+      }
+      try {
+        await pending;
+      } catch (error) {
+        allOk = false;
+        console.warn("[SheetAdapter] Không nạp được cửa sổ engine:", error);
+        this.shell?.setStatus?.("Không nạp được vùng dữ liệu tiếp theo. Hãy thử cuộn lại hoặc mở lại tệp.");
+      }
+    }
+    if (sheetName === this.grid.activeSheet) {
+      this.grid._invalidateRowTopsCache?.();
+      this.grid._renderVirtualRows?.(this.grid.currentStartRow || start, this.grid.currentEndRow || end);
+      this.grid._updateRangeSelectionVisuals?.();
+      this.grid.updateStatus?.();
+    }
+    return allOk && engineRangeIsLoaded(registry, sheetName, start, end);
+  }
+
   _snapshotGridForOpen() {
     return new Map(Object.keys(this.grid || {}).map(key => [key, this.grid[key]]));
   }
@@ -6309,6 +6461,26 @@ ${pristineXlsxMarker}${docPropsMarker}
         this.grid.sheetStates[sheetName].filterRange = autoFilterRef;
       }
     }
+    // S3-2 móc 1 (§2): biên cuộn + sổ đăng ký vùng đã nạp của đường engine.
+    // Đặt trước switchSheet để lưới biết vùng nào đã có dữ liệu ngay lần vẽ đầu;
+    // workbook FODS/payload không mang các trường này nên trạng thái engine cũ
+    // bị xóa sạch (cờ tắt = hành vi như cũ).
+    this.grid.contentBoundsBySheet = workbook.contentBoundsBySheet || {};
+    this.grid.__vnoEngineLoadedRanges = workbook.engineLoadedRanges || null;
+    this.grid.__vnoEngineMaterializedSheets = workbook.engineMaterializedSheets || null;
+    this.grid.__vnoEngineDefaultRowHeights = workbook.engineDefaultRowHeights || null;
+    this.grid.__vnoEnginePayload = workbook.enginePayload || null;
+    this.grid.__vnoEngineStaleCells = new Set(workbook.engineFirstWindowStaleCells || []);
+    if (!workbook.enginePayload) {
+      this._enginePayload = null;
+      this._engineOpenId = null;
+      this._engineLoadedRanges = null;
+      this._engineMaterializedSheets = null;
+      this._engineWindowInFlight.clear();
+    }
+    if (typeof this.grid.ensureEngineWindow !== "function") {
+      this.grid.ensureEngineWindow = (sheet, r0, r1) => this.ensureEngineWindow(sheet, r0, r1);
+    }
     // switchSheet bước 1 ghi trạng thái SỐNG của grid (isFilterActive=false lúc mới mở) đè lên sheetStates
     // của sheet đang active — đo vòng 8: sheet cuối của lan01/lan11 mất AutoFilter vì grid vừa tạo sheet đó.
     // Mọi trạng thái đã được nạp từ workbook ở trên nên bỏ qua bước lưu này (skipSave: true).
@@ -6350,7 +6522,10 @@ ${pristineXlsxMarker}${docPropsMarker}
         if (m) _maxRowInFile = Math.max(_maxRowInFile, Number(m[2]));
       }
     }
-    this.grid.rowCount = Math.max(200, _maxRowInFile + 50);
+    // S3-2 móc 1: model nạp một phần mang rowCountHint từ contentBounds để
+    // cuộn không cụt ở cuối cửa sổ đầu; model đầy đủ không có hint thì giữ
+    // nguyên công thức cũ.
+    this.grid.rowCount = Math.max(200, Number(workbook.rowCountHint) || 0, _maxRowInFile + 50);
     // Bộ đệm vị trí hàng nằm ở grid (adapter không có hàm này — lời gọi cũ là no-op).
     this.grid._invalidateRowTopsCache?.(null);
     // LibreOffice recalculates add-in functions it does not have (e.g. the Vietnamese
@@ -6918,7 +7093,29 @@ ${pristineXlsxMarker}${docPropsMarker}
         isDirty: this.isDirty
       };
 
-      if (result.sheetPayload) {
+      if (result.enginePayload) {
+        openId = result.openId || result.enginePayload.openId || openId;
+        try {
+          this.shell?.setStatus?.("Đang dựng mô hình bảng tính và chuẩn bị lưới…");
+          const loaded = this.loadFromEngine(result);
+          if (!loaded) throw new Error("Không dựng được sổ làm việc từ dữ liệu engine.");
+        } catch {
+          // S3-2: map engine lỗi thì không có FODS giữ sẵn như đường payload;
+          // xin Python mở lại cùng tệp bằng đường FODS (đóng phiên engine).
+          reportOpenIssue("SheetOpenEngineError", "Engine payload mapping failed; requesting the FODS fallback open.");
+          this.shell?.setStatus?.("Đang tải dữ liệu bảng tính dự phòng…");
+          const fallback = await this._sheetEngineFallback(openId);
+          if (fallback?.status !== "ok") throw new Error("Không lấy được bản dự phòng của bảng tính.");
+          openId = fallback.openId || openId;
+          const loaded = fallback.sheetPayload
+            ? await this.loadFromPayload(fallback.sheetPayload, fallback.ooxmlWorkbookXml || result.ooxmlWorkbookXml)
+            : (typeof fallback.content === "string"
+              && this.loadFromFods(fallback.content, fallback.ooxmlWorkbookXml || result.ooxmlWorkbookXml));
+          if (!loaded) throw new Error("Không dựng được sổ làm việc từ bản dự phòng.");
+          const { enginePayload: _droppedEnginePayload, ...restResult } = result;
+          result = { ...restResult, ...fallback };
+        }
+      } else if (result.sheetPayload) {
         openId = result.openId || openId;
         try {
           this.shell?.setStatus?.("Đang dựng mô hình bảng tính và chuẩn bị lưới…");
