@@ -356,6 +356,31 @@ def test_load_bounds_keep_styled_tail_but_not_the_whole_grid(open_module, client
     session.close()
 
 
+HEAD_BREAKS = '<rowBreaks count="1" manualBreakCount="1"><brk id="4" man="1"/></rowBreaks>'
+
+
+def test_page_breaks_need_head_reader(open_module, client_module, tmp_path, monkeypatch):
+    session, reason = open_session(open_module, client_module, tmp_path, monkeypatch, sheet1_extra=HEAD_BREAKS)
+    assert session is None and reason.startswith("page_breaks")
+    book = make_xlsx(tmp_path, sheet1_extra=HEAD_BREAKS)
+    client = make_client(client_module, tmp_path, monkeypatch)
+    head = {"fods": "<x/>", "handled": {}, "pageBreaks": {"Bang1": {"rows": [5], "cols": []}}}
+    session, reason = open_module.open_full_load_detailed(book, client=client, read_head=lambda data: head)
+    try:
+        assert reason is None
+        assert session.payload()["head"]["pageBreaks"] == head["pageBreaks"]
+    finally:
+        session.close()
+
+
+def test_head_reader_failure_falls_back(open_module, client_module, tmp_path, monkeypatch):
+    def broken(_data):
+        raise ValueError("hỏng")
+    session, reason = open_module.open_full_load_detailed(
+        make_xlsx(tmp_path), client=make_client(client_module, tmp_path, monkeypatch), read_head=broken)
+    assert session is None and "ValueError" in reason
+
+
 def test_workbook_protection_falls_back(open_module, client_module, tmp_path, monkeypatch):
     book = make_xlsx(tmp_path)
     raw = book.read_bytes()

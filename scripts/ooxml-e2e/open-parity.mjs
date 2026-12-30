@@ -36,11 +36,17 @@ function snapshot(firstRow, lastRow) {
         merges: (grid.mergedRangesBySheet[name] || []).map(m => `${m.start.c}${m.start.r}:${m.end.c}${m.end.r}`).sort(),
         rowHeights: plain(grid.rowHeightsBySheet[name]), colWidths: plain(grid.colWidthsBySheet[name]),
         hiddenRows: plain(grid.userHiddenRowsBySheet[name]), hiddenCols: plain(grid.userHiddenColsBySheet[name]),
-        frozen: [state.frozenRows || 0, state.frozenCols || 0], filter: state.filterRange || "", visibility: grid.sheetVisibilityBySheet?.[name] || "visible",
+        frozen: [state.frozenRows || 0, state.frozenCols || 0], filter: state.filterRange || "",
+        pageSetup: grid.pageSetupBySheet?.[name], printArea: grid.printAreaBySheet?.[name] || "",
+        rules: grid.conditionalFormattingBySheet?.[name] || [], validations: grid.dataValidationsBySheet?.[name] || [],
+        tables: grid.tablesBySheet?.[name] || [], scenarios: grid.scenariosBySheet?.[name] || [], breaks: grid.pageBreaksBySheet?.[name],
+        outline: grid.outlineGroupsBySheet?.[name] || [], tabColor: String(state.tabColor || "").toLowerCase(),
+        split: [state.splitRow || 0, state.splitCol || 0], comments: grid.commentsBySheet?.[name] || {}, visibility: grid.sheetVisibilityBySheet?.[name] || "visible",
       },
     };
   }
-  return { sheets, active: grid.activeSheet, cellCount: Object.values(grid.sheetsData).reduce((sum, map) => sum + map.size, 0),
+  return { sheets, active: grid.activeSheet, themeId: grid.workbookThemeExplicit ? grid.workbookTheme : "",
+    calc: [grid.calculationMode, grid.iterativeCalculation, grid.maxIterations, grid.precisionAsDisplayed, grid.date1904], cellCount: Object.values(grid.sheetsData).reduce((sum, map) => sum + map.size, 0),
     lastRow: Math.max(1, ...grid.sheets.map(name => { let last = 1; for (const ref of grid.sheetsData[name].keys()) last = Math.max(last, Number(ref.replace(/^[A-Z]+/, ""))); return last; })), names: (grid.namedRangesWorkbook || []).map(item => item.name).sort() };
 }
 

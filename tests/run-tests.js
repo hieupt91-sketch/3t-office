@@ -319,6 +319,7 @@ import { runSheetFormulaHintsTests } from "./unit/sheet-formula-hints.test.js";
 import { runSheetPayloadP2EquivalenceTests } from "./unit/sheet-payload-p2-equivalence.test.js";
 import { runSheetEngineMapperTests } from "./unit/sheet-engine-mapper.test.js";
 import { runSheetEngineSaveTests } from "./unit/sheet-engine-save.test.js";
+import { runSheetValidationSourceTests } from "./unit/sheet-validation-source.test.js";
 import { runWriterSectionMarkerP3Tests } from "./unit/writer-section-marker-p3.test.js";
 import { runMouseOpsParityTests } from "./unit/mouse-ops-parity.test.js";
 import { runSheetQuickViewTests } from "./unit/sheet-quick-view.test.js";
@@ -647,6 +648,7 @@ async function runAll() {
     { title: "237. Unit Tests — Sheet payload P2 equivalence and legacy rollback", runner: runSheetPayloadP2EquivalenceTests },
     { title: "237b. Unit Tests — S3-2 mapper engine → model UI + nạp cửa sổ theo nhu cầu", runner: runSheetEngineMapperTests },
     { title: "237c. Unit Tests — W3 lưu XLSX qua engine bằng danh sách ô đã đổi", runner: runSheetEngineSaveTests },
+    { title: "237d. Unit Tests — Kiểm tra dữ liệu lấy từ vùng ô, giới hạn công thức, kiểu bảng", runner: runSheetValidationSourceTests },
     { title: "238. Unit Tests — Writer section marker lookup P3 (equal to legacy regex, linear)", runner: runWriterSectionMarkerP3Tests },
     { title: "239. Unit Tests — Mouse Operations Parity & Sheet Cell Overflow", runner: runMouseOpsParityTests },
     { title: "240. Unit Tests — P8 Sheet quick view cache, format mapping and seamless transition", runner: runSheetQuickViewTests },
