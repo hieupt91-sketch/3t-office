@@ -9768,8 +9768,12 @@ def postprocess_sheet_xlsx(
     enabled: bool | None = None,
     source_xlsx_bytes: bytes | None = None,
     workbook_filename: str | None = None,
+    xf_map_out: dict[int, int] | None = None,
 ) -> bytes:
-    """Return patched XLSX bytes, or the original buffer when no patch is needed."""
+    """Return patched XLSX bytes, or the original buffer when no patch is needed.
+
+    ``xf_map_out`` nhận {chỉ số cellXfs trong tệp nguồn: chỉ số trong tệp vừa ghi} của các định dạng được giữ lại.
+    """
     replacements: dict[str, str] = {}
     _apply_scalar_concat_excel_compatibility(xlsx_bytes, replacements)
     _apply_indirect_excel_compatibility(xlsx_bytes, replacements)
@@ -10143,6 +10147,8 @@ def postprocess_sheet_xlsx(
 
     if not replacements:
         return xlsx_bytes
+    if xf_map_out is not None and xf_copier is not None:
+        xf_map_out.update(xf_copier.xf_index_map)
     return patch_ooxml_zip(xlsx_bytes, replacements)
 
 

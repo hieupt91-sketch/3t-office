@@ -4214,7 +4214,8 @@ export class SheetAdapter {
           // S8: Write vno:xf only if style hasn't changed since import.
           let xfAttr = "";
           if (item.style?.origXf != null && item.style.styleHashAtImport === this._computeStyleHash(item.style)) {
-            xfAttr = ` vno:xf="${item.style.origXf}"`;
+            const xf = this._sourceXf ? this._sourceXf.get(Number(item.style.origXf)) : item.style.origXf;
+            if (xf !== undefined) xfAttr = ` vno:xf="${xf}"`;
           }
           const nativeFormatKeys = ["horizontalAlignment", "verticalAlignment", "indentLevel", "whiteSpace", "shrinkToFit", "textDirection", "textRotation", "fontUnderline", "fontPosition", "fillPattern", "fillPatternColor", "fillGradient", "borderDiagonalUp", "borderDiagonalDown", "locked", "formulaHidden"];
           const isNativeDefault = (key, value) => value === undefined || value === null || value === "none" || value === "general" || (key === "locked" && value === true) || (key === "formulaHidden" && value === false) || (key === "shrinkToFit" && value === false) || (key === "whiteSpace" && value === "nowrap" && item.style?.origXf == null);
@@ -6930,6 +6931,7 @@ ${pristineXlsxMarker}${docPropsMarker}
     this.sourceFilePath = "";
     this._engineSaveEnabled = false;
     this._engineSaveBaseline = null;
+    this._sourceXf = null;
     this.isDirty = false;
     this.documentProperties = normalizeDocumentProperties();
     this.isFinal = false;
@@ -7061,6 +7063,19 @@ ${pristineXlsxMarker}${docPropsMarker}
   }
 
   /**
+   * `origXf` của ô là chỉ số định dạng trong tệp LÚC MỞ. LibreOffice đánh số lại định dạng mỗi lần lưu, nên từ đó phải
+   * đổi qua `_sourceXf` (chỉ số lúc mở → chỉ số trong tệp đang nằm trên đĩa) trước khi ghi `vno:xf`; nếu không, lần lưu
+   * sau sẽ lấy nhầm định dạng của ô khác. Định dạng không có trong bảng thì ghi theo những gì lưới đang hiện.
+   */
+  _trackSavedFormats(sourceXf) {
+    if (sourceXf === "same") return;
+    const written = new Map(Object.entries(sourceXf || {}).map(([from, to]) => [Number(from), Number(to)]));
+    this._sourceXf = this._sourceXf
+      ? new Map([...this._sourceXf].filter(([, disk]) => written.has(disk)).map(([opened, disk]) => [opened, written.get(disk)]))
+      : written;
+  }
+
+  /**
    * Lưu bảng tính:
    * - Nếu bảng tính đã có đường dẫn gốc (sourceFilePath): Ctrl+S / Lưu lưu thẳng vào tệp đó,
    *   tôn trọng định dạng gốc (.xls/.xlsx/.ods/.csv) và thông báo nhẹ "Đã lưu" trên thanh trạng thái.
@@ -7090,6 +7105,7 @@ ${pristineXlsxMarker}${docPropsMarker}
     if (result.status === "ok") {
       this.isDirty = false;
       if (engineResult?.styled?.length && writtenState) adoptSavedFormats(this, writtenState, engineResult.styled, engineResult.styles);
+      if (!engineResult) this._trackSavedFormats(result.sourceXf);
       this._installEngineSaveBaseline(writtenState, Boolean(engineResult));
       const savedPath = result.path || this.sourceFilePath;
       if (savedPath) {
@@ -7155,6 +7171,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       this.isDirty = false;
       if (savedPath) {
         this.sourceFilePath = savedPath;
+        this._trackSavedFormats(result.sourceXf);
         this._installEngineSaveBaseline(writtenState);
         const savedFileName = savedPath.split(/[/\\]/).pop();
         if (savedFileName) {
@@ -7290,7 +7307,8 @@ ${pristineXlsxMarker}${docPropsMarker}
         sourceFilePath: this.sourceFilePath,
         isDirty: this.isDirty,
         engineSaveEnabled: this._engineSaveEnabled,
-        engineSaveBaseline: this._engineSaveBaseline
+        engineSaveBaseline: this._engineSaveBaseline,
+        sourceXf: this._sourceXf
       };
 
       if (result.enginePayload) {
@@ -7345,6 +7363,7 @@ ${pristineXlsxMarker}${docPropsMarker}
 
       this.sourceFileName = (result.fileName || "BangTinh").replace(/\.[^/.]+$/, "");
       this.sourceFilePath = result.sourcePath || "";
+      this._sourceXf = null;
       this.isDirty = false;
       if (result.ooxmlCorePropertiesXml || result.ooxmlAppPropertiesXml || result.ooxmlCustomPropertiesXml) {
         const core = parseCorePropertiesXml(result.ooxmlCorePropertiesXml);
@@ -7410,6 +7429,7 @@ ${pristineXlsxMarker}${docPropsMarker}
         this.sourceFileName = previous.sourceFileName;
         this.sourceFilePath = previous.sourceFilePath;
         this.isDirty = previous.isDirty;
+        this._sourceXf = previous.sourceXf;
         this._engineSaveEnabled = previous.engineSaveEnabled;
         this._engineSaveBaseline = previous.engineSaveBaseline;
       }

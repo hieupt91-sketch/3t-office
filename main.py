@@ -2043,6 +2043,20 @@ def _sheet_xlsx_preview():
     return _SHEET_XLSX_PREVIEW
 
 
+#: Tệp cạnh bản XLSX tạm: định dạng số mấy của tệp nguồn nay là số mấy trong tệp vừa ghi (xem _saved_sheet_xf).
+_SHEET_XF_SUFFIX = ".xf.json"
+
+
+def _saved_sheet_xf(out_path: str) -> dict | str:
+    """LibreOffice đánh số lại cellXfs mỗi lần lưu. Trả bảng đổi chỉ số để giao diện biết ô nào đang mang định dạng
+    nào trong tệp MỚI; thiếu bảng này thì lần lưu sau gán nhầm định dạng của ô khác. "same" = tệp giữ nguyên chỉ số."""
+    try:
+        with open(out_path + _SHEET_XF_SUFFIX, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
 def _apply_native_export_postprocess(
     src_path: str,
     out_path: str,
@@ -2103,11 +2117,15 @@ def _apply_native_export_postprocess(
                 # after conversion. Restore its package so formatting-only
                 # blank ranges and other Excel-native print state survive.
                 patched = source_xlsx_bytes
+                source_xf = "same"
             else:
+                source_xf = {}
                 patched = patcher.postprocess_sheet_xlsx(
                     original, source_fods=fods, source_xlsx_bytes=source_xlsx_bytes,
-                    workbook_filename=Path(out_path).name,
+                    workbook_filename=Path(out_path).name, xf_map_out=source_xf,
                 )
+            with open(out_path + _SHEET_XF_SUFFIX, "w", encoding="utf-8") as handle:
+                json.dump(source_xf, handle)
             if patched != original:
                 with open(out_path, "wb") as handle:
                     handle.write(patched)
@@ -6295,6 +6313,7 @@ class VnOfficeApi:
                 out_path = _convert_save_source_to_native(
                     src_path, app_kind, build_format, source_document_path=source_path, timings=audit_timings,
                 )
+                source_xf = _saved_sheet_xf(out_path) if app_kind == "sheet" else None
                 if build_format != target_format:
                     _convert_ooxml_to_template(out_path, target_format)
                 if self._document_password and target_format not in {"docx", "xlsx", "pptx"}:
@@ -6325,6 +6344,8 @@ class VnOfficeApi:
         self._current_file_path = target_path
         self._record_disk_fingerprint(target_path)
         result = {"status": "ok", "message": f"Đã lưu tại {target_path}", "path": target_path}
+        if source_xf is not None:
+            result["sourceXf"] = source_xf
         if audit_timings is not None:
             result["timings"] = audit_timings
         return result
@@ -6421,7 +6442,7 @@ class VnOfficeApi:
                 return {"status": "cancelled"}
         self._reporting_file_path = dest_path
         self._reporting_operation = f"{'export' if target_format == 'pdf' else 'save'}.{target_format}"
-        pdf_engine = None
+        pdf_engine = source_xf = None
 
         try:
             with tempfile.TemporaryDirectory(prefix="vnoffice_save_") as tmp:
@@ -6438,6 +6459,7 @@ class VnOfficeApi:
                     out_path = _convert_save_source_to_native(
                         src_path, app_kind, build_format, source_document_path=source_path,
                     )
+                    source_xf = _saved_sheet_xf(out_path) if app_kind == "sheet" else None
                     if build_format != target_format:
                         _convert_ooxml_to_template(out_path, target_format)
                     if self._document_password and target_format not in {"docx", "xlsx", "pptx"}:
@@ -6458,6 +6480,8 @@ class VnOfficeApi:
         self._current_file_path = dest_path
         self._record_disk_fingerprint(dest_path)
         response = {"status": "ok", "message": f"Đã lưu tại {dest_path}", "path": dest_path}
+        if source_xf is not None:
+            response["sourceXf"] = source_xf
         if target_format == "pdf":
             response["engine"] = pdf_engine or "LibreOffice"
         return response

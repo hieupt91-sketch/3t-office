@@ -120,6 +120,22 @@ def main():
                     problems.append(f"cột {name}!{index}: {was.get(index)} -> {now.get(index)}")
                 elif want is not None and abs(float(now[index].get("width", 0)) - want) > 0.01:
                     problems.append(f"cột {name}!{index}: rộng {now[index].get('width')}, chờ {want}")
+    # "@rows": {"Trang!3": chiều cao điểm}: hàng cao cố định; "@merges": {"Trang": [vùng gộp ô còn lại trong tệp]}.
+    heights, merges = expected.pop("@rows", None), expected.pop("@merges", None)
+    if heights is not None:
+        for name, part in parts.items():
+            was, now = ({int(row.get("r")): {k: v for k, v in row.attrib.items() if k != "spans"} for row in ET.fromstring(p.read(part)).iter(f"{M}row")}
+                        for p in (before, after))
+            for index in sorted(set(was) | set(now)):
+                want = heights.get(f"{name}!{index}")
+                if want is not None and (float(now[index].get("ht", 0)), now[index].get("customHeight")) != (want, "1"):
+                    problems.append(f"hàng {name}!{index}: {now[index]}, chờ {want}")
+                elif want is None and was.get(index, {}).get("ht") != now.get(index, {}).get("ht"):
+                    problems.append(f"hàng {name}!{index}: {was.get(index)} -> {now.get(index)}")
+    for name, want in (merges or {}).items():
+        found = sorted(m.get("ref") for m in ET.fromstring(after.read(parts[name])).iter(f"{M}mergeCell"))
+        if found != sorted(want):
+            problems.append(f"gộp ô {name}: {found}, chờ {want}")
     formatted = any("fmt" in want for want in expected.values())
     if formatted and not appended_only(before.read(STYLES), after.read(STYLES)):
         problems.append("định dạng có sẵn trong styles.xml bị đổi")
@@ -140,6 +156,9 @@ def main():
         if widths is not None:
             keep = strip
             strip = lambda data, keep=keep: keep(re.sub(rb"<cols>.*?</cols>", b"", data, flags=re.S))
+        if merges is not None:
+            plain_merges = strip
+            strip = lambda data, keep=plain_merges: keep(re.sub(rb"<mergeCells\b.*?</mergeCells>", b"", data, flags=re.S))
         if strip(before.read(part)) != strip(after.read(part)):
             problems.append(f"ngoài sheetData bị đổi: {part}")
     empty = (None, None, "0", "")

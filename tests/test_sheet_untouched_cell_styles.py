@@ -53,6 +53,26 @@ FODS = ('<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:of
 
 
 class UntouchedCellStyles(unittest.TestCase):
+    def test_second_save_needs_the_new_format_numbers(self):
+        """LibreOffice đánh số lại định dạng: lần lưu sau dùng số cũ sẽ lấy nhầm định dạng của ô khác."""
+        moved = {}
+        first = patcher.postprocess_sheet_xlsx(_xlsx(LO_STYLES, LO_SHEET), source_fods=FODS,
+                                               source_xlsx_bytes=_xlsx(SOURCE_STYLES, LO_SHEET), xf_map_out=moved)
+        self.assertEqual(moved, {1: 2})
+
+        def bold_of_a1(xf):
+            saved = patcher.postprocess_sheet_xlsx(_xlsx(LO_STYLES, LO_SHEET), source_fods=FODS.replace('vno:xf="1"', f'vno:xf="{xf}"'),
+                                                   source_xlsx_bytes=first)
+            with zipfile.ZipFile(io.BytesIO(saved)) as z:
+                index = int(re.search(r'<c r="A1" s="(\d+)"', z.read("xl/worksheets/sheet1.xml").decode()).group(1))
+                styles = z.read("xl/styles.xml").decode()
+            xf_xml = re.findall(r"<xf\b[^>]*/>|<xf\b[^>]*>.*?</xf>", re.search(r"<cellXfs[^>]*>(.*?)</cellXfs>", styles, re.S).group(1), re.S)[index]
+            fonts = re.findall(r"<font>.*?</font>", styles, re.S)
+            return "<b/>" in fonts[int(re.search(r'fontId="(\d+)"', xf_xml).group(1))]
+
+        self.assertTrue(bold_of_a1(moved[1]))
+        self.assertFalse(bold_of_a1(1))
+
     def test_untouched_cell_gets_original_xf_with_dependencies_and_valid_counts(self):
         src = _xlsx(SOURCE_STYLES, LO_SHEET)
         lo = _xlsx(LO_STYLES, LO_SHEET)
