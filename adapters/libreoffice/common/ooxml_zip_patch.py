@@ -25476,6 +25476,97 @@ def _relocate_writer_background_anchors(converted_xml: str, original_xml: str) -
     return result
 
 
+def _restore_edited_writer_textboxes(converted_xml: str, original_xml: str, source_html: str | None) -> str:
+    """Hộp chữ người dùng vừa sửa chữ: giữ nguyên khung gốc (vị trí, viền, tô, lề trong), chỉ thay phần chữ.
+
+    LibreOffice dựng lại hộp thành khung nền trắng nằm ở đoạn đầu tài liệu và để sót một ảnh nền "ShapeN".
+    """
+    if not source_html or "data-vno-source-anchor" not in source_html:
+        return converted_xml
+
+    def squash(xml: str) -> str:
+        return re.sub(r"\s+", "", _unescape_xml("".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t\s*>", xml))))
+
+    def outer_run(xml: str, position: int) -> tuple[int, int] | None:
+        return next(
+            ((start, end) for start, end in _xml_element_ranges(xml, "w:r") if start <= position < end), None
+        )
+
+    source_anchors = list(re.finditer(r"<wp:anchor\b[\s\S]*?</wp:anchor\s*>", original_xml, re.IGNORECASE))
+    box_re = re.compile(
+        r'<div\b[^>]*\bdata-vno-source-anchor="(\d+)"[^>]*\bstyle="([^"]*)"[^>]*>([\s\S]*?)</div>', re.IGNORECASE
+    )
+    used: set[int] = set()
+    for box in box_re.finditer(source_html):
+        index = int(box.group(1))
+        if "vno-edited-" not in box.group(3) or index in used or index >= len(source_anchors):
+            continue
+        used.add(index)
+        text = re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", box.group(3))))
+        source_range = outer_run(original_xml, source_anchors[index].start())
+        if not text or not source_range:
+            continue
+        source_run = original_xml[source_range[0]:source_range[1]]
+        if "<wpg:wgp" in source_run or re.search(r"\br:(?:embed|link|id|pict)=", source_run):
+            continue
+        content_ranges = _xml_element_ranges(source_run, "w:txbxContent")
+        if not content_ranges or len(re.findall(r"<wps:txbx\b", source_run)) > 1:
+            continue
+        converted_range = None
+        for match in _WRITER_ANCHOR_RE.finditer(converted_xml):
+            if _writer_anchor_has_textbox(match.group(0)) and squash(match.group(0)) == text:
+                converted_range = outer_run(converted_xml, match.start())
+                break
+        if not converted_range:
+            continue
+        converted_run = converted_xml[converted_range[0]:converted_range[1]]
+        content = re.search(r"<w:txbxContent\b[^>]*>([\s\S]*?)</w:txbxContent\s*>", converted_run, re.IGNORECASE)
+        if not content:
+            continue
+        restored = source_run
+        for start, end in reversed(content_ranges):
+            restored = f"{restored[:start]}<w:txbxContent>{content.group(1)}</w:txbxContent>{restored[end:]}"
+
+        # Đoạn chứa hộp là đoạn <p> đầu tiên đứng sau (các) hộp chữ trong HTML xuất.
+        rest = source_html[box.end():]
+        while True:
+            sibling = re.match(r"\s*" + box_re.pattern, rest, re.IGNORECASE)
+            if not sibling:
+                break
+            rest = rest[sibling.end():]
+        owner = re.match(r"\s*<(p|h[1-6])\b([^>]*)>([\s\S]*?)</\1\s*>", rest, re.IGNORECASE)
+        mark = re.search(r"\bvno-(?:untouched|edited)-\d+", owner.group(0)) if owner else None
+        placeholder = re.search(
+            r'<img\b[^>]*\bname="(Shape\d+)"[^>]*\bstyle="' + re.escape(box.group(2)), owner.group(3)
+        ) if owner else None
+
+        result = converted_xml[:converted_range[0]] + "\x1d" + converted_xml[converted_range[1]:]
+        if placeholder:
+            for match in _WRITER_ANCHOR_RE.finditer(result):
+                if _writer_anchor_name(match.group(0)) == placeholder.group(1) and "<pic:pic" in match.group(0):
+                    stale = outer_run(result, match.start())
+                    if stale:
+                        result = result[:stale[0]] + result[stale[1]:]
+                    break
+        target = None
+        if mark:
+            bookmark = re.search(rf'<w:bookmarkStart\b[^>]*\bw:name="{mark.group(0)}"', result)
+            if bookmark:
+                for start, end in _writer_body_paragraph_ranges(result):
+                    if start <= bookmark.start() < end:
+                        target = start
+                        break
+        if target is None:
+            converted_xml = result.replace("\x1d", restored)
+            continue
+        head = re.match(
+            r"<w:p\b[^>]*>\s*(?:<w:pPr\b[^>]*/>|<w:pPr\b[^>]*>[\s\S]*?</w:pPr\s*>)?", result[target:], re.IGNORECASE
+        )
+        at = target + head.end()
+        converted_xml = (result[:at] + restored + result[at:]).replace("\x1d", "")
+    return converted_xml
+
+
 def _relocate_passthrough_anchors(
     converted_xml: str, original_xml: str, pristine_document: bool = False,
 ) -> str:
@@ -27207,6 +27298,9 @@ def postprocess_writer_docx(
     new_xml = _relocate_passthrough_anchors(
         new_xml, original_xml, pristine_document=pristine_document,
     )
+    # Khung đã dời đi để lại <mc:Choice> rỗng và bản dự phòng cũ: bỏ, nếu không hộp chữ hiện hai lần.
+    new_xml = _drop_empty_writer_drawings(new_xml)
+    new_xml = _restore_edited_writer_textboxes(new_xml, original_xml, source_html)
     new_xml = _relocate_passthrough_table_textboxes(new_xml, original_xml)
     deleted_names = {
         str(item.get("anchorName"))
@@ -34255,6 +34349,63 @@ def _run_fx_html_ranges(inner: str) -> tuple[str, list[tuple[int, int, str]]]:
     return "".join(plain), ranges
 
 
+# Ký tự điều khiển không thể có trong XML/HTML hợp lệ, và được _run_fx_nws coi là khoảng trắng nên không lọt vào khóa chữ.
+_RUN_FX_BOX_MARK = "\x1d"
+_RUN_FX_BOX_SEP = "\x1e"
+
+
+def _run_fx_split_boxes(text: str, spans: list[tuple[int, int]]) -> str:
+    """Tách nội dung hộp chữ ra cuối chuỗi, để đoạn chứa hộp chữ không bị cắt ở </w:p>, </p> đầu tiên bên trong hộp."""
+    outer: list[str] = []
+    boxes: list[str] = []
+    last = 0
+    for start, end in spans:
+        outer.append(text[last:start])
+        outer.append(_RUN_FX_BOX_MARK)
+        boxes.append(text[start:end])
+        last = end
+    outer.append(text[last:])
+    return _RUN_FX_BOX_SEP.join(["".join(outer), *boxes])
+
+
+def _run_fx_join_boxes(text: str) -> str:
+    """Ngược lại của _run_fx_split_boxes."""
+    outer, *boxes = text.split(_RUN_FX_BOX_SEP)
+    if not boxes:
+        return text
+    parts = outer.split(_RUN_FX_BOX_MARK)
+    return parts[0] + "".join(box + part for box, part in zip(boxes, parts[1:]))
+
+
+def _run_fx_xml_box_spans(document_xml: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    outer_end = -1
+    for start, end in _xml_element_ranges(document_xml, "w:txbxContent"):
+        if start < outer_end or document_xml[start:end].endswith("/>"):
+            continue
+        outer_end = end
+        spans.append((document_xml.index(">", start) + 1, document_xml.rindex("<", start, end)))
+    return spans
+
+
+def _run_fx_html_box_spans(html_text: str) -> list[tuple[int, int]]:
+    """Phần bên trong từng <span id="FrameN"> ngoài cùng (hộp chữ do LibreOffice xuất)."""
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    while True:
+        opening = re.compile(r'<span\b[^>]*\bid="Frame\d+"[^>]*>', re.IGNORECASE).search(html_text, cursor)
+        if not opening:
+            return spans
+        depth = 1
+        cursor = opening.end()
+        for tag in re.compile(r"<(/?)span\b[^>]*>", re.IGNORECASE).finditer(html_text, opening.end()):
+            depth += -1 if tag.group(1) else 1
+            if depth == 0:
+                spans.append((opening.end(), tag.start()))
+                cursor = tag.end()
+                break
+
+
 def _run_fx_xml_paragraphs(document_xml: str):
     for match in re.finditer(r"<w:p\b[^>]*>[\s\S]*?</w:p\s*>", document_xml):
         yield match
@@ -34461,6 +34612,7 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
         return html_text
     if not document_xml:
         return html_text
+    document_xml = _run_fx_split_boxes(document_xml, _run_fx_xml_box_spans(document_xml))
 
     queues: dict[str, list[tuple[list[tuple[int, int, str]], list[str]]]] = {}
     for para in _run_fx_xml_paragraphs(document_xml):
@@ -34485,6 +34637,7 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
     if not any(ranges or ptokens for lst in queues.values() for ranges, ptokens in lst):
         return html_text
 
+    html_text = _run_fx_split_boxes(html_text, _run_fx_html_box_spans(html_text))
     out: list[str] = []
     last = 0
     for open_start, _unused, tag, attrs, inner_start, inner_end, inner in _run_fx_html_paragraphs_with_tag(html_text):
@@ -34506,7 +34659,7 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
         out.append(_run_fx_wrap_inner(inner, ranges) if ranges else inner)
         last = inner_end
     out.append(html_text[last:])
-    return "".join(out)
+    return _run_fx_join_boxes("".join(out))
 
 
 def _run_fx_wrap_inner(inner: str, ranges: list[tuple[int, int, str]]) -> str:
@@ -34777,6 +34930,7 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
     if not any(ranges or ptokens for lst in queues.values() for ranges, ptokens, _lh in lst):
         return docx_bytes
 
+    document_xml = _run_fx_split_boxes(document_xml, _run_fx_xml_box_spans(document_xml))
     pieces: list[str] = []
     last = 0
     for para in _run_fx_xml_paragraphs(document_xml):
@@ -34852,7 +35006,7 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
     patched = "".join(pieces)
     if patched == document_xml:
         return docx_bytes
-    result = patch_ooxml_zip(docx_bytes, {"word/document.xml": patched.encode("utf-8")})
+    result = patch_ooxml_zip(docx_bytes, {"word/document.xml": _run_fx_join_boxes(patched).encode("utf-8")})
     return _writer_postprocess_numbering_dedup(result, source_docx)
 
 

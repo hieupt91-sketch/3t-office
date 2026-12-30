@@ -5000,6 +5000,29 @@ export class WriterAdapter {
     return (hash >>> 0).toString(16).padStart(8, "0");
   }
 
+  /**
+   * Hộp chữ neo giữa đoạn (LibreOffice hay đặt sau chữ cái đầu) làm bộ nhập HTML tách đoạn thành hai lúc lưu.
+   * Đưa hộp chữ ra trước đoạn chứa nó và trả đoạn về thẻ <p>; trả về các đoạn đã dựng lại.
+   */
+  _liftTextBoxesForExport(root) {
+    const lifted = [];
+    if (!root?.querySelectorAll) return lifted;
+    for (const holder of Array.from(root.querySelectorAll("div[data-vno-float-anchor]"))) {
+      const boxes = Array.from(holder.querySelectorAll('span[data-vno-float="textbox"]'))
+        .filter((box) => !box.parentElement?.closest?.('span[data-vno-float="textbox"]'));
+      if (!boxes.length || !holder.parentNode) continue;
+      for (const box of boxes) holder.parentNode.insertBefore(box, holder);
+      if (holder.querySelector("p,div,table,ul,ol,h1,h2,h3,h4,h5,h6")) continue;
+      holder.normalize();
+      const paragraph = holder.ownerDocument.createElement("p");
+      for (const { name, value } of Array.from(holder.attributes)) paragraph.setAttribute(name, value);
+      while (holder.firstChild) paragraph.appendChild(holder.firstChild);
+      holder.replaceWith(paragraph);
+      lifted.push(paragraph);
+    }
+    return lifted;
+  }
+
   _markImportedParagraphsUntouched(root = this.bodyDom) {
     if (!root?.children) return;
     const paragraphs = root.querySelectorAll
@@ -5009,6 +5032,16 @@ export class WriterAdapter {
       if (!/^(?:P|H[1-6])$/i.test(element.tagName || "") || typeof element.setAttribute !== "function") continue;
       element.setAttribute("data-vno-src-hash", this._untouchedParagraphFingerprint(element.innerHTML));
       element.setAttribute("data-vno-src-props", this._paragraphPropsFingerprint(element));
+    }
+    // Đoạn chứa hộp chữ là <div>: ghi vân tay của đúng dạng <p> sẽ có lúc lưu.
+    for (const holder of Array.from(root.querySelectorAll?.("div[data-vno-float-anchor]") || [])) {
+      if (typeof holder.cloneNode !== "function" || !holder.ownerDocument?.createElement) continue;
+      const stage = holder.ownerDocument.createElement("div");
+      stage.appendChild(holder.cloneNode(true));
+      const [paragraph] = this._liftTextBoxesForExport(stage);
+      if (!paragraph) continue;
+      holder.setAttribute("data-vno-src-hash", this._untouchedParagraphFingerprint(paragraph.innerHTML));
+      holder.setAttribute("data-vno-src-props", this._paragraphPropsFingerprint(paragraph));
     }
     // Bảng, hàng, ô: vân tay thuộc tính để lúc lưu biết phần nào người dùng đã sửa (tô nền, căn dọc, viền, độ rộng...).
     if (root.querySelectorAll) {
@@ -5165,7 +5198,15 @@ export class WriterAdapter {
         topCm: Number.isFinite(verticalOffset) ? Number((verticalOffset / 360000).toFixed(3)) : null,
         widthCm: extent ? Number((Number(extent[1]) / 360000).toFixed(3)) : null,
         heightCm: extent ? Number((Number(extent[2]) / 360000).toFixed(3)) : null,
-        pageIndex
+        pageIndex,
+        name: (body.match(/<wp:docPr\b[^>]*\bname="([^"]*)"/i)?.[1] || "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"),
+        // Lề trong của hộp chữ (EMU sang cm); Word mặc định 0,254 cm hai bên và 0,127 cm trên dưới.
+        boxPadding: [["tIns", 45720], ["rIns", 91440], ["bIns", 45720], ["lIns", 91440]].map(([side, fallback]) => {
+          const value = body.match(new RegExp(`<wps:bodyPr\\b[^>]*\\b${side}="(\\d+)"`, "i"))?.[1];
+          return `${Number((Number(value ?? fallback) / 360000).toFixed(3))}cm`;
+        }).join(" "),
+        boxText: /<wpg:wgp\b/i.test(body) ? "" : [...body.matchAll(/<w:txbxContent\b[^>]*>([\s\S]*?)<\/w:txbxContent>/gi)]
+          .map((box) => [...box[1].matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/gi)].map((t) => t[1]).join("")).join("").replace(/\s+/g, "")
       };
     });
   }
@@ -5205,6 +5246,8 @@ export class WriterAdapter {
       const paragraphIndex = (sourcePrefix.match(/<w:p(?:\s|>)/gi) || []).length;
       const docPrName = escapeAttr(anchorXml.match(/<wp:docPr\b[^>]*\bname=["']([^"']*)["']/i)?.[1] || "");
       const anchorsGroup = /<wpg:wgp\b/i.test(content);
+      // Hộp chữ đứng riêng đã hiện bằng khung chữ và ảnh nền của LibreOffice; vẽ thêm hình sẽ đè lên chữ.
+      if (!anchorsGroup && /<w:txbxContent\b/i.test(content)) continue;
       let docPrNameApplied = false;
       let groupTransform = null;
       if (anchorsGroup) {
@@ -5237,7 +5280,14 @@ export class WriterAdapter {
         const xfrmAttrs = xfrm.match(/<a:xfrm\b([^>]*)>/i)?.[1] || "";
         const flipH = /\bflipH=["'](?:1|true)["']/i.test(xfrmAttrs);
         const flipV = /\bflipV=["'](?:1|true)["']/i.test(xfrmAttrs);
-        const fill = wspXml.match(/<a:solidFill\b[^>]*>[\s\S]*?<a:srgbClr\b[^>]*\bval=["']([0-9A-F]{6})["']/i)?.[1];
+        // Không tô: có noFill, hoặc không khai báo gì và cũng không có kiểu tô (fillRef). Viền cũng vậy với a:ln và lnRef.
+        const spPr = wspXml.match(/<wps:spPr\b[^>]*>([\s\S]*?)<\/wps:spPr>/i)?.[1] || "";
+        const lineXml = spPr.match(/<a:ln\b[^>]*?(?:\/>|>[\s\S]*?<\/a:ln>)/i)?.[0] || "";
+        const fillXml = spPr.replace(lineXml, "");
+        const styled = (ref) => Number(wspXml.match(new RegExp(`<a:${ref}\\b[^>]*\\bidx=["'](\\d+)`, "i"))?.[1] || 0) > 0;
+        const noFill = !!spPr && (/<a:noFill\b/i.test(fillXml) || (!/<a:\w*Fill\b/i.test(fillXml) && !styled("fillRef")));
+        const noStroke = !!spPr && (/<a:noFill\b/i.test(lineXml) || (!/<a:\w*Fill\b/i.test(lineXml) && !styled("lnRef")));
+        const fill = fillXml.match(/<a:solidFill\b[^>]*>[\s\S]*?<a:srgbClr\b[^>]*\bval=["']([0-9A-F]{6})["']/i)?.[1];
         const stroke = wspXml.match(/<a:ln\b[^>]*>[\s\S]*?<a:solidFill\b[^>]*>[\s\S]*?<a:srgbClr\b[^>]*\bval=["']([0-9A-F]{6})["']/i)?.[1];
         const childName = wspXml.match(/<wps:cNvPr\b[^>]*\bname=["']([^"']*)["']/i)?.[1] || "";
         const preferredName = !anchorsGroup || !docPrNameApplied ? docPrName : "";
@@ -5246,7 +5296,7 @@ export class WriterAdapter {
         result.push({ id: shapeName, name: shapeName, type, shapeType: type,
           x: leftBase + emuToPx(x), y: topBase + emuToPx(y),
           w: Math.max(1, emuToPx(w)), h: Math.max(1, emuToPx(h)), width: Math.max(1, emuToPx(w)), height: Math.max(1, emuToPx(h)),
-          fill: fill ? `#${fill}` : type === "line" ? "none" : "#2563eb", stroke: stroke ? `#${stroke}` : "#0f172a", strokeWidth: 2,
+          fill: fill ? `#${fill}` : type === "line" || noFill ? "none" : "#2563eb", stroke: stroke ? `#${stroke}` : noStroke ? "none" : "#0f172a", strokeWidth: 2,
           flipH, flipV, anchorName: docPrName, sourceDocPrName: docPrName,
           sourceShapeName: childName, sourceOffsetScaleX: groupTransform?.sx || 1,
           sourceOffsetScaleY: groupTransform?.sy || 1, paragraphIndex,
@@ -7930,6 +7980,7 @@ export class WriterAdapter {
       imageSourceCounts.set(match[1], (imageSourceCounts.get(match[1]) || 0) + 1);
     }
 
+    const decodeAttr = (s) => String(s || "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
     const normalizeText = (s) => String(s || "").replace(/<[^>]+>/g, "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 
     const openRe = /<span\b([^>]*)>/gi;
@@ -7985,6 +8036,13 @@ export class WriterAdapter {
 
     const marginLeftCm = Number(page?.margins?.left || 0) / 10;
     const marginTopCm = Number(page?.margins?.top || 0) / 10;
+    // Khung nổi nằm trong đoạn, mà đoạn bắt đầu ngay ở lề trái: vị trí tính theo lề hoặc cột giữ nguyên,
+    // vị trí tính theo mép giấy phải trừ lề trái.
+    const floatLeftInBody = (meta, left, pageByDefault = false) => {
+      const from = String(meta.relativeH).toLowerCase();
+      const fromPage = from === "page" || (pageByDefault && from !== "margin" && from !== "column");
+      return fromPage ? Number((left - marginLeftCm).toFixed(3)) : left;
+    };
 
     // Pass 1 & 2: Match textboxes to group wsp
     const matchedWspBySpan = new Map();
@@ -8063,18 +8121,66 @@ export class WriterAdapter {
       }
     }
 
+    // Hộp chữ Word (wps:wsp có chữ) được LibreOffice xuất thành HAI phần liền nhau: ảnh nền <img name="ShapeN"> rồi
+    // khung <span id="FrameN"> không có vị trí. Ghép khung với đúng neo gốc theo chữ, nếu không khung nằm ở góc
+    // (0,0) của đoạn và che mất chữ trong đoạn.
+    const boxAnchorBySpan = new Map();
+    const layoutGaps = [];
+    const boxAnchorByImage = new Map();
+    const pairedAnchors = new Set();
+    if (inlineImages.length && anchors.some((a) => a.boxText)) {
+      for (let sIdx = 0; sIdx < spans.length; sIdx++) {
+        const sp = spans[sIdx];
+        if (!sp.isTextbox || matchedWspBySpan.has(sIdx) || /\bposition\s*:\s*absolute\b/i.test(sp.style)) continue;
+        const imgInfo = inlineImages.find((item) => item.end <= sp.startPos && !src.slice(item.end, sp.startPos).trim());
+        if (!imgInfo) continue;
+        const text = normalizeText(sp.inner).replace(/\s+/g, "");
+        const anchorAt = anchors.findIndex((a, index) => !pairedAnchors.has(index) && a.boxText && a.boxText === text);
+        if (anchorAt < 0) continue;
+        pairedAnchors.add(anchorAt);
+        boxAnchorBySpan.set(sIdx, anchorAt);
+        boxAnchorByImage.set(imgInfo, anchorAt);
+        // LibreOffice xuống dòng sau ảnh nền ngay giữa từ ("Đ⏎oạn"): đó không phải dấu cách của tài liệu.
+        if (imgInfo.end < sp.startPos) layoutGaps.push({ start: imgInfo.end, end: sp.startPos, value: "" });
+        const before = spans[sIdx - 1];
+        if (before && boxAnchorBySpan.has(sIdx - 1) && before.endPos < imgInfo.start && !src.slice(before.endPos, imgInfo.start).trim()) {
+          layoutGaps.push({ start: before.endPos, end: imgInfo.start, value: "" });
+        }
+      }
+    }
+    // Ảnh neo giữ nguyên tên gốc: ghép theo tên khi tên không trùng. Ghép theo thứ tự sẽ lệch khi có ảnh neo
+    // được LibreOffice xuất thành <img align> trần.
+    const anchorsByName = new Map();
+    anchors.forEach((a, index) => { if (a.name) anchorsByName.set(a.name, anchorsByName.has(a.name) ? -1 : index); });
+    const imageAnchorBySpan = new Map();
+    spans.forEach((sp, sIdx) => {
+      if (!sp.isImage) return;
+      const at = anchorsByName.get(decodeAttr(sp.inner.match(/<img\b[^>]*\bname="([^"]*)"/i)?.[1]));
+      if (!(at >= 0) || pairedAnchors.has(at) || anchors[at].sourceGroup) return;
+      pairedAnchors.add(at);
+      imageAnchorBySpan.set(sIdx, at);
+    });
+    for (const bare of src.matchAll(/<img\b[^>]*\bname="([^"]*)"[^>]*>/gi)) {
+      const at = anchorsByName.get(decodeAttr(bare[1]));
+      if (at >= 0 && !anchors[at].sourceGroup) pairedAnchors.add(at);
+    }
+    const nextAnchorIndex = () => {
+      while (pairedAnchors.has(anchorIndex)) anchorIndex++;
+      return anchorIndex++;
+    };
+
     const imageSpans = [];
     const imageIndexByAnchor = new Map();
     const textboxesByAnchor = new Map();
     const textboxesByInlineGroup = new Map();
-    const spanReplacements = [];
+    const spanReplacements = [...layoutGaps];
 
     // Identify images first so we can attach textboxes to the right anchor image
     for (let sIdx = 0; sIdx < spans.length; sIdx++) {
       const sp = spans[sIdx];
       if (!sp.isImage) continue;
 
-      const imgK = anchorIndex++;
+      const imgK = imageAnchorBySpan.has(sIdx) ? imageAnchorBySpan.get(sIdx) : nextAnchorIndex();
       imageIndexByAnchor.set(imgK, imageSpans.length);
 
       const { style, inner, startPos, endPos } = sp;
@@ -8093,9 +8199,9 @@ export class WriterAdapter {
       const height = meta.sourceGroup && meta.heightCm ? meta.heightCm : htmlHeight;
 
       const isPageRel = ["page", "margin"].includes(String(meta.relativeV).toLowerCase());
-      const displayLeft = ["margin", "column"].includes(String(meta.relativeH).toLowerCase()) ? left + marginLeftCm : left;
+      const displayLeft = floatLeftInBody(meta, left);
       const displayTop = ["margin"].includes(String(meta.relativeV).toLowerCase()) ? top + marginTopCm : top;
-      const canvasLeft = Number((displayLeft - marginLeftCm).toFixed(3));
+      const canvasLeft = floatLeftInBody(meta, left, true);
       const canvasTop = Number((displayTop - marginTopCm).toFixed(3));
 
       const cleanedStyle = style.replace(/\b(?:position|top|left|width|height|float)\s*:\s*[^;]+;?\s*/gi, "").trim();
@@ -8139,11 +8245,14 @@ export class WriterAdapter {
         // → canvas 5 trang, Word 3.
         let ancK = null;
         let meta = null;
-        if (floatingGroupIdx < groupAnchors.length) {
+        if (boxAnchorByImage.has(imgInfo)) {
+          ancK = boxAnchorByImage.get(imgInfo);
+          meta = anchors[ancK];
+        } else if (floatingGroupIdx < groupAnchors.length) {
           meta = groupAnchors[floatingGroupIdx++];
           ancK = anchors.indexOf(meta);
         } else {
-          ancK = anchorIndex++;
+          ancK = nextAnchorIndex();
           meta = anchors[ancK] || { relativeH: "paragraph", relativeV: "paragraph", wrap: "wrapNone", behindDoc: false, pageIndex: 0 };
         }
 
@@ -8158,9 +8267,9 @@ export class WriterAdapter {
         const height = meta.sourceGroup && meta.heightCm ? meta.heightCm : (meta.heightCm || htmlHeight);
 
         const isPageRel = ["page", "margin"].includes(String(meta.relativeV).toLowerCase());
-        const displayLeft = ["margin", "column"].includes(String(meta.relativeH).toLowerCase()) ? left + marginLeftCm : left;
+        const displayLeft = floatLeftInBody(meta, left);
         const displayTop = ["margin"].includes(String(meta.relativeV).toLowerCase()) ? top + marginTopCm : top;
-        const canvasLeft = Number((displayLeft - marginLeftCm).toFixed(3));
+        const canvasLeft = floatLeftInBody(meta, left, true);
         const canvasTop = Number((displayTop - marginTopCm).toFixed(3));
 
         const canvasGeometry = (hasNativeGroup && isPageRel)
@@ -8240,15 +8349,42 @@ export class WriterAdapter {
           }
         }
       } else {
+        if (boxAnchorBySpan.has(sIdx)) {
+          const anchorAt = boxAnchorBySpan.get(sIdx);
+          const meta = anchors[anchorAt];
+          const left = meta.leftCm ?? 0;
+          const top = meta.topCm ?? 0;
+          const displayLeft = floatLeftInBody(meta, left);
+          const displayTop = String(meta.relativeV).toLowerCase() === "margin" ? top + marginTopCm : top;
+          // Hộp nằm ngay góc trái đầu đoạn và chữ chạy quanh: cho trôi trái để chữ đứng cạnh, không bị hộp đè lên.
+          // Các vị trí khác giữ tuyệt đối vì CSS không trôi được theo tọa độ. Lúc lưu vẫn dùng data-vno-left/top.
+          const leading = normalizeText(src.slice(src.lastIndexOf("<p", startPos), startPos));
+          const besideText = /^wrap(?:Square|Tight|Through)$/i.test(meta.wrap) && !meta.behindDoc && meta.widthCm
+            && ["paragraph", "line"].includes(String(meta.relativeV).toLowerCase())
+            && displayLeft >= 0 && displayLeft < 0.5 && displayTop >= 0 && displayTop < 0.3 && leading.length <= 1;
+          const boxPlace = besideText
+            ? `position:relative;float:left;margin:${displayTop}cm 0.318cm 0 ${displayLeft}cm;`
+            : `position:absolute;left:${displayLeft}cm;top:${displayTop}cm;`;
+          // Nền và viền đã có trong ảnh nền ShapeN: để khung trong suốt.
+          const cleanedStyle = style
+            .replace(/\b(?:position|top|left|width|height|float)\s*:\s*[^;]+;?\s*/gi, "")
+            .replace(/\b(?:background(?:-color)?|padding|border)\s*:\s*[^;]+;?\s*/gi, "").trim();
+          spanReplacements.push({
+            start: startPos,
+            end: endPos,
+            value: `<span data-vno-float="textbox" data-vno-source-anchor="${anchorAt}" data-vno-source-group="0" data-vno-left="${left}" data-vno-top="${top}" data-vno-width="${meta.widthCm || 0}" data-vno-height="${meta.heightCm || 0}" data-vno-relative-h="${meta.relativeH}" data-vno-relative-v="${meta.relativeV}" data-vno-wrap="${meta.wrap}" data-vno-behind="${meta.behindDoc ? "1" : "0"}" style="${boxPlace}${meta.widthCm ? `width:${meta.widthCm}cm;` : ""}${meta.heightCm ? `min-height:${meta.heightCm}cm;` : ""}z-index:2;background:transparent;box-sizing:border-box;padding:${meta.boxPadding};${cleanedStyle}">${inner}</span>`
+          });
+          continue;
+        }
         // Standalone textbox: consume next anchor (DO NOT take sourceGroup or group dimensions)
-        const meta = anchors[anchorIndex++] || { relativeH: "paragraph", relativeV: "paragraph", wrap: "wrapNone", behindDoc: false };
+        const meta = anchors[nextAnchorIndex()] || { relativeH: "paragraph", relativeV: "paragraph", wrap: "wrapNone", behindDoc: false };
         const value = (name) => style.match(new RegExp(`\\b${name}\\s*:\\s*([^;]+)`, "i"))?.[1];
         const htmlLeft = this._cssLengthToCm(value("left")) ?? 0;
         const htmlTop = this._cssLengthToCm(value("top")) ?? 0;
         const htmlWidth = this._cssLengthToCm(value("width")) ?? 0;
         const htmlHeight = this._cssLengthToCm(value("height")) ?? 0;
 
-        const displayLeft = ["margin", "column"].includes(String(meta.relativeH).toLowerCase()) ? htmlLeft + marginLeftCm : htmlLeft;
+        const displayLeft = floatLeftInBody(meta, htmlLeft);
         const displayTop = ["margin"].includes(String(meta.relativeV).toLowerCase()) ? htmlTop + marginTopCm : htmlTop;
         const cleanedStyle = style.replace(/\b(?:position|top|left|width|height|float)\s*:\s*[^;]+;?\s*/gi, "").trim();
         const spanHtml = `<span data-vno-float="textbox" data-vno-source-group="0" data-vno-left="${htmlLeft}" data-vno-top="${htmlTop}" data-vno-width="${htmlWidth}" data-vno-height="${htmlHeight}" data-vno-relative-h="${meta.relativeH}" data-vno-relative-v="${meta.relativeV}" data-vno-wrap="${meta.wrap}" data-vno-behind="${meta.behindDoc ? "1" : "0"}" style="position:absolute;left:${displayLeft}cm;top:${displayTop}cm;${htmlWidth ? `width:${htmlWidth}cm;` : ""}${htmlHeight ? `height:${htmlHeight}cm;` : ""}z-index:2;${cleanedStyle}">${inner}</span>`;
@@ -8338,7 +8474,7 @@ export class WriterAdapter {
       const paragraphStyle = opening[0].match(/\bstyle=["']([^"']*)/i)?.[1] || "";
       const paragraphMarginLeft = this._cssLengthToCm(paragraphStyle.match(/\bmargin-left\s*:\s*([^;]+)/i)?.[1]) || 0;
       const adjustedInner = paragraphMarginLeft === 0 ? inner : inner.replace(
-        /<span\b([^>]*data-vno-relative-h=["']page["'][^>]*)>/gi,
+        /<span\b([^>]*data-vno-relative-h=["'](?:page|margin|column)["'][^>]*)>/gi,
         (floatTag, attrs) => {
           const currentLeft = this._cssLengthToCm(attrs.match(/\bleft\s*:\s*([^;"']+)/i)?.[1]);
           if (currentLeft == null) return floatTag;
@@ -18879,7 +19015,8 @@ export class WriterAdapter {
           return `<img${withoutStyle} style="${style}">`;
         });
       } else {
-        replacement = `<div data-vno-float-export="textbox" style="${style}">${inner}</div>`;
+        const sourceAnchor = attr("data-vno-source-anchor");
+        replacement = `<div data-vno-float-export="textbox"${sourceAnchor ? ` data-vno-source-anchor="${sourceAnchor}"` : ""} style="${style}">${inner}</div>`;
       }
       result += src.slice(cursor, opening.index) + replacement;
       cursor = close + 7;
@@ -19314,6 +19451,7 @@ export class WriterAdapter {
       if (acceptedView) {
         bodyHtml = this._stripSessionMarkup(this._acceptedReviewHtml(exportRoot.innerHTML));
       } else {
+        this._liftTextBoxesForExport(exportRoot);
         this._markCurrentUntouchedParagraphs(exportRoot);
         this._acceptReviewInNotesForExport(exportRoot);
         const tableEdits = this._tableEditsForExport(exportRoot);
