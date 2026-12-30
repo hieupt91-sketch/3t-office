@@ -2235,7 +2235,7 @@ def _apply_native_export_postprocess(
                         patched, source_html=source_html,
                     )
                     patched = patcher.postprocess_writer_run_effects(
-                        patched, source_html=source_html,
+                        patched, source_html=source_html, source_docx=original_docx,
                     )
                     patched = patcher.postprocess_writer_strip_markers(patched)
                     patched = patcher.postprocess_writer_schema_fixes(patched)
@@ -6295,6 +6295,8 @@ class VnOfficeApi:
                     saved = save_module.save_cells(client, source=target_path, target=out_path, delta=delta)
                 except save_module.EngineSaveFallback as exc:
                     return fallback(exc.reason)
+                # Windows không cho thay tệp khi tiến trình khác còn giữ nó: engine phải buông tệp gốc trước.
+                client.close()
 
                 def before_replace(dest):
                     self._raise_if_changed_on_disk(target_path)

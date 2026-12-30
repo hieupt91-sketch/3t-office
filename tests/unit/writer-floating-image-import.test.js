@@ -162,7 +162,14 @@ export async function runWriterFloatingImageImportTests() {
       '<wp:anchor><wp:positionH relativeFrom="margin"/><wp:positionV relativeFrom="margin"/><wp:wrapNone/></wp:anchor>',
       { margins: { left: 30, top: 20 } }
     );
-    check(normalized.includes("left:4cm") && normalized.includes("top:4cm"), `Margins were not applied: ${normalized}`);
+    // Đoạn chứa ảnh đã bắt đầu ở lề trái, cộng thêm lề nữa là ảnh lệch phải 3 cm (đo trong app thật so với bản PDF).
+    check(normalized.includes("left:1cm") && normalized.includes("top:4cm"), `Margins were not applied: ${normalized}`);
+    const fromPage = adapter._preserveImportedFloatingFrames(
+      '<span class="sd-abs-pos" style="position:absolute;left:5cm;top:2cm;width:3cm;height:4cm"><img src="x"></span>',
+      '<wp:anchor><wp:positionH relativeFrom="page"/><wp:positionV relativeFrom="paragraph"/><wp:wrapNone/></wp:anchor>',
+      { margins: { left: 30, top: 20 } }
+    );
+    check(fromPage.includes("left:2cm"), `Page-relative offset must drop the left margin: ${fromPage}`);
   });
 
   test("Rasterized OOXML group uses native page geometry instead of LibreOffice HTML geometry", () => {
@@ -528,7 +535,50 @@ export async function runWriterFloatingImageImportTests() {
     check(!/<div[^>]*page-break-before/.test(exported), `Div carrier must not keep the page break: ${exported}`);
   });
 
+  test("Text box is placed at its own anchor, and does not cover or split the paragraph", () => {
+    const run = (name, text) => `<w:drawing><wp:anchor><wp:positionH relativeFrom="column"><wp:posOffset>3600000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>360000</wp:posOffset></wp:positionV><wp:extent cx="1800000" cy="720000"/><wp:wrapNone/><wp:docPr id="1" name="${name}"/><wps:wsp><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></wp:anchor></w:drawing>`;
+    const picture = '<w:drawing><wp:anchor><wp:positionH relativeFrom="page"/><wp:positionV relativeFrom="paragraph"/><wp:docPr id="2" name="Logo"/><pic:pic/></wp:anchor></w:drawing>';
+    const xml = `<w:body><w:p>${run("Hop 1", "chữ hộp")}</w:p><w:p>${picture}</w:p></w:body>`;
+    const html = '<p>Đ<img src="g" name="Shape1" align="left" width="189" height="76">\n<span id="Frame1" dir="ltr" style="float: left; width: 1.97in; border: none; padding: 0in; background: #ffffff"><p>\n\tchữ hộp</p>\n</span>oạn văn</p>'
+      + '<p><span class="sd-abs-pos" style="position:absolute;left:5cm;top:1cm;width:3cm"><img src="x" name="Logo"></span>Ảnh</p>';
+    const adapter = new WriterAdapter(null);
+    const out = adapter._preserveImportedFloatingFrames(html, xml, { margins: { left: 30, top: 20 } });
+    const box = out.match(/<span data-vno-float="textbox"[^>]*>/)?.[0] || "";
+    check(box.includes('data-vno-source-anchor="0"'), `Box not tied to its anchor: ${box}`);
+    check(/style="position:absolute;left:10cm;top:1cm;width:5cm;min-height:2cm;/.test(box), `Box not at its anchor: ${box}`);
+    check(box.includes("background:transparent") && !box.includes("#ffffff"), `Box must not cover text: ${box}`);
+    check(!/<\/span>\n<span data-vno-float="textbox"/.test(out), "Layout newline left inside a word");
+    // Hộp thứ hai trong cùng đoạn: LibreOffice xuống dòng cả trước ảnh nền, ngay giữa từ.
+    const frame = (n, text, before = "") => `${before}<img src="g" name="Shape${n}" align="left" width="9" height="9">\n<span id="Frame${n}" style="float: left; width: 1in"><p>\n\t${text}</p>\n</span>`;
+    const two = adapter._preserveImportedFloatingFrames(
+      `<p>B${frame(1, "hộp một")}áo cáo h${frame(2, "hộp hai", "\n")}ết và\nhết</p>`,
+      `<w:body><w:p>${run("A", "hộp một")}<w:r><w:t>Báo cáo </w:t></w:r>${run("B", "hộp hai")}<w:r><w:t>hết và hết</w:t></w:r></w:p></w:body>`,
+      { margins: { left: 30, top: 20 } });
+    const words = two.replace(/<p>\s*hộp (?:một|hai)<\/p>\s*/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    check(words === "Báo cáo hết và hết", `Words were cut around the boxes: ${words}`);
+    check(/data-vno-relative-h="page"[^>]*left:2cm/.test(out), `Named picture took another anchor: ${out}`);
+    check(adapter._ooxmlImportedBasicShapes(xml).length === 0, "A text box must not get an extra shape drawn over it");
+  });
+
+  test("Imported rectangle without a declared fill stays unfilled", () => {
+    const shape = (spPr) => new WriterAdapter(null)._ooxmlImportedBasicShapes(
+      `<w:p><wp:anchor><wp:extent cx="1" cy="1"/><wps:wsp><wps:spPr><a:prstGeom prst="rect"/>${spPr}</wps:spPr></wps:wsp></wp:anchor></w:p>`
+    )[0];
+    check(shape("").fill === "none" && shape("").stroke === "none", "Undeclared fill was painted");
+    check(shape("<a:noFill/><a:ln><a:noFill/></a:ln>").fill === "none", "noFill was painted");
+    const full = shape('<a:solidFill><a:srgbClr val="FFF2CC"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></a:ln>');
+    check(full.fill === "#FFF2CC" && full.stroke === "#C00000", `Declared colours lost: ${JSON.stringify(full)}`);
+  });
+
+  test("Picture in front of text keeps its column offset when LibreOffice drops it", () => {
+    const xml = '<w:body><w:p><wp:anchor><wp:positionH relativeFrom="column"><wp:posOffset>1440000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>360000</wp:posOffset></wp:positionV><wp:extent cx="720000" cy="360000"/>WRAP<wp:docPr id="1" name="Ảnh 1"/><pic:pic/></wp:anchor></w:p></w:body>';
+    const html = '<p><img src="x" name="Ảnh 1" align="left" width="76" height="38" border="0"/>Chữ</p>';
+    const open = (wrap) => new WriterAdapter(null)._preserveImportedFloatingFrames(html, xml.replace("WRAP", wrap), { margins: { left: 30, top: 20 } });
+    const free = open("<wp:wrapNone/>");
+    check(/data-vno-float="image"[^>]*style="position:absolute;left:4cm;top:1cm;width:2cm;height:1cm;/.test(free), `Offset lost: ${free}`);
+    check(!/align=/.test(free), `Alignment hint must go: ${free}`);
+    check(open('<wp:wrapSquare wrapText="bothSides"/>') === html, "Text must keep flowing around a square-wrapped picture");
+  });
+
   return results;
 }
-
-

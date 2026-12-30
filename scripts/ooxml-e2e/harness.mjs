@@ -11,12 +11,14 @@ export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.r
     cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
   });
   let errorText = "";
-  child.stderr.on("data", data => { errorText = (errorText + data).slice(-3000); if (log) process.stderr.write(data); });
+  child.stderr.on("data", data => { errorText = (errorText + data).slice(-12000); if (log) process.stderr.write(data); });
   await new Promise((resolve, reject) => {
     setTimeout(() => { child.kill(); reject(new Error(`app_bridge chưa sẵn sàng sau 120 giây. ${errorText}`)); }, 120000).unref();
     child.stdout.on("data", data => { if (String(data).includes("READY")) resolve(); });
     child.on("exit", code => reject(new Error(`app_bridge thoát với mã ${code}. ${errorText}`)));
   });
+  let stopping = false;
+  child.on("exit", (code, signal) => { if (!stopping) console.log(`[cầu nối] thoát giữa chừng, mã ${code}, tín hiệu ${signal}\n${errorText}`); });
   const progress = text => { if (process.env.CI) console.log(`[khởi động] ${text}`); };
   progress("cầu nối sẵn sàng");
   const { chromium } = createRequire(import.meta.url)("playwright");
@@ -48,10 +50,19 @@ export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.r
   await page.evaluate(() => window.dispatchEvent(new Event("pywebviewready")));
   await connected;
   progress("giao diện đã nối");
+  // Lưu/mở lỗi thì ứng dụng hiện hộp thoại chờ bấm: không có hạn giờ thì bài kiểm treo câm thay vì báo lỗi.
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = (...args) => withTimeout({ page: { evaluate } }, evaluate(...args), Number(process.env.E2E_TIMEOUT_MS) || 90000, "chạy lệnh trong ứng dụng", () => errorText);
   return {
     page, errors,
     queueDialog: (...answers) => page.evaluate(list => fetch("/__api/__queue_dialog", { method: "POST", body: JSON.stringify(list) }).then(() => true), answers),
-    stop: async () => { await browser.close(); child.kill(); },
+    details: () => errorText,
+    // Trình duyệt có lúc không chịu đóng khi trang đang kẹt; không được để bài kiểm treo theo.
+    stop: async () => {
+      stopping = true;
+      await Promise.race([browser.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 15000))]);
+      child.kill();
+    },
   };
 }
 
@@ -65,16 +76,19 @@ export async function openFile(session, file, timeoutMs = 60000) {
     await adapter._backgroundSheetOpen;
     return { ok, ms: Math.round(performance.now() - started), engine: Boolean(adapter._enginePayload), path: adapter.sourceFilePath };
   });
-  return await withTimeout(session, opening, timeoutMs, `mở ${path.basename(file)}`);
+  return await withTimeout(session, opening, timeoutMs, `mở ${path.basename(file)}`, session.details);
 }
 
 /** Hộp thoại chờ bấm sẽ treo mãi; báo ra chữ đang hiện thay vì treo theo. */
-export async function withTimeout(session, work, timeoutMs, label) {
+export async function withTimeout(session, work, timeoutMs, label, details = () => "") {
   let timer;
   const late = new Promise((_resolve, reject) => {
     timer = setTimeout(async () => {
-      const text = await session.page.evaluate(() => document.body.innerText.slice(-300)).catch(() => "");
-      reject(new Error(`Quá ${timeoutMs} ms khi ${label}. Trên màn hình: ${text}`));
+      const text = await Promise.race([
+        session.page.evaluate(() => document.body.innerText.slice(-300)).catch(() => ""),
+        new Promise(resolve => setTimeout(() => resolve("(trang không trả lời)"), 5000)),
+      ]);
+      reject(new Error(`Quá ${timeoutMs} ms khi ${label}. Trên màn hình: ${text} ${details()}`));
     }, timeoutMs);
   });
   try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }

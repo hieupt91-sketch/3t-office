@@ -27,6 +27,15 @@ export async function runWriterReviewExportTests() {
     + '<w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>');
   assert.match(complexFooterFields, /Trang <span data-vno-field="PAGE">1<\/span> \/ <span data-vno-field="NUMPAGES">1<\/span>/,
     "Complex PAGE and NUMPAGES fields must return to live Writer fields instead of cached result text");
+  // Một run mang nhiều chữ và tab; trường nằm gọn trong một run; chữ có ký tự đặc biệt; hộp chữ có bản sao dự phòng.
+  const styles = '<w:style w:type="paragraph" w:styleId="Header"><w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr></w:style>';
+  const tabbed = adapter._htmlFromHeaderFooterXml('<w:hdr><w:p><w:pPr><w:pStyle w:val="Header"/></w:pPr><w:r><w:t>Trái</w:t><w:tab/><w:t>A &amp; B &lt; C</w:t><w:tab/>'
+    + '<w:fldChar w:fldCharType="begin"/><w:instrText> PAGE </w:instrText><w:fldChar w:fldCharType="separate"/><w:t>9</w:t><w:fldChar w:fldCharType="end"/><w:t>phải</w:t></w:r></w:p></w:hdr>', styles);
+  assert.equal(tabbed.replace(/<[^>]+>/g, ""), "Trái\tA &amp; B &lt; C\t1phải");
+  assert.match(tabbed, /^<p data-vno-tabs="8\.255:c:n;16\.51:r:n">/);
+  const boxed = adapter._htmlFromHeaderFooterXml('<w:hdr><w:p><w:r><mc:AlternateContent><mc:Choice><w:txbxContent><w:p><w:r><w:t>hộp</w:t></w:r></w:p></w:txbxContent></mc:Choice>'
+    + '<mc:Fallback><w:p><w:r><w:t>hộp</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent></w:r><w:r><w:t>sau</w:t></w:r></w:p><w:p/></w:hdr>');
+  assert.equal(boxed, "<p>hộp</p>\n<p>sau</p>\n<p><br></p>");
   adapter.trackChangesEnabled = true;
   adapter.comments = [{
     id: "comment-1",

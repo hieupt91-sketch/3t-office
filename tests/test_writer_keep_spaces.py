@@ -28,6 +28,11 @@ class WriterKeepSpacesTests(unittest.TestCase):
         self.assertEqual(self.mark("\nmột\nhai\n"), "một\nhai")
         self.assertEqual(self.mark("\n\t\t\tdấu\n\t\t\t cách"), "dấu__cách")
 
+    def test_line_breaks_around_images_are_layout(self):
+        for source, expected in (("\nA<img>\nB", "A<img>B"), ("A \n<img>\nB", "A <img>B"), ("A<img>\n\nB", "A<img>\nB"),
+                                 ("A  \n<img>\n\n B", "A__<img>__B"), ("A<img>\n<img>\nB", "A<img><img>B"), ("A\n<img>\nB", "A\n<img>B")):
+            self.assertEqual(self.mark(source), expected)
+
     def test_tabs_empty_paragraphs_and_app_html_are_untouched(self):
         self.assertEqual(self.mark("x\ty"), "x\ty")
         self.assertEqual(self.mark("\n\t\t<br/>\n\n\t\t"), "\n\t\t<br/>\n\n\t\t")

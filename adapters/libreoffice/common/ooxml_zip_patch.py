@@ -22589,7 +22589,14 @@ def _collect_header_footer_dependencies(
             if data is None:
                 return attrs
             dep_folder, _, dep_base = source_name.rpartition("/")
-            new_name = f"{dep_folder}/vnohf_{dep_base}" if dep_folder else f"vnohf_{dep_base}"
+            # Lưu lần sau nguồn đã mang tiền tố: không cộng dồn thành vnohf_vnohf_… mỗi lần lưu.
+            clean_base = re.sub(r"^(?:vnohf_)+", "", dep_base) or dep_base
+            stem, dot, suffix = clean_base.rpartition(".")
+            serial = 1
+            new_name = posixpath.join(dep_folder, f"vnohf_{clean_base}")
+            while extra.get(new_name, data) != data:
+                serial += 1
+                new_name = posixpath.join(dep_folder, f"vnohf_{stem}_{serial}{dot}{suffix}" if dot else f"vnohf_{clean_base}_{serial}")
             if new_name not in existing_entries or new_name in extra:
                 extra[new_name] = data
             extension = dep_base.rsplit(".", 1)[-1].lower() if "." in dep_base else ""
@@ -22601,6 +22608,25 @@ def _collect_header_footer_dependencies(
         new_rels_xml = re.sub(r"<Relationship\b[^>]*?/?>", _copy_target, rels_xml)
         extra[rels_name] = new_rels_xml.encode("utf-8")
     return extra, extensions
+
+
+def _replaced_header_footer_media(docx_bytes: bytes, replacements: dict[str, bytes]) -> set[str]:
+    """Ảnh mà bản chuyển đổi gắn vào đầu/chân trang đã bị phần gốc thay thế: trả tên để bỏ, không thì logo nằm hai bản trong tệp."""
+    def media_of(name: str, payload: bytes) -> set[str]:
+        folder = name.rsplit("/_rels/", 1)[0]
+        return {
+            posixpath.normpath(posixpath.join(folder, target))
+            for target in re.findall(r'\bTarget\s*=\s*["\']([^"\']+)["\']', payload.decode("utf-8", errors="replace"))
+            if "media/" in target and "://" not in target
+        }
+
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as package:
+        rels = {name: package.read(name) for name in package.namelist() if name.startswith("word/_rels/")}
+    replaced = [name for name in rels if name in replacements and re.fullmatch(r"word/_rels/(?:header|footer)\d+\.xml\.rels", name)]
+    stale = set().union(*(media_of(name, rels[name]) for name in replaced)) if replaced else set()
+    rels.update({name: payload for name, payload in replacements.items() if name.startswith("word/_rels/") and payload})
+    kept = set().union(*(media_of(name, payload) for name, payload in rels.items())) if rels else set()
+    return stale - kept - set(replacements)
 
 
 def _max_rels_rid(rels_xml: str) -> int:
@@ -24681,8 +24707,24 @@ def _writer_numbering_dedup_num_key(block: str, abstract_id: int) -> str:
     return f"abstract:{abstract_id}|" + _writer_xml_semantic_key(normalized)
 
 
-def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
+def _writer_referenced_num_ids(docx_bytes: bytes | None) -> set[int]:
+    """``numId`` that paragraphs, styles, headers... of the package actually use."""
+    if not docx_bytes:
+        return set()
+    with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as package:
+        return {
+            int(value)
+            for name in package.namelist()
+            if name.startswith("word/") and name.endswith(".xml") and name != "word/numbering.xml"
+            for value in re.findall(r"<w:numId\b[^>]*\bw:val=[\"'](\d+)[\"']", package.read(name).decode("utf-8", errors="replace"))
+        }
+
+
+def _writer_dedupe_numbering_xml(numbering: str, keep: set[int] | None = None) -> tuple[str, dict[int, int]]:
     """Canonicalize a numbering part and return old ``numId`` → kept ``numId``.
+
+    ``keep``: lists the source document uses. Two of them may look the same and still be different lists
+    (a second list that restarts at 1), so they are never folded into each other.
 
     This is deliberately a late, package-level pass.  ``_merge_writer_numbering``
     only sees the incoming shifted LibreOffice part; it cannot remove duplicate
@@ -24691,6 +24733,13 @@ def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
     abstracts, nums = _writer_numbering_blocks(numbering)
     if not abstracts or not nums:
         return numbering, {}
+
+    keep = keep or set()
+    kept_abstracts = {
+        int(abstract.group(1)) for block in nums
+        if (num := re.search(r"<w:num\b[^>]*\bw:numId=[\"'](\d+)[\"']", block, re.IGNORECASE)) and int(num.group(1)) in keep
+        and (abstract := re.search(r"<w:abstractNumId\b[^>]*\bw:val=[\"'](\d+)[\"']", block, re.IGNORECASE))
+    }
 
     abstract_keys: dict[int, str] = {}
     abstract_dedup_keys: dict[str, int] = {}
@@ -24710,7 +24759,7 @@ def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
         # variant, such as the final U+2022 bullet clone 1082, is folded into
         # the first matching abstract.
         existing_id = abstract_dedup_keys.get(dedup_key)
-        if existing_id is not None and raw_key not in abstract_raw_keys:
+        if existing_id is not None and raw_key not in abstract_raw_keys and abstract_id not in kept_abstracts:
             abstract_id_map[abstract_id] = existing_id
             duplicate_abstract_ids.add(abstract_id)
         else:
@@ -24739,8 +24788,8 @@ def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
         )
         key = _writer_numbering_dedup_num_key(rewritten, abstract_id)
         existing_id = kept_num_ids_by_key.get(key)
-        if existing_id is None:
-            kept_num_ids_by_key[key] = num_id
+        if existing_id is None or num_id in keep:
+            kept_num_ids_by_key.setdefault(key, num_id)
             num_id_map[num_id] = num_id
             rewritten_nums.append((num_id, rewritten, key))
         else:
@@ -24772,13 +24821,13 @@ def _writer_dedupe_numbering_xml(numbering: str) -> tuple[str, dict[int, int]]:
     return out, {old: new for old, new in num_id_map.items() if old != new}
 
 
-def _writer_postprocess_numbering_dedup(docx_bytes: bytes) -> bytes:
+def _writer_postprocess_numbering_dedup(docx_bytes: bytes, source_docx: bytes | None = None) -> bytes:
     """Deduplicate final numbering and repair every package numId reference."""
     numbering_bytes = read_zip_entry(docx_bytes, "word/numbering.xml")
     if not numbering_bytes:
         return docx_bytes
     numbering, num_id_map = _writer_dedupe_numbering_xml(
-        numbering_bytes.decode("utf-8", errors="replace")
+        numbering_bytes.decode("utf-8", errors="replace"), _writer_referenced_num_ids(source_docx),
     )
     if numbering == numbering_bytes.decode("utf-8", errors="replace") and not num_id_map:
         return docx_bytes
@@ -25425,6 +25474,97 @@ def _relocate_writer_background_anchors(converted_xml: str, original_xml: str) -
             if close >= 0:
                 result = result[:close] + f"<w:r><w:drawing>{anchor_xml}</w:drawing></w:r>" + result[close:]
     return result
+
+
+def _restore_edited_writer_textboxes(converted_xml: str, original_xml: str, source_html: str | None) -> str:
+    """Hộp chữ người dùng vừa sửa chữ: giữ nguyên khung gốc (vị trí, viền, tô, lề trong), chỉ thay phần chữ.
+
+    LibreOffice dựng lại hộp thành khung nền trắng nằm ở đoạn đầu tài liệu và để sót một ảnh nền "ShapeN".
+    """
+    if not source_html or "data-vno-source-anchor" not in source_html:
+        return converted_xml
+
+    def squash(xml: str) -> str:
+        return re.sub(r"\s+", "", _unescape_xml("".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t\s*>", xml))))
+
+    def outer_run(xml: str, position: int) -> tuple[int, int] | None:
+        return next(
+            ((start, end) for start, end in _xml_element_ranges(xml, "w:r") if start <= position < end), None
+        )
+
+    source_anchors = list(re.finditer(r"<wp:anchor\b[\s\S]*?</wp:anchor\s*>", original_xml, re.IGNORECASE))
+    box_re = re.compile(
+        r'<div\b[^>]*\bdata-vno-source-anchor="(\d+)"[^>]*\bstyle="([^"]*)"[^>]*>([\s\S]*?)</div>', re.IGNORECASE
+    )
+    used: set[int] = set()
+    for box in box_re.finditer(source_html):
+        index = int(box.group(1))
+        if "vno-edited-" not in box.group(3) or index in used or index >= len(source_anchors):
+            continue
+        used.add(index)
+        text = re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", box.group(3))))
+        source_range = outer_run(original_xml, source_anchors[index].start())
+        if not text or not source_range:
+            continue
+        source_run = original_xml[source_range[0]:source_range[1]]
+        if "<wpg:wgp" in source_run or re.search(r"\br:(?:embed|link|id|pict)=", source_run):
+            continue
+        content_ranges = _xml_element_ranges(source_run, "w:txbxContent")
+        if not content_ranges or len(re.findall(r"<wps:txbx\b", source_run)) > 1:
+            continue
+        converted_range = None
+        for match in _WRITER_ANCHOR_RE.finditer(converted_xml):
+            if _writer_anchor_has_textbox(match.group(0)) and squash(match.group(0)) == text:
+                converted_range = outer_run(converted_xml, match.start())
+                break
+        if not converted_range:
+            continue
+        converted_run = converted_xml[converted_range[0]:converted_range[1]]
+        content = re.search(r"<w:txbxContent\b[^>]*>([\s\S]*?)</w:txbxContent\s*>", converted_run, re.IGNORECASE)
+        if not content:
+            continue
+        restored = source_run
+        for start, end in reversed(content_ranges):
+            restored = f"{restored[:start]}<w:txbxContent>{content.group(1)}</w:txbxContent>{restored[end:]}"
+
+        # Đoạn chứa hộp là đoạn <p> đầu tiên đứng sau (các) hộp chữ trong HTML xuất.
+        rest = source_html[box.end():]
+        while True:
+            sibling = re.match(r"\s*" + box_re.pattern, rest, re.IGNORECASE)
+            if not sibling:
+                break
+            rest = rest[sibling.end():]
+        owner = re.match(r"\s*<(p|h[1-6])\b([^>]*)>([\s\S]*?)</\1\s*>", rest, re.IGNORECASE)
+        mark = re.search(r"\bvno-(?:untouched|edited)-\d+", owner.group(0)) if owner else None
+        placeholder = re.search(
+            r'<img\b[^>]*\bname="(Shape\d+)"[^>]*\bstyle="' + re.escape(box.group(2)), owner.group(3)
+        ) if owner else None
+
+        result = converted_xml[:converted_range[0]] + "\x1d" + converted_xml[converted_range[1]:]
+        if placeholder:
+            for match in _WRITER_ANCHOR_RE.finditer(result):
+                if _writer_anchor_name(match.group(0)) == placeholder.group(1) and "<pic:pic" in match.group(0):
+                    stale = outer_run(result, match.start())
+                    if stale:
+                        result = result[:stale[0]] + result[stale[1]:]
+                    break
+        target = None
+        if mark:
+            bookmark = re.search(rf'<w:bookmarkStart\b[^>]*\bw:name="{mark.group(0)}"', result)
+            if bookmark:
+                for start, end in _writer_body_paragraph_ranges(result):
+                    if start <= bookmark.start() < end:
+                        target = start
+                        break
+        if target is None:
+            converted_xml = result.replace("\x1d", restored)
+            continue
+        head = re.match(
+            r"<w:p\b[^>]*>\s*(?:<w:pPr\b[^>]*/>|<w:pPr\b[^>]*>[\s\S]*?</w:pPr\s*>)?", result[target:], re.IGNORECASE
+        )
+        at = target + head.end()
+        converted_xml = (result[:at] + restored + result[at:]).replace("\x1d", "")
+    return converted_xml
 
 
 def _relocate_passthrough_anchors(
@@ -26089,6 +26229,22 @@ def _restore_mid_document_sections(
     original_sections = _extract_all_docx_sections(original_xml)
     if not original_sections:
         return converted_xml, next_rid
+    # Bản chuyển đổi đã có đủ ngắt mục (phần dựng từ HTML gắn đúng chỗ): dấu ngắt trang còn lại là của người dùng.
+    if len(re.findall(r"<w:pPr\b(?:(?!</w:pPr)[\s\S])*?<w:sectPr\b", converted_xml, re.IGNORECASE)) >= len(original_sections):
+        return converted_xml, next_rid
+
+    # Ngắt trang thủ công trong tệp gốc: đoạn mang w:br, hoặc đoạn đứng ngay trước đoạn có w:pageBreakBefore. Suy theo
+    # thứ tự mà không loại các chỗ này thì ngắt mục rơi vào chỗ ngắt trang, sinh thêm một mục và một trang.
+    manual_break_texts: set[str] = set()
+    previous_text = ""
+    for match in re.finditer(r"<w:p\b(?![^>]*/>)[^>]*>[\s\S]*?</w:p\s*>", original_xml, re.IGNORECASE):
+        source_paragraph = match.group(0)
+        source_text = _paragraph_plain_text(source_paragraph)
+        if source_text and re.search(r'<w:br\b[^>]*w:type=["\']page["\']', source_paragraph, re.IGNORECASE):
+            manual_break_texts.add(source_text)
+        if previous_text and re.search(r"<w:pageBreakBefore\b(?![^>]*w:val=[\"'](?:0|false|off)[\"'])", source_paragraph, re.IGNORECASE):
+            manual_break_texts.add(previous_text)
+        previous_text = source_text
 
     # Build a map from preceding paragraph text -> section info
     # The section break in original is on a paragraph; the preceding paragraph
@@ -26152,6 +26308,8 @@ def _restore_mid_document_sections(
                 match_type = "prev_text"
 
         # Fallback: ordinal matching (nth page break -> nth section)
+        if matched_section is None and pb['para']['text'] in manual_break_texts:
+            continue
         if matched_section is None:
             # Count how many page breaks we've processed so far
             processed = len([r for r in replacements_list if r[0] < pb['para']['start']])
@@ -27140,6 +27298,9 @@ def postprocess_writer_docx(
     new_xml = _relocate_passthrough_anchors(
         new_xml, original_xml, pristine_document=pristine_document,
     )
+    # Khung đã dời đi để lại <mc:Choice> rỗng và bản dự phòng cũ: bỏ, nếu không hộp chữ hiện hai lần.
+    new_xml = _drop_empty_writer_drawings(new_xml)
+    new_xml = _restore_edited_writer_textboxes(new_xml, original_xml, source_html)
     new_xml = _relocate_passthrough_table_textboxes(new_xml, original_xml)
     deleted_names = {
         str(item.get("anchorName"))
@@ -27220,6 +27381,7 @@ def postprocess_writer_docx(
         existing_entries,
     )
     replacements.update(hf_dependencies)
+    obsolete_header_footer_media = _replaced_header_footer_media(docx_bytes, replacements)
 
     replacements.update(anchor_media)
 
@@ -27384,7 +27546,7 @@ def postprocess_writer_docx(
         for item in zin.infolist():
             if item.is_dir() or not item.filename or item.filename.endswith("/"):
                 continue
-            if item.filename in obsolete_anchor_media:
+            if item.filename in obsolete_anchor_media or item.filename in obsolete_header_footer_media:
                 continue
             if item.filename in replacements:
                 data = replacements[item.filename]
@@ -27406,7 +27568,7 @@ def postprocess_writer_docx(
     result = postprocess_writer_toc_field(
         dest.getvalue(), source_html=source_html, source_docx=source_docx,
     )
-    return _writer_postprocess_numbering_dedup(result)
+    return _writer_postprocess_numbering_dedup(result, source_docx)
 
 
 def _convert_wps_drawing_to_vml(drawing_xml: str) -> str:
@@ -27925,6 +28087,113 @@ def _writer_ooxml_field_ranges(part_xml: str) -> list[tuple[int, int, str]]:
     return non_overlapping
 
 
+_ZONE_TEXT_NODE_RE = re.compile(r"<w:t(?=[\s>])([^>]*)>([\s\S]*?)</w:t\s*>", re.IGNORECASE)
+_ZONE_FALLBACK_RE = re.compile(r"<mc:Fallback\b[\s\S]*?</mc:Fallback\s*>", re.IGNORECASE)
+
+
+def _writer_zone_text_nodes(xml: str) -> list[re.Match]:
+    """Text nodes of a header/footer, without the legacy copy of text boxes in mc:Fallback."""
+    skipped = [match.span() for match in _ZONE_FALLBACK_RE.finditer(xml)]
+    return [
+        node for node in _ZONE_TEXT_NODE_RE.finditer(xml)
+        if not any(start <= node.start() < end for start, end in skipped)
+    ]
+
+
+def _writer_zone_unchanged(part_xml: str, desired_html: str) -> bool:
+    """True when the editor zone still says what the DOCX part says (spacing and cached page numbers aside)."""
+    segments, fields = _writer_zone_html_tokens(desired_html)
+    ranges = _writer_ooxml_field_ranges(part_xml)
+    if [name for _start, _end, name in ranges] != fields:
+        return False
+    source = [""]
+    nodes = _writer_zone_text_nodes(part_xml)
+    cursor = 0
+    for start, end, _name in ranges:
+        source[-1] = "".join(node.group(2) for node in nodes if cursor <= node.start() < start)
+        source.append("")
+        cursor = end
+    source[-1] = "".join(node.group(2) for node in nodes if node.start() >= cursor)
+
+    def compact(value: str) -> str:
+        return re.sub(r"\s+", "", value)
+
+    return [compact(html.unescape(value)) for value in source] == [compact(value) for value in segments]
+
+
+def _writer_zone_cells(marked_html: str) -> list[str]:
+    """Split editor zone HTML the way OOXML separates it: by tab and by paragraph."""
+    value = re.sub(r"</(?:p|div|li|h[1-6])\s*>\s*", "\ue002", marked_html, flags=re.IGNORECASE)
+    value = re.sub(r"<br\b[^>]*?/?>", " ", value, flags=re.IGNORECASE)
+    value = html.unescape(re.sub(r"<[^>]+>", "", value))
+    if value.endswith("\ue002"):
+        value = value[:-1]
+    return [re.sub(r"\s+", " ", cell) for cell in re.split(r"[\t\ue002]", value)]
+
+
+def _writer_patch_zone_cells(xml: str, desired_html: str) -> str | None:
+    """Rewrite only the tab/paragraph cells whose text changed; None when the layouts do not line up."""
+    fields: list[str] = []
+
+    def mark_field(match: re.Match) -> str:
+        fields.append(match.group(1).upper())
+        return "\ue000"
+
+    marked = re.sub(
+        r"<span\b(?=[^>]*\bdata-vno-field=[\"'](PAGE|NUMPAGES)[\"'])[^>]*>[\s\S]*?</span\s*>",
+        mark_field, desired_html or "", flags=re.IGNORECASE,
+    )
+    desired = _writer_zone_cells(marked)
+    ranges = _writer_ooxml_field_ranges(xml)
+    if [name for _start, _end, name in ranges] != fields or "txbxContent" in xml:
+        return None
+    # (vị trí, loại): trường số trang, tab trong run, hết đoạn.
+    marks = [(start, "field") for start, _end, _name in ranges]
+    p_pr = [match.span() for match in re.finditer(r"<w:pPr\b[\s\S]*?</w:pPr\s*>", xml, re.IGNORECASE)]
+    marks += [
+        (match.start(), "cell") for match in re.finditer(r"<w:tab(?=[\s/>])[^>]*>", xml, re.IGNORECASE)
+        if not any(start <= match.start() < end for start, end in p_pr)
+    ]
+    ends = [match.start() for match in re.finditer(r"</w:p\s*>|<w:p(?:\s[^>]*)?/>", xml, re.IGNORECASE)]
+    marks += [(position, "cell") for position in ends[:-1]]
+    in_field = [(start, end) for start, end, _name in ranges]
+    nodes = [node for node in _writer_zone_text_nodes(xml) if not any(a <= node.start() < b for a, b in in_field)]
+    cells: list[list[list[re.Match]]] = [[[]]]
+    pending = sorted(marks)
+    for node in nodes:
+        while pending and pending[0][0] < node.start():
+            if pending.pop(0)[1] == "cell":
+                cells.append([[]])
+            else:
+                cells[-1].append([])
+        cells[-1][-1].append(node)
+    for _position, kind in pending:
+        if kind == "cell":
+            cells.append([[]])
+        else:
+            cells[-1].append([])
+    if len(cells) != len(desired):
+        return None
+    edits: list[tuple[re.Match, str]] = []
+    for cell, wanted in zip(cells, desired):
+        parts = wanted.split("\ue000")
+        if len(parts) != len(cell):
+            return None
+        for group, value in zip(cell, parts):
+            current = html.unescape("".join(node.group(2) for node in group))
+            if re.sub(r"\s+", " ", current).strip() == value.strip():
+                continue
+            if not group:
+                return None
+            edits += [(node, value if index == 0 else "") for index, node in enumerate(group)]
+    for node, value in sorted(edits, key=lambda item: item[0].start(), reverse=True):
+        attrs = node.group(1)
+        if value != value.strip() and not re.search(r"\bxml:space=[\"']preserve[\"']", attrs, re.IGNORECASE):
+            attrs += ' xml:space="preserve"'
+        xml = xml[:node.start()] + f"<w:t{attrs}>{html.escape(value, quote=False)}</w:t>" + xml[node.end():]
+    return xml
+
+
 def _writer_patch_header_footer_text(part_bytes: bytes, kind: str, desired_html: str) -> bytes | None:
     """Patch visible zone text while retaining source run formatting and field markup."""
     root_name = "hdr" if kind == "header" else "ftr"
@@ -27936,6 +28205,9 @@ def _writer_patch_header_footer_text(part_bytes: bytes, kind: str, desired_html:
     if not any(desired_segments) and not desired_fields:
         return _writer_clear_header_footer_part(part_bytes, root_name)
     xml = root.group(0)
+    by_cells = _writer_patch_zone_cells(xml, desired_html)
+    if by_cells is not None:
+        return (part_xml[:root.start()] + by_cells + part_xml[root.end():]).encode("utf-8")
     field_ranges = _writer_ooxml_field_ranges(xml)
     source_fields = [name for _start, _end, name in field_ranges]
     if source_fields != desired_fields:
@@ -28041,7 +28313,7 @@ def _writer_apply_section_header_footer_metadata(
             if not source_part:
                 continue
             source_part_xml = source_part.decode("utf-8", errors="replace")
-            if _writer_ooxml_part_visible_text(source_part_xml) == _writer_zone_visible_text(desired_html):
+            if _writer_zone_unchanged(source_part_xml, desired_html):
                 patched_part = source_part
             else:
                 patched_part = _writer_patch_header_footer_text(source_part, kind, desired_html)
@@ -28076,7 +28348,7 @@ def _writer_apply_section_header_footer_metadata(
                 if not source_part:
                     continue
                 part_xml = source_part.decode("utf-8", errors="replace")
-                if _writer_ooxml_part_visible_text(part_xml) != _writer_zone_visible_text(desired_html):
+                if not _writer_zone_unchanged(part_xml, desired_html):
                     patched_part = _writer_patch_header_footer_text(source_part, kind, desired_html)
                     if patched_part is None:
                         continue
@@ -29593,6 +29865,74 @@ def _writer_toc_fallback_texts_from_docx(source_docx: bytes | None) -> list[str]
     return texts
 
 
+def _writer_restore_source_toc(document_xml: str, source_xml: str) -> str:
+    """Trả lại mục lục gốc khi người dùng không đụng tới nó.
+
+    LibreOffice chỉ giữ chữ của mục lục. Dòng đầu (mở trường TOC) và dòng cuối (đóng trường) có trường không cân
+    trong một đoạn nên không được khôi phục như các dòng giữa: dòng đầu mất tab và số trang, còn trường TOC chỉ bao
+    một dòng, bấm cập nhật mục lục trong Word sẽ thêm một mục lục nữa.
+    """
+    if re.search(r"<w:instrText\b[^>]*>[^<]*\bTOC\b", document_xml):
+        return document_xml
+    paragraph_re = re.compile(r"<w:p\b(?:[^>]*/>|[^>]*>[\s\S]*?</w:p\s*>)", re.IGNORECASE)
+    type_re = re.compile(r'<w:fldChar\b[^>]*\bw:fldCharType="(begin|end)"')
+    entries: list[str] = []
+    closing = None
+    depth = 0
+    for match in paragraph_re.finditer(source_xml):
+        paragraph = match.group(0)
+        if not entries and not re.search(r"<w:instrText\b[^>]*>\s*TOC\b[^<]*\\o\b", paragraph):
+            continue
+        if not entries and type_re.search(paragraph[:paragraph.index("<w:instrText")]) is None:
+            return document_xml
+        for kind in type_re.finditer(paragraph):
+            depth += 1 if kind.group(1) == "begin" else -1
+            if depth == 0:
+                closing = kind
+                break
+        if closing is None:
+            entries.append(paragraph)
+            continue
+        if re.search(r"<w:t\b", paragraph[:closing.start()]):
+            entries.append(paragraph)
+            closing = None
+        break
+    entries = [entry for entry in entries if _paragraph_match_key(entry)]
+    if not entries or depth != 0 or any(re.search(r"\br:\w+=", entry) for entry in entries):
+        return document_xml
+
+    paragraphs = list(paragraph_re.finditer(document_xml))
+    keys = [_paragraph_match_key(paragraph.group(0)) for paragraph in paragraphs]
+    first_key, last_key = _paragraph_match_key(entries[0]), _paragraph_match_key(entries[-1])
+    first = next((index for index, key in enumerate(keys) if key == first_key), None)
+    if first is None:
+        return document_xml
+    last = next((index for index in range(first, min(len(keys), first + 2 * len(entries) + 2)) if keys[index] == last_key), None)
+    if last is None or (last == first) != (len(entries) == 1):
+        return document_xml
+
+    end_run = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    # Dòng nào còn nguyên chữ thì lấy lại nguyên dòng gốc (tab, số trang tự cập nhật, liên kết).
+    replacements = {first: entries[0], last: entries[-1]}
+    cursor = first + 1
+    for entry in entries[1:-1]:
+        key = _paragraph_match_key(entry)
+        found = next((index for index in range(cursor, last) if keys[index] == key), None)
+        if found is not None:
+            replacements[found] = entry
+            cursor = found + 1
+    if closing is not None:
+        replacements[last] = re.sub(r"</w:p\s*>$", end_run + "</w:p>", replacements[last])
+    output: list[str] = []
+    previous = 0
+    for index in sorted(replacements):
+        output.append(document_xml[previous:paragraphs[index].start()])
+        output.append(replacements[index])
+        previous = paragraphs[index].end()
+    output.append(document_xml[previous:])
+    return "".join(output)
+
+
 def postprocess_writer_toc_field(
     docx_bytes: bytes, *, source_html: str | None = None, source_docx: bytes | None = None,
 ) -> bytes:
@@ -29603,6 +29943,11 @@ def postprocess_writer_toc_field(
     if not document_bytes:
         return docx_bytes
     document_xml = document_bytes.decode("utf-8", errors="replace")
+    if source_docx and "data-vno-toc" not in (source_html or ""):
+        source_xml = (read_zip_entry(source_docx, "word/document.xml") or b"").decode("utf-8", errors="replace")
+        restored = _writer_restore_source_toc(document_xml, source_xml) if source_xml else document_xml
+        if restored != document_xml:
+            return patch_ooxml_zip(docx_bytes, {"word/document.xml": restored.encode("utf-8")})
     toc_html = source_html
     if not _writer_toc_fallback_texts(toc_html or ""):
         fallback_texts = _writer_toc_fallback_texts_from_docx(source_docx)
@@ -30703,7 +31048,7 @@ def _restore_created_writer_header_footer_refs(
                 if not part:
                     continue
                 part_xml = part.decode("utf-8", errors="replace")
-                if _writer_ooxml_part_visible_text(part_xml) != _writer_zone_visible_text(desired_html):
+                if not _writer_zone_unchanged(part_xml, desired_html):
                     part = _writer_patch_header_footer_text(part, kind, desired_html)
                     if part is None:
                         continue
@@ -30845,7 +31190,9 @@ def mark_writer_spaces(source_html: str, mark: str) -> str:
             if token.startswith("<"):
                 if re.match(r"<br\b", token, re.IGNORECASE):
                     chars.append(None)
-                elif re.match(r"<(?:img|table|div|svg|math|object|input)\b", token, re.IGNORECASE):
+                elif re.match(r"<img\b", token, re.IGNORECASE):
+                    chars.append([number, [], "img"])
+                elif re.match(r"<(?:table|div|svg|math|object|input)\b", token, re.IGNORECASE):
                     chars.append([number, [], "x"])
                 continue
             for at, char in enumerate(token):
@@ -30865,6 +31212,17 @@ def mark_writer_spaces(source_html: str, mark: str) -> str:
                 layout.append(text.pop(0))
             if last and text and text[-1][2] == "\n":
                 layout.append(text.pop())
+            # LibreOffice luôn xuống dòng ngay sau <img>, và ngay trước <img> khi chữ đứng trước kết thúc bằng dấu cách.
+            kept: list[list] = []
+            for char in text:
+                if char[2] == "\n" and kept and kept[-1][2] == "img":
+                    layout.append(char)
+                    kept.append([-1, [], ""])
+                    continue
+                if char[2] == "img" and len(kept) > 1 and kept[-1][2] == "\n" and kept[-2][2] in (" ", "\n"):
+                    layout.append(kept.pop())
+                kept.append(char)
+            text = [char for char in kept if char[2]]
             if not any(char[2] not in " \n" for char in text):
                 return  # đoạn trống: giữ nguyên
             start = 0
@@ -34064,6 +34422,63 @@ def _run_fx_html_ranges(inner: str) -> tuple[str, list[tuple[int, int, str]]]:
     return "".join(plain), ranges
 
 
+# Ký tự điều khiển không thể có trong XML/HTML hợp lệ, và được _run_fx_nws coi là khoảng trắng nên không lọt vào khóa chữ.
+_RUN_FX_BOX_MARK = "\x1d"
+_RUN_FX_BOX_SEP = "\x1e"
+
+
+def _run_fx_split_boxes(text: str, spans: list[tuple[int, int]]) -> str:
+    """Tách nội dung hộp chữ ra cuối chuỗi, để đoạn chứa hộp chữ không bị cắt ở </w:p>, </p> đầu tiên bên trong hộp."""
+    outer: list[str] = []
+    boxes: list[str] = []
+    last = 0
+    for start, end in spans:
+        outer.append(text[last:start])
+        outer.append(_RUN_FX_BOX_MARK)
+        boxes.append(text[start:end])
+        last = end
+    outer.append(text[last:])
+    return _RUN_FX_BOX_SEP.join(["".join(outer), *boxes])
+
+
+def _run_fx_join_boxes(text: str) -> str:
+    """Ngược lại của _run_fx_split_boxes."""
+    outer, *boxes = text.split(_RUN_FX_BOX_SEP)
+    if not boxes:
+        return text
+    parts = outer.split(_RUN_FX_BOX_MARK)
+    return parts[0] + "".join(box + part for box, part in zip(boxes, parts[1:]))
+
+
+def _run_fx_xml_box_spans(document_xml: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    outer_end = -1
+    for start, end in _xml_element_ranges(document_xml, "w:txbxContent"):
+        if start < outer_end or document_xml[start:end].endswith("/>"):
+            continue
+        outer_end = end
+        spans.append((document_xml.index(">", start) + 1, document_xml.rindex("<", start, end)))
+    return spans
+
+
+def _run_fx_html_box_spans(html_text: str) -> list[tuple[int, int]]:
+    """Phần bên trong từng <span id="FrameN"> ngoài cùng (hộp chữ do LibreOffice xuất)."""
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    while True:
+        opening = re.compile(r'<span\b[^>]*\bid="Frame\d+"[^>]*>', re.IGNORECASE).search(html_text, cursor)
+        if not opening:
+            return spans
+        depth = 1
+        cursor = opening.end()
+        for tag in re.compile(r"<(/?)span\b[^>]*>", re.IGNORECASE).finditer(html_text, opening.end()):
+            depth += -1 if tag.group(1) else 1
+            if depth == 0:
+                spans.append((opening.end(), tag.start()))
+                cursor = tag.end()
+                break
+
+
 def _run_fx_xml_paragraphs(document_xml: str):
     for match in re.finditer(r"<w:p\b[^>]*>[\s\S]*?</w:p\s*>", document_xml):
         yield match
@@ -34270,6 +34685,7 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
         return html_text
     if not document_xml:
         return html_text
+    document_xml = _run_fx_split_boxes(document_xml, _run_fx_xml_box_spans(document_xml))
 
     queues: dict[str, list[tuple[list[tuple[int, int, str]], list[str]]]] = {}
     for para in _run_fx_xml_paragraphs(document_xml):
@@ -34294,6 +34710,7 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
     if not any(ranges or ptokens for lst in queues.values() for ranges, ptokens in lst):
         return html_text
 
+    html_text = _run_fx_split_boxes(html_text, _run_fx_html_box_spans(html_text))
     out: list[str] = []
     last = 0
     for open_start, _unused, tag, attrs, inner_start, inner_end, inner in _run_fx_html_paragraphs_with_tag(html_text):
@@ -34315,7 +34732,7 @@ def inject_docx_run_effects(docx_bytes: bytes, html_text: str) -> str:
         out.append(_run_fx_wrap_inner(inner, ranges) if ranges else inner)
         last = inner_end
     out.append(html_text[last:])
-    return "".join(out)
+    return _run_fx_join_boxes("".join(out))
 
 
 def _run_fx_wrap_inner(inner: str, ranges: list[tuple[int, int, str]]) -> str:
@@ -34558,13 +34975,13 @@ def _writer_apply_custom_multilevel(docx_bytes: bytes, source_html: str) -> byte
     })
 
 
-def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None = None) -> bytes:
+def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None = None, source_docx: bytes | None = None) -> bytes:
     """Lưu DOCX: ghi lại hiệu ứng run từ <span data-vno-fx> vào word/document.xml."""
     if not docx_bytes or not source_html:
         return docx_bytes
     if "data-vno-multilevel-config" in source_html:
         docx_bytes = _writer_apply_custom_multilevel(docx_bytes, source_html)
-        docx_bytes = _writer_postprocess_numbering_dedup(docx_bytes)
+        docx_bytes = _writer_postprocess_numbering_dedup(docx_bytes, source_docx)
     if "data-vno-fx" not in source_html and "data-vno-pfx" not in source_html:
         return docx_bytes
     document_bytes = read_zip_entry(docx_bytes, "word/document.xml")
@@ -34586,6 +35003,7 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
     if not any(ranges or ptokens for lst in queues.values() for ranges, ptokens, _lh in lst):
         return docx_bytes
 
+    document_xml = _run_fx_split_boxes(document_xml, _run_fx_xml_box_spans(document_xml))
     pieces: list[str] = []
     last = 0
     for para in _run_fx_xml_paragraphs(document_xml):
@@ -34661,8 +35079,8 @@ def postprocess_writer_run_effects(docx_bytes: bytes, *, source_html: str | None
     patched = "".join(pieces)
     if patched == document_xml:
         return docx_bytes
-    result = patch_ooxml_zip(docx_bytes, {"word/document.xml": patched.encode("utf-8")})
-    return _writer_postprocess_numbering_dedup(result)
+    result = patch_ooxml_zip(docx_bytes, {"word/document.xml": _run_fx_join_boxes(patched).encode("utf-8")})
+    return _writer_postprocess_numbering_dedup(result, source_docx)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:

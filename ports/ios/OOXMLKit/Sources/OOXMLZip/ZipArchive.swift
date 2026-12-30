@@ -121,7 +121,12 @@ public final class ZipArchive {
     }
 
     public convenience init(contentsOf url: URL, limits: ZipLimits = ZipLimits()) throws {
+        #if os(Windows)
+        // Windows không cho thay tệp đang được ánh xạ vào bộ nhớ: ánh xạ thì ứng dụng không lưu đè lên chính tệp đang mở được.
+        let data = try Data(contentsOf: url)
+        #else
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        #endif
         try self.init(data: data, limits: limits)
     }
 

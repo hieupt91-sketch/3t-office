@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,41 @@ def _property(property_type: Any, name: str, value: Any) -> Any:
     prop.Name = name
     prop.Value = value
     return prop
+
+
+# --- Bản riêng của tệp nguồn (Windows) ---
+# LibreOffice chạy sẵn còn giữ tệp vừa mở cả sau khi tài liệu đã đóng. Windows không cho ghi đè tệp đang bị giữ, nên
+# mở một bảng tính rồi bấm Lưu bị báo "Access is denied" (đo trên máy Windows của CI: chính tiến trình soffice giữ tệp).
+# Cho LibreOffice đọc bản sao trong thư mục tạm thì tệp của người dùng không bao giờ bị giữ.
+_PRIVATE_SOURCE_DIRS: list[str] = []
+
+
+def _needs_private_source() -> bool:
+    return os.name == "nt"
+
+
+def _sweep_private_sources() -> None:
+    """Xóa các bản sao LibreOffice đã nhả; bản còn bị giữ để lần sau."""
+    for folder in list(_PRIVATE_SOURCE_DIRS):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.exists(folder):
+            _PRIVATE_SOURCE_DIRS.remove(folder)
+
+
+def _private_source(path: str) -> str:
+    """Bản sao cùng tên trong thư mục tạm riêng; không sao được (hết chỗ...) thì dùng tệp gốc như trước."""
+    if not _needs_private_source():
+        return path
+    _sweep_private_sources()
+    folder = None
+    try:
+        folder = tempfile.mkdtemp(prefix="vno-src-")
+        _PRIVATE_SOURCE_DIRS.append(folder)
+        # Không chép thuộc tính "chỉ đọc" để còn xóa được bản sao.
+        return shutil.copyfile(path, os.path.join(folder, os.path.basename(path)))
+    except OSError:
+        _sweep_private_sources()
+        return path
 
 
 def _soffice_creation_flags() -> int:
@@ -57,7 +94,7 @@ def _connect(uno: Any, pipe_name: str, process: subprocess.Popen[str]) -> tuple[
 
 
 def _convert(desktop: Any, uno: Any, property_type: Any, request: dict[str, Any]) -> dict[str, Any]:
-    source_path = str(Path(request["source_path"]).resolve())
+    source_path = _private_source(str(Path(request["source_path"]).resolve()))
     output_path = str(Path(request["output_path"]).resolve())
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
 
@@ -121,7 +158,7 @@ def _load_hidden_document(
         _property(property_type, "ReadOnly", True),
     )
     document = desktop.loadComponentFromURL(
-        uno.systemPathToFileUrl(str(Path(path).resolve())),
+        uno.systemPathToFileUrl(_private_source(str(Path(path).resolve()))),
         "_blank",
         0,
         load_properties,
@@ -452,6 +489,13 @@ def _stop_server(desktop: Any, process: subprocess.Popen[str] | None) -> None:
             process.wait(timeout=3)
 
 
+def _shutdown(desktop: Any, process: subprocess.Popen[str] | None) -> None:
+    try:
+        _stop_server(desktop, process)
+    finally:
+        _sweep_private_sources()
+
+
 def main(argv: list[str] | None = None) -> int:
     worker_started = time.monotonic()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -551,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
         _write({"ready": False, "error": str(exc)[:1000]})
         return 1
     finally:
-        _stop_server(desktop, process)
+        _shutdown(desktop, process)
     return 0
 
 
