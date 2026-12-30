@@ -21,4 +21,6 @@ wb=openpyxl.Workbook(); a=wb.active; a["A1"]=1;a["A2"]=2; a["C1"]=ArrayFormula("
 soffice = os.environ.get("VNOFFICE_SOFFICE_PATH") or "soffice"
 if os.name == "nt" and pathlib.Path(soffice).with_suffix(".com").is_file():
     soffice = str(pathlib.Path(soffice).with_suffix(".com"))  # soffice.exe là chương trình cửa sổ, chạy từ dòng lệnh dễ treo
+print("Tạo tệp mẫu bằng", soffice, flush=True)
 subprocess.run([soffice, "--headless", "--norestore", "--nofirststartwizard", f"-env:UserInstallation={(OUT / 'profile').as_uri()}", "--convert-to", "xlsx", "--outdir", str(OUT), *map(str, sorted((OUT / "raw").glob("*.xlsx")))], check=True, timeout=300, stdout=subprocess.DEVNULL)
+print("Xong tệp mẫu", flush=True)
