@@ -618,5 +618,23 @@ export async function runWriterFloatingImageImportTests() {
     check(out.endsWith("<p>không tab</p>") && !out.includes("width:40px"), `Untouched parts changed: ${out}`);
   });
 
+  test("Enter after a paragraph that starts a page does not start another page", () => {
+    const element = (style, extra = {}, previousElementSibling = null) => {
+      const attrs = { style, ...extra };
+      const el = { nodeType: 1, previousElementSibling, attrs, closest: () => el, getAttribute: (n) => attrs[n] ?? null, hasAttribute: (n) => n in attrs, setAttribute: (n, v) => { attrs[n] = v; } };
+      return el;
+    };
+    const run = (extra, previousStyle) => {
+      const block = element("margin: 0; page-break-before: always", extra, element(previousStyle));
+      const adapter = new WriterAdapter(null);
+      adapter.bodyDom = { contains: () => true };
+      adapter._dropClonedPageBreak({ anchorNode: block });
+      return block.attrs.style;
+    };
+    check(run({}, "page-break-before: always") === "margin: 0;", "Cloned page break stayed");
+    check(run({}, "margin: 0").includes("always"), "A real page break was removed");
+    check(run({ "data-vno-flow-page-before": "1" }, "page-break-before: always").includes("always"), "The user's own setting was removed");
+  });
+
   return results;
 }
