@@ -52,7 +52,7 @@ let bad = 0;
 try {
   for (let seed = first; seed < first + count; seed++) {
     const file = path.join(dir, `${seed}.xlsx`), truth = path.join(dir, `${seed}.json`);
-    execFileSync("python3", [path.join(here, "make_random_xlsx.py"), String(seed), file, truth]);
+    execFileSync(process.env.PYTHON || "python3", [path.join(here, "make_random_xlsx.py"), String(seed), file, truth]);
     const want = JSON.parse(fs.readFileSync(truth, "utf8"));
     const report = (step, list) => { if (list.length) { bad++; console.log(`SAI  ${seed} ${step}: ${list.length} ô; ${list.slice(0, 4).join(" | ")}`); } return !list.length; };
     try {

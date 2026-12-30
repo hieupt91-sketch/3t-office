@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 export async function startApp({ app = "sheet", port = 20000 + Math.floor(Math.random() * 20000), env = {}, log = false } = {}) {
-  const child = spawn("python3", [path.join(root, "scripts/ooxml-e2e/app_bridge.py"), "--app", app, "--port", String(port)], {
+  const child = spawn(process.env.PYTHON || "python3", [path.join(root, "scripts/ooxml-e2e/app_bridge.py"), "--app", app, "--port", String(port)], {
     cwd: root, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", log ? "inherit" : "ignore"],
   });
   await new Promise((resolve, reject) => {
