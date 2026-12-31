@@ -16,7 +16,7 @@ import { SHAPE_PRESETS, presetOf, presetGeomType, renderPresetGeometry } from ".
 import { createMatcher } from "../../platform/find/find-engine.js";
 import { InputNormalizer } from "../../platform/keyboard/input-normalizer.js";
 
-const { showPromptDialog } = createLazyDialogs("slides");
+const { showPromptDialog, showAlertDialog } = createLazyDialogs("slides");
 
 export function trapFocus(dialogBox, event) {
   if (!dialogBox || event.key !== "Tab") return;
@@ -4081,10 +4081,12 @@ export class SlidesCanvasController {
 
   insertSlideNumber(options = null) {
     options = options || {};
-    return this.applyHeaderFooter(
+    const ok = this.applyHeaderFooter(
       { showSlideNumber: true },
       { applyToAll: options.applyToAll !== false }
     );
+    if (ok) this.shell?.setStatus?.("Đã bật hiển thị số trang chiếu.");
+    return ok;
   }
 
   async insertSymbol(options = null) {
@@ -4229,7 +4231,17 @@ export class SlidesCanvasController {
   async showShapeActionDialog() {
     const slide = this.slides[this.currentSlideIndex];
     const shape = (slide?.shapes || []).find(item => String(item.id) === String(this.selectedTarget));
-    if (!shape || typeof document === "undefined") return false;
+    if (typeof document === "undefined") return false;
+    if (!shape) {
+      const hint = t("slidesDialogs.actionSelectShapeHint", "Hãy chọn một hình khối hoặc hộp văn bản trên trang chiếu trước khi đặt tác vụ.");
+      this.shell?.setStatus?.(hint);
+      await showAlertDialog({
+        title: t("slidesDialogs.actionTitle", "Tác vụ khi nhấp"),
+        message: hint,
+        type: "info"
+      });
+      return false;
+    }
     const current = typeof shape.action === "object" && shape.action ? shape.action : {};
     const currentKind = current.href ? (String(current.href).startsWith("#") ? "specific" : "web")
       : ({ "next-page": "next", "previous-page": "previous", "first-page": "first", "last-page": "last" })[current.action || shape.action] || "none";
@@ -4283,8 +4295,16 @@ export class SlidesCanvasController {
           this._renderShapesLayer();
         }
         overlay.remove();
+        document.removeEventListener("keydown", onKeyDown);
         resolve(!!apply);
       };
+      const onKeyDown = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          close(false);
+        }
+      };
+      document.addEventListener("keydown", onKeyDown);
       overlay.querySelector("#vno-action-apply")?.addEventListener("click", () => close(true));
       overlay.querySelector("#vno-action-cancel")?.addEventListener("click", () => close(false));
       overlay.querySelector(".vno-dialog-close-btn")?.addEventListener("click", () => close(false));
