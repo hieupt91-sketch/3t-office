@@ -18,7 +18,9 @@ class DesktopLaunchTests(unittest.TestCase):
         with patch.object(main, "_system_number_separators", return_value=(",", ".")):
             launch_url = main.build_launch_url(app_kind, initial_file)
         query = parse_qs(urlsplit(launch_url).query)
-        self.assertEqual(urlsplit(launch_url).netloc, "localhost:8080")
+        # Loopback phai la 127.0.0.1 (IPv4), KHONG phai "localhost" (co the ra
+        # ::1/IPv6) — xem test_loopback_host_is_ipv4_not_localhost.
+        self.assertEqual(urlsplit(launch_url).netloc, "127.0.0.1:8080")
         self.assertEqual(query["app"], ["sheet"])
         self.assertEqual(query["singleApp"], ["1"])
         self.assertEqual(query["numberDecimal"], [","])
@@ -30,8 +32,24 @@ class DesktopLaunchTests(unittest.TestCase):
         self.assertTrue(initial_file.lower().endswith("bao cao.pptx"))
         self.assertEqual(
             main.build_launch_url(app_kind, initial_file),
-            "http://localhost:8080/?app=slides&singleApp=1&openFile=1",
+            "http://127.0.0.1:8080/?app=slides&singleApp=1&openFile=1",
         )
+
+    def test_loopback_host_is_ipv4_not_localhost(self):
+        # Regression (man hinh trang khi moi cai): tren Windows "localhost"
+        # phan giai ::1 (IPv6) TRUOC 127.0.0.1. Server tinh chi bind IPv4
+        # 127.0.0.1, nen mot dich vu la giu ::1:<port> se bi WebView2 noi vao
+        # thay vi server that -> cua so trang; app van bind IPv4 OK nen KHONG
+        # doi port. URL khoi chay phai ghim loopback IPv4 tuong minh.
+        with patch.object(main, "_system_number_separators", return_value=(",", ".")):
+            urls = [main.build_launch_url(None, None)]
+            for kind in main.VALID_APP_KINDS:
+                urls.append(main.build_launch_url(kind, None))
+                urls.append(main.build_launch_url(kind, r"C:\\x\\y.docx"))
+        for url in urls:
+            self.assertIn("127.0.0.1", url)
+            self.assertNotIn("localhost", url)
+            self.assertEqual(urlsplit(url).hostname, "127.0.0.1")
 
     def test_profiles_are_isolated_by_app_and_shared_fallback(self):
         with tempfile.TemporaryDirectory() as temp_dir:

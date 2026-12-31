@@ -6418,8 +6418,14 @@ def build_launch_url(
     port: int = _DEFAULT_STATIC_PORT,
     document_name: str | None = None,
 ) -> str:
+    # QUAN TRONG: dung "127.0.0.1" chu KHONG dung "localhost" o day.
+    # Server tinh (_start_static_server) chi bind IPv4 127.0.0.1. Tren Windows,
+    # "localhost" thuong phan giai ::1 (IPv6) TRUOC roi moi 127.0.0.1. Neu mot
+    # dich vu khac dang giu ::1:<port> (IPv6), WebView2 se noi vao dich vu la do
+    # va hien MAN HINH TRANG — con app van bind IPv4 thanh cong nen KHONG kich
+    # hoat doi port. Ep 127.0.0.1 de cua so luon noi dung server cua app.
     if not app_kind:
-        return f"http://localhost:{port}"
+        return f"http://127.0.0.1:{port}"
     query = {"app": app_kind, "singleApp": "1"}
     if app_kind == "sheet":
         decimal_separator, thousands_separator = _system_number_separators()
@@ -6437,7 +6443,7 @@ def build_launch_url(
         query["inputWatchdog"] = "1"
     if app_kind == "sheet" and _view_first_enabled():
         query["viewFirst"] = "1"
-    return f"http://localhost:{port}/?{urlencode(query)}"
+    return f"http://127.0.0.1:{port}/?{urlencode(query)}"
 
 
 def _system_number_separators() -> tuple[str, str]:
@@ -6764,7 +6770,7 @@ def main(argv: list[str] | None = None):
             instance_server.stop()
         return 3
 
-    print(f"[3T Office] Embedded server ready at http://localhost:{port}")
+    print(f"[3T Office] Embedded server ready at http://127.0.0.1:{port}")
 
     _PERSISTENT_SOFFICE_ENABLED = os.environ.get("VNOFFICE_DISABLE_UNO") != "1"
 
