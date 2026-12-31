@@ -4091,7 +4091,7 @@ export class SlidesCanvasController {
       { showSlideNumber: true },
       { applyToAll: options.applyToAll !== false }
     );
-    if (ok) this.shell?.setStatus?.("Đã bật hiển thị số trang chiếu.");
+    if (ok) this.options?.shell?.setStatus?.("Đã bật hiển thị số trang chiếu.");
     return ok;
   }
 
@@ -4240,7 +4240,7 @@ export class SlidesCanvasController {
     if (typeof document === "undefined") return false;
     if (!shape) {
       const hint = t("slidesDialogs.actionSelectShapeHint", "Hãy chọn một hình khối hoặc hộp văn bản trên trang chiếu trước khi đặt tác vụ.");
-      this.shell?.setStatus?.(hint);
+      this.options?.shell?.setStatus?.(hint);
       await showAlertDialog({
         title: t("slidesDialogs.actionTitle", "Tác vụ khi nhấp"),
         message: hint,
