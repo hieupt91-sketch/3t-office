@@ -51,6 +51,17 @@ class DesktopLaunchTests(unittest.TestCase):
             self.assertNotIn("localhost", url)
             self.assertEqual(urlsplit(url).hostname, "127.0.0.1")
 
+    def test_webview2_runtime_available_true_when_bundled_runtime_set(self):
+        # Khi app kem runtime (WEBVIEW2_RUNTIME_PATH co gia tri) thi coi nhu co
+        # runtime, khong hien hop thoai canh bao.
+        import webview
+        saved = webview.settings.get("WEBVIEW2_RUNTIME_PATH")
+        try:
+            webview.settings["WEBVIEW2_RUNTIME_PATH"] = r"C:\\app\\tools\\webview2-runtime"
+            self.assertTrue(main._webview2_runtime_available())
+        finally:
+            webview.settings["WEBVIEW2_RUNTIME_PATH"] = saved if saved is not None else ""
+
     def test_profiles_are_isolated_by_app_and_shared_fallback(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             with patch.object(main, "_user_data_dir", return_value=Path(temp_dir)):

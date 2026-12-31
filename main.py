@@ -129,6 +129,16 @@ if os.environ.get("VNO_CDP_DEBUG_PORT"):
     # Test-only Chromium/CDP access; production launches leave this unset.
     webview.settings["REMOTE_DEBUGGING_PORT"] = int(os.environ["VNO_CDP_DEBUG_PORT"])
 
+# OFFLINE-FIRST: neu app kem theo bo WebView2 Runtime (Fixed Version) thi tro
+# WebView2 vao do -> may MOI chua cai runtime he thong (Evergreen) van chay duoc,
+# khong con "man hinh trang". pywebview (edgechromium) tu fallback ve runtime he
+# thong neu thu muc nay khong ton tai, nen bo trong cung an toan.
+_BUNDLED_WEBVIEW2_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "tools", "webview2-runtime"
+)
+if os.path.isfile(os.path.join(_BUNDLED_WEBVIEW2_DIR, "msedgewebview2.exe")):
+    webview.settings["WEBVIEW2_RUNTIME_PATH"] = _BUNDLED_WEBVIEW2_DIR
+
 # ``platform`` is also a Python standard-library module, so load the shared
 # storage backend from its explicit path instead of shadowing that module.
 _AUTORECOVER_STORE_PATH = Path(__file__).resolve().parent / "platform" / "autorecover" / "store.py"
@@ -6654,6 +6664,31 @@ def _warmup_libreoffice_profiles() -> int:
         _PERSISTENT_SOFFICE_ENABLED = previous_persistent_state
 
 
+def _webview2_runtime_available() -> bool:
+    """True neu co WebView2 runtime dung duoc: ban kem theo (Fixed Version) HOAC
+    ban he thong (Evergreen) da cai. Dung de bao loi ro rang thay vi man trang."""
+    if webview.settings.get("WEBVIEW2_RUNTIME_PATH"):
+        return True  # da kem runtime trong app
+    if os.name != "nt":
+        return True  # nen tang khac khong dung WebView2
+    import winreg
+
+    candidates = (
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+    )
+    for hive, path in candidates:
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                version, _ = winreg.QueryValueEx(key, "pv")
+            if version and version not in ("", "0.0.0.0"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def main(argv: list[str] | None = None):
     global _ERROR_REPORTER, _UPDATE_MANAGER, _UPDATE_DATA_DIR, _UPDATE_HEALTH_TOKEN, _UPDATE_HEALTH_FILE, _PERSISTENT_SOFFICE_ENABLED
     _startup_trace("python_imports_complete")
@@ -6668,6 +6703,21 @@ def main(argv: list[str] | None = None):
     except ValueError as exc:
         print(f"[3T Office] {exc}", file=sys.stderr)
         return 2
+
+    if sys.platform == "win32" and not _webview2_runtime_available():
+        # Khong co runtime nao (ca ban kem theo lan ban he thong) -> cua so se
+        # TRANG. Bao ro rang thay vi de nguoi dung nhin man hinh trong.
+        message = (
+            "3T Office can Microsoft Edge WebView2 Runtime de hien thi giao dien.\n\n"
+            "May nay chua cai runtime nen cua so se bi TRONG (man hinh trang).\n\n"
+            "Cach khac phuc: cai mien phi \"Microsoft Edge WebView2 Runtime\" tu trang "
+            "chinh thuc cua Microsoft roi mo lai 3T Office."
+        )
+        try:
+            ctypes.windll.user32.MessageBoxW(0, message, "3T Office", 0x10)
+        except Exception:
+            print(f"[3T Office] {message}", file=sys.stderr)
+        return 4
 
     _initialize_process_tracker()
     _configure_document_engine_fonts()
