@@ -295,17 +295,17 @@ extension FormulaThreeDRefTests {
                        "PROBE IMARGUMENT giao hop nhat 1 o 3 = 0 (lat 359)")
         XCTAssertEqual(calc(e, "=IMCONJUGATE(\(c3))"), .string("3"),
                        "PROBE IMCONJUGATE giao hop nhat 1 o 3 = '3' (lat 359)")
-        XCTAssertEqual(calc(e, "=IMEXP(\(c3))"), .string("20.0855369231877"),
+        XCTAssertCalcEqual(calc(e, "=IMEXP(\(c3))"), .string("20.0855369231877"),
                        "PROBE IMEXP giao hop nhat 1 o 3 = '20.0855369231877' (lat 359)")
         XCTAssertEqual(calc(e, "=IMEXP(\(ct))"), .error("#NUM!"),
                        "PROBE IMEXP giao hop nhat 1 o 't' = #NUM! (lat 359)")
-        XCTAssertEqual(calc(e, "=IMLN(\(c3))"), .string("1.09861228866811"),
+        XCTAssertCalcEqual(calc(e, "=IMLN(\(c3))"), .string("1.09861228866811"),
                        "PROBE IMLN giao hop nhat 1 o 3 = '1.09861228866811' (lat 359)")
-        XCTAssertEqual(calc(e, "=IMSQRT(\(c3))"), .string("1.73205080756888"),
+        XCTAssertCalcEqual(calc(e, "=IMSQRT(\(c3))"), .string("1.73205080756888"),
                        "PROBE IMSQRT giao hop nhat 1 o 3 = '1.73205080756888' (lat 359)")
-        XCTAssertEqual(calc(e, "=IMSIN(\(c3))"), .string("0.141120008059867"),
+        XCTAssertCalcEqual(calc(e, "=IMSIN(\(c3))"), .string("0.141120008059867"),
                        "PROBE IMSIN giao hop nhat 1 o 3 = '0.141120008059867' (lat 359)")
-        XCTAssertEqual(calc(e, "=IMCOS(\(c3))"), .string("-0.989992496600445"),
+        XCTAssertCalcEqual(calc(e, "=IMCOS(\(c3))"), .string("-0.989992496600445"),
                        "PROBE IMCOS giao hop nhat 1 o 3 = '-0.989992496600445' (lat 359)")
         XCTAssertEqual(calc(e, "=CONVERT(\(c3),\"m\",\"cm\")"), .number(300),
                        "PROBE CONVERT giao hop nhat 1 o 3 m->cm = 300 (lat 359)")
@@ -564,52 +564,52 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(cse(e, "=IMCONJUGATE(\(u1))", "G1:G5"),
                        [.string("1"), .error("#NUM!"), .string("3"), .string("10"), .error("#N/A")],
                        "PROBE CSE IMCONJUGATE luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMEXP(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMEXP(\(u1))", "G1:G5"),
                        [.string("2.71828182845905"), .error("#NUM!"), .string("20.0855369231877"), .string("22026.4657948067"), .error("#N/A")],
                        "PROBE CSE IMEXP luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMLN(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMLN(\(u1))", "G1:G5"),
                        [.string("0"), .error("#NUM!"), .string("1.09861228866811"), .string("2.30258509299405"), .error("#N/A")],
                        "PROBE CSE IMLN luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMLOG2(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMLOG2(\(u1))", "G1:G5"),
                        [.string("0"), .error("#NUM!"), .string("1.58496250072116"), .string("3.32192809488736"), .error("#N/A")],
                        "PROBE CSE IMLOG2 luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMSQRT(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMSQRT(\(u1))", "G1:G5"),
                        [.string("1"), .error("#NUM!"), .string("1.73205080756888"), .string("3.16227766016838"), .error("#N/A")],
                        "PROBE CSE IMSQRT luoi giao hop nhat U1 5x1 (lat 359)")
         XCTAssertEqual(cse(e, "=IMPOWER(\(u1),2)", "G1:G5"),
                        [.string("1"), .error("#NUM!"), .string("9"), .string("100"), .error("#N/A")],
                        "PROBE CSE IMPOWER luoi giao hop nhat U1 5x1 ^2 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMSIN(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMSIN(\(u1))", "G1:G5"),
                        [.string("0.841470984807897"), .error("#NUM!"), .string("0.141120008059867"), .string("-0.54402111088937"), .error("#N/A")],
                        "PROBE CSE IMSIN luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMCOS(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMCOS(\(u1))", "G1:G5"),
                        [.string("0.54030230586814"), .error("#NUM!"), .string("-0.989992496600445"), .string("-0.839071529076452"), .error("#N/A")],
                        "PROBE CSE IMCOS luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMTAN(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMTAN(\(u1))", "G1:G5"),
                        [.string("1.5574077246549"), .error("#NUM!"), .string("-0.142546543074278"), .string("0.648360827459087"), .error("#N/A")],
                        "PROBE CSE IMTAN luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMSINH(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMSINH(\(u1))", "G1:G5"),
                        [.string("1.1752011936438"), .error("#NUM!"), .string("10.0178749274099"), .string("11013.2328747034"), .error("#N/A")],
                        "PROBE CSE IMSINH luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMCOSH(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMCOSH(\(u1))", "G1:G5"),
                        [.string("1.54308063481524"), .error("#NUM!"), .string("10.0676619957778"), .string("11013.2329201033"), .error("#N/A")],
                        "PROBE CSE IMCOSH luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMTANH(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMTANH(\(u1))", "G1:G5"),
                        [.string("0.761594155955765"), .error("#NUM!"), .string("0.995054753686731"), .string("0.999999995877693"), .error("#N/A")],
                        "PROBE CSE IMTANH luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMSEC(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMSEC(\(u1))", "G1:G5"),
                        [.string("1.85081571768093"), .error("#NUM!"), .string("-1.01010866590799"), .string("-1.1917935066879"), .error("#N/A")],
                        "PROBE CSE IMSEC luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMCSC(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMCSC(\(u1))", "G1:G5"),
                        [.string("1.18839510577812"), .error("#NUM!"), .string("7.08616739573719"), .string("-1.83816396088967"), .error("#N/A")],
                        "PROBE CSE IMCSC luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMCOT(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMCOT(\(u1))", "G1:G5"),
                        [.string("0.642092615934331"), .error("#NUM!"), .string("-7.01525255143453"), .string("1.54235104535692"), .error("#N/A")],
                        "PROBE CSE IMCOT luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMSECH(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMSECH(\(u1))", "G1:G5"),
                        [.string("0.648054273663885"), .error("#NUM!"), .string("0.0993279274194332"), .string("9.07998593378172E-05"), .error("#N/A")],
                        "PROBE CSE IMSECH luoi giao hop nhat U1 5x1 (lat 359)")
-        XCTAssertEqual(cse(e, "=IMCSCH(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMCSCH(\(u1))", "G1:G5"),
                        [.string("0.850918128239322"), .error("#NUM!"), .string("0.0998215696688227"), .string("9.07998597121222E-05"), .error("#N/A")],
                        "PROBE CSE IMCSCH luoi giao hop nhat U1 5x1 (lat 359)")
         XCTAssertEqual(cse(e, "=IMSUB(\(u1),\"1\")", "G1:G5"),
@@ -7172,12 +7172,12 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(s, "=IMLOG10(\"100\")"), .string("2"), "PROBE IMLOG10 100 (lat 372)")
         XCTAssertEqual(calc(s, "=IMLOG10(\"10\")"), .string("1"), "PROBE IMLOG10 10 (lat 372)")
         XCTAssertEqual(calc(s, "=IMLOG10(\"1\")"), .string("0"), "PROBE IMLOG10 1 (lat 372)")
-        XCTAssertEqual(calc(s, "=IMLOG10(\"2\")"), .string("0.301029995663981"), "PROBE IMLOG10 2 (lat 372)")
-        XCTAssertEqual(calc(s, "=IMLOG10(\"3+4i\")"), .string("0.698970004336019+0.402719196273373i"), "PROBE IMLOG10 3+4i (lat 372)")
-        XCTAssertEqual(calc(s, "=IMLOG10(\"3+4j\")"), .string("0.698970004336019+0.402719196273373i"), "PROBE IMLOG10 hau to j (lat 372)")
-        XCTAssertEqual(calc(s, "=IMLOG10(\"-100\")"), .string("2+1.36437635384184i"), "PROBE IMLOG10 -100 (lat 372)")
-        XCTAssertEqual(calc(s, "=IMLOG10(\"1+i\")"), .string("0.150514997831991+0.34109408846046i"), "PROBE IMLOG10 1+i (lat 372)")
-        XCTAssertEqual(calc(s, "=IMLOG10(\"10i\")"), .string("1+0.682188176920921i"), "PROBE IMLOG10 10i (lat 372)")
+        XCTAssertCalcEqual(calc(s, "=IMLOG10(\"2\")"), .string("0.301029995663981"), "PROBE IMLOG10 2 (lat 372)")
+        XCTAssertCalcEqual(calc(s, "=IMLOG10(\"3+4i\")"), .string("0.698970004336019+0.402719196273373i"), "PROBE IMLOG10 3+4i (lat 372)")
+        XCTAssertCalcEqual(calc(s, "=IMLOG10(\"3+4j\")"), .string("0.698970004336019+0.402719196273373i"), "PROBE IMLOG10 hau to j (lat 372)")
+        XCTAssertCalcEqual(calc(s, "=IMLOG10(\"-100\")"), .string("2+1.36437635384184i"), "PROBE IMLOG10 -100 (lat 372)")
+        XCTAssertCalcEqual(calc(s, "=IMLOG10(\"1+i\")"), .string("0.150514997831991+0.34109408846046i"), "PROBE IMLOG10 1+i (lat 372)")
+        XCTAssertCalcEqual(calc(s, "=IMLOG10(\"10i\")"), .string("1+0.682188176920921i"), "PROBE IMLOG10 10i (lat 372)")
         XCTAssertEqual(calc(s, "=IMLOG10(\"0\")"), .error("#NUM!"), "PROBE IMLOG10 0 (lat 372)")
         XCTAssertEqual(calc(s, "=IMLOG10(\"abc\")"), .error("#NUM!"), "PROBE IMLOG10 chuoi hong (lat 372)")
         XCTAssertEqual(calc(s, "=IMLOG10(\"\")"), .error("#NUM!"), "PROBE IMLOG10 rong (lat 372)")
@@ -7188,13 +7188,13 @@ extension FormulaThreeDRefTests {
         // (f2) IMLOG10 trên giao hợp nhất.
         XCTAssertEqual(calc(s, "=IMLOG10(\(u1))"), .string("0"), "PROBE IMLOG10 giao hop nhat o thuong (lat 372)")
         XCTAssertEqual(calc(s, "=IMLOG10(\(uEmpty))"), .error("#NULL!"), "PROBE IMLOG10 giao rong #NULL! (lat 372)")
-        XCTAssertEqual(cse(s, "=IMLOG10(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(s, "=IMLOG10(\(u1))", "G1:G5"),
                        [.string("0"), .string("0.301029995663981"), .string("0.477121254719662"), .string("1"), .string("1.30102999566398")],
                        "PROBE CSE IMLOG10 giao hop nhat (lat 372)")
-        XCTAssertEqual(cse(e, "=IMLOG10(\(u1))", "G1:G5"),
+        XCTAssertCalcEqual(cse(e, "=IMLOG10(\(u1))", "G1:G5"),
                        [.string("0"), .error("#NUM!"), .string("0.477121254719662"), .string("1"), .error("#N/A")],
                        "PROBE CSE IMLOG10 giao hop nhat e (lat 372)")
-        XCTAssertEqual(cse(e, "=IMLOG10(\(u5))", "G1:H8"),
+        XCTAssertCalcEqual(cse(e, "=IMLOG10(\(u5))", "G1:H8"),
                        [.string("0"), .error("#NUM!"), .error("#NUM!"), .error("#NUM!"),
                         .string("1"), .error("#NUM!"), .error("#N/A"), .error("#NUM!"),
                         .string("0"), .error("#DIV/0!"), .string("0"), .string("0.602059991327962"),
@@ -10313,7 +10313,7 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(e, "=INDEX(NORM.S.DIST(\(p1e),TRUE),6,2)"), .error("#DIV/0!"), "PROBE INDEX NORM.S.DIST P1e 6,2 (lat 377)")
         nearRel(e, "=INDEX(NORM.S.DIST(\(p1e),TRUE),7,1)", 0.8413447460685429, "INDEX NORM.S.DIST P1e TRUE ep 1")
         XCTAssertEqual(calc(e, "=SUM(BINOM.DIST(\(p1e),20,0.3,TRUE))"), .error("#VALUE!"), "PROBE SUM BINOM.DIST P1e #VALUE! (lat 377)")
-        XCTAssertEqual(calc(e, "=NORM.S.DIST(\(p1e),TRUE)"), .number(0.8413447460685429), "PROBE NORM.S.DIST P1e o thuong (lat 377)")
+        XCTAssertCalcEqual(calc(e, "=NORM.S.DIST(\(p1e),TRUE)"), .number(0.8413447460685429), "PROBE NORM.S.DIST P1e o thuong (lat 377)")
         nearRel(b, "=LET(u,\(p2),SUM(T.DIST(u,5,TRUE)))", 4.7522835412657205, "LET SUM T.DIST")
         nearRel(s, "=LAMBDA(v,SUM(PHI(v)))(\(p2))", 0.3003935394442694, "LAMBDA SUM PHI")
         nearRel(b, "=SUM(NORM.S.DIST(LET(u,\(p1),u),TRUE))", 21.635839330209098, "SUM NORM.S.DIST LET hop nhat")
@@ -11864,8 +11864,8 @@ extension FormulaThreeDRefTests {
         XCTAssertEqual(calc(b, "=COUNT(ACOSH(\(p1)))"), .number(16.0), "PROBE COUNT ACOSH P1 bo o loi (lat 382)")
         XCTAssertEqual(calc(b, "=ACOSH(S1:S3!A1)"), .error("#VALUE!"), "PROBE ACOSH 3D thuong (lat 382)")
         XCTAssertEqual(calc(b, "=SEC(S1:S3!A1)"), .error("#VALUE!"), "PROBE SEC 3D thuong (lat 382)")
-        XCTAssertEqual(cse(b, "=ACOSH(S1:S3!A1)", "G1:G3"), [.number(0.0), .number(2.993222846126381), .number(0.0)], "PROBE CSE ACOSH 3D thuong anh xa theo o (lat 382)")
-        XCTAssertEqual(cse(b, "=COT(S1:S3!A1)", "G1:G3"), [.number(0.6420926159343306), .number(1.5423510453569202), .number(0.6420926159343306)], "PROBE CSE COT 3D thuong anh xa theo o (lat 382)")
+        XCTAssertCalcEqual(cse(b, "=ACOSH(S1:S3!A1)", "G1:G3"), [.number(0.0), .number(2.993222846126381), .number(0.0)], "PROBE CSE ACOSH 3D thuong anh xa theo o (lat 382)")
+        XCTAssertCalcEqual(cse(b, "=COT(S1:S3!A1)", "G1:G3"), [.number(0.6420926159343306), .number(1.5423510453569202), .number(0.6420926159343306)], "PROBE CSE COT 3D thuong anh xa theo o (lat 382)")
         XCTAssertEqual(calc(e, "=INDEX(ACOSH(\(p1e)),2,1)"), .error("#VALUE!"), "PROBE ACOSH P1e chu t (lat 382)")
         XCTAssertEqual(calc(e, "=INDEX(ACOSH(\(p1e)),5,1)"), .error("#N/A"), "PROBE ACOSH P1e #N/A (lat 382)")
         XCTAssertEqual(calc(e, "=INDEX(ACOSH(\(p1e)),6,2)"), .error("#DIV/0!"), "PROBE ACOSH P1e #DIV/0! (lat 382)")

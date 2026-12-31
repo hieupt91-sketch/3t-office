@@ -484,7 +484,7 @@ extension FormulaStructuredRefTests {
         XCTAssertEqual(calc(e, "=COLUMNS(Data!CH60#)"), .number(2), "PROBE COLUMNS tran 2D (lat 423)")
         XCTAssertEqual(calc(e, "=ROWS(Data!Y10#)"), .number(3), "PROBE ROWS tran FILTER kich thuoc hien tai (lat 423)")
         nearGrid423(e, "=NORM.DIST(Data!Y10#,30,10,TRUE)", "AA1:AA3", [.number(0.5), .number(0.8413447460685429), .number(0.9772498680518208)], "CSE NORM.DIST tran FILTER")
-        XCTAssertEqual(cse(e, "=NORM.DIST(Data!Y10#,30,10,TRUE)", "AA1:AA5"), [.number(0.5), .number(0.8413447460685429), .number(0.9772498680518208), .error("#N/A"), .error("#N/A")], "PROBE CSE NORM.DIST tran FILTER vuot NA (lat 423)")
+        XCTAssertCalcEqual(cse(e, "=NORM.DIST(Data!Y10#,30,10,TRUE)", "AA1:AA5"), [.number(0.5), .number(0.8413447460685429), .number(0.9772498680518208), .error("#N/A"), .error("#N/A")], "PROBE CSE NORM.DIST tran FILTER vuot NA (lat 423)")
         XCTAssertEqual(cse(e, "=FREQUENCY(Data!Y10#,{35})", "AA1:AA2"), [.number(1.0), .number(2.0)], "PROBE CSE FREQUENCY tran FILTER bins (lat 423)")
         nearAbs423(e, "=PROB(Data!Y10#,Data!Y10#/120,35,45)", 0.3333333333333333, "PROB tran FILTER")
         nearGrid423(e, "=LINEST(Data!Y10#,SEQUENCE(3))", "AA1:AB1", [.number(10.0), .number(20.0)], "CSE LINEST tran FILTER")

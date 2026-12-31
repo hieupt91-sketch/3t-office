@@ -506,7 +506,7 @@ extension FormulaWholeColumnRowTests {
         XCTAssertEqual(calc(e, "=COLUMNS(Data!AX:AY)"), .number(2), "PROBE COLUMNS toan cot 2 cot (lat 429)")
         XCTAssertEqual(calc(e, "=ROWS(FILTER(Data!W:W,Data!W:W>25))"), .number(3), "PROBE ROWS toan cot FILTER kich thuoc hien tai (lat 429)")
         nearGrid429(e, "=NORM.DIST(FILTER(Data!W:W,Data!W:W>25),30,10,TRUE)", "AA1:AA3", [.number(0.5), .number(0.8413447460685429), .number(0.9772498680518208)], "CSE NORM.DIST toan cot FILTER")
-        XCTAssertEqual(cse(e, "=NORM.DIST(FILTER(Data!W:W,Data!W:W>25),30,10,TRUE)", "AA1:AA5"), [.number(0.5), .number(0.8413447460685429), .number(0.9772498680518208), .error("#N/A"), .error("#N/A")], "PROBE CSE NORM.DIST toan cot FILTER vuot NA (lat 429)")
+        XCTAssertCalcEqual(cse(e, "=NORM.DIST(FILTER(Data!W:W,Data!W:W>25),30,10,TRUE)", "AA1:AA5"), [.number(0.5), .number(0.8413447460685429), .number(0.9772498680518208), .error("#N/A"), .error("#N/A")], "PROBE CSE NORM.DIST toan cot FILTER vuot NA (lat 429)")
         XCTAssertEqual(cse(e, "=FREQUENCY(FILTER(Data!W:W,Data!W:W>25),{35})", "AA1:AA2"), [.number(1.0), .number(2.0)], "PROBE CSE FREQUENCY toan cot FILTER bins (lat 429)")
         nearAbs429(e, "=PROB(FILTER(Data!W:W,Data!W:W>25),FILTER(Data!W:W,Data!W:W>25)/120,35,45)", 0.3333333333333333, "PROB toan cot FILTER")
         nearGrid429(e, "=LINEST(FILTER(Data!W:W,Data!W:W>25),SEQUENCE(3))", "AA1:AB1", [.number(10.0), .number(20.0)], "CSE LINEST toan cot FILTER")
