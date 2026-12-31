@@ -22,6 +22,16 @@ final class FormulaLognormGammaBetaTests: XCTestCase {
         return .nan
     }
 
+    func testGammaOfWholeNumberIsExactFactorial() {
+        var factorial = 1.0
+        for x in 1...23 {
+            if x > 1 { factorial *= Double(x - 1) }
+            XCTAssertEqual(calc("GAMMA(\(x))"), n(factorial), "GAMMA(\(x))")
+        }
+        XCTAssertEqual(num("GAMMA(2.5)"), 1.329340388179137, accuracy: 1e-12)
+        XCTAssertEqual(num("GAMMA(24)") / (factorial * 23), 1, accuracy: 1e-12)
+    }
+
     func testLognormDist() {
         XCTAssertEqual(num("LOGNORM.DIST(1,0,1,TRUE)"), 0.5, accuracy: 1e-12)
         XCTAssertEqual(num("LOGNORM.DIST(1,0,1,FALSE)"), 0.3989422804014327, accuracy: 1e-9)

@@ -11935,6 +11935,10 @@ extension FormulaEvaluator {
         try need(a, 1...1)
         let x = try nm(a[0])
         guard !(x == 0 || (x < 0 && x == x.rounded(.towardZero))) else { throw fail(FormulaErrors.num) }
+        // Γ(n) = (n−1)! biểu diễn đúng tuyệt đối bằng Double tới 22!; tgamma của Windows lệch ở bit cuối (GAMMA(10) = 362880.00000000006).
+        if x >= 1, x <= 23, x == x.rounded(.towardZero) {
+            return .number(stride(from: 2.0, to: x, by: 1).reduce(1, *))
+        }
         let g = tgamma(x)
         guard g.isFinite else { throw fail(FormulaErrors.num) }
         return .number(g)
