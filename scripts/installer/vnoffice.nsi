@@ -89,7 +89,7 @@ RequestExecutionLevel user
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 ; zlib (zlib/libpng license): the LZMA module is CPL-1.0 (weak copyleft) - owner rule: no copyleft without sign-off.
-SetCompressor /SOLID zlib
+SetCompressor zlib
 SetDatablockOptimize on
 CRCCheck on
 BrandingText "3T Office"
