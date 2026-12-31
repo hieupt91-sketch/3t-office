@@ -1290,6 +1290,9 @@ export class SlidesCanvasController {
     const slide = this.slides[this.currentSlideIndex];
     const ids = (slide?.shapes || []).map(shape => String(shape.id));
     this.setSelectedShapes(ids);
+    if (ids.length === 0) {
+      this.options?.shell?.setStatus?.("Trang chiếu này chưa có đối tượng nào để chọn.");
+    }
     return true;
   }
 
@@ -1299,6 +1302,9 @@ export class SlidesCanvasController {
       .filter(shape => shape.type !== "connector" && shape.diagramRole !== "connector")
       .map(shape => String(shape.id));
     this.setSelectedShapes(ids);
+    if (ids.length === 0) {
+      this.options?.shell?.setStatus?.("Trang chiếu này chưa có đối tượng vẽ nào để chọn.");
+    }
     return true;
   }
 
