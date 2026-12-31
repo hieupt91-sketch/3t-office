@@ -16,7 +16,13 @@ param(
     [string]$UpdateChannel = "pilot",
     [string]$InternetUpdateSource = "https://office.3tcomputer.com/updates",
     [string]$ErrorReportEndpoint = "https://office.3tcomputer.com",
-    [switch]$Zip
+    [switch]$Zip,
+    # Optional: folder of a WebView2 Fixed-Version runtime (must contain msedgewebview2.exe).
+    # If set, it is bundled at app\tools\webview2-runtime so the app runs on machines WITHOUT a
+    # system (Evergreen) WebView2 runtime installed (no more blank/white window). main.py sets
+    # WEBVIEW2_RUNTIME_PATH to that folder when present, else falls back to the system runtime.
+    # Empty = not bundled.
+    [string]$WebView2RuntimeDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -109,6 +115,16 @@ Write-Host "[3/5] LibreOffice (large, a few minutes)"
 $loExtra = @("/XF", "*.msi", "/XD",
     "dict-*", "wiki-publisher")  # robocopy /XD takes names (wildcards allowed); only share\extensions has these
 Invoke-Robocopy $LibreOfficeDir (Join-Path $appDir "tools\libreoffice") $loExtra
+
+# 3c. Optional self-contained WebView2 runtime (OFFLINE-FIRST): bundle a Fixed-Version runtime so
+# the app renders on a brand-new machine that has no system WebView2 runtime. main.py auto-detects
+# app\tools\webview2-runtime\msedgewebview2.exe and points WebView2 there; otherwise system runtime.
+if ($WebView2RuntimeDir) {
+    $wvExe = Join-Path $WebView2RuntimeDir "msedgewebview2.exe"
+    if (-not (Test-Path -LiteralPath $wvExe)) { throw "WebView2RuntimeDir must contain msedgewebview2.exe: $WebView2RuntimeDir" }
+    Write-Host "[3c] WebView2 runtime (bundle self-contained)"
+    Invoke-Robocopy $WebView2RuntimeDir (Join-Path $appDir "tools\webview2-runtime") @()
+}
 
 # 3b. Pre-warmed LibreOffice profiles (~1 MB each): the first launch copies them instead of building a profile
 # from nothing, which costs ~12 s of the first document open (main._seed_profile_dir).
