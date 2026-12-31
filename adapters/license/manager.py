@@ -9,8 +9,8 @@ Design rules (docs/SPEC-LICENSE-KEYS.md):
 from __future__ import annotations
 
 import json
-import math
 import os
+import re
 import tempfile
 import time
 import urllib.error
@@ -23,8 +23,10 @@ from .keys import key_hint, normalize_key
 from .tokens import fingerprint_matches, verify_token
 
 DEFAULT_API_BASE = "https://office.3tcomputer.com/api/v1/license"
-TRIAL_DAYS = 30
 DAY = 86400
+
+# Kiểm tra email ở mức tối thiểu trước khi gọi mạng (server mới là nơi xác thực thật).
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 HttpPost = Callable[[str, dict[str, Any], float], tuple[int, dict[str, Any]]]
 
@@ -130,55 +132,61 @@ class LicenseManager:
 
     # ---- status ----------------------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
-        """Describe the current license; also starts the 30-day trial the first time it is asked."""
+        """Describe the current license.  Nothing here ever expires or locks a feature: an unregistered
+        machine is a soft reminder, and an offline-perpetual key stays active forever with no re-check."""
         data = self._read()
         now = self._now()
         token = data.get("token")
         if token:
             claims = self._claims(token)
             if claims is not None:
+                edition = str(claims.get("edition") or "perpetual")
+                is_free = edition in ("free", "registered_free")
+                mode = str(claims.get("mode") or "")
                 check_by = float(claims.get("check_by") or 0)
                 grace = float(claims.get("grace_days") or 30) * DAY
+                # offline_perpetual (và mọi token không đặt hạn kiểm tra lại) luôn active, không gọi mạng.
+                perpetual = mode == "offline_perpetual" or check_by <= 0
+                result: dict[str, Any] = {
+                    "licensed": True,
+                    "edition": edition,
+                    "free": is_free,
+                    "key_hint": claims.get("key_hint") or "",
+                    "device_code": self._device_code,
+                }
+                if perpetual:
+                    result["state"] = "active"
+                    result["perpetual"] = True
+                    result["message"] = (
+                        "Đã đăng ký key miễn phí. Dùng đầy đủ mọi tính năng, vĩnh viễn, không cần kết nối lại."
+                        if is_free else
+                        "Đã kích hoạt bản quyền vĩnh viễn."
+                    )
+                    return result
                 if now <= check_by:
                     state = "active"
                 elif now <= check_by + grace:
                     state = "active_grace"
                 else:
                     state = "check_required"
-                return {
-                    "state": state,
-                    "licensed": True,
-                    "edition": claims.get("edition") or "perpetual",
-                    "key_hint": claims.get("key_hint") or "",
-                    "check_by": int(check_by),
-                    "days_until_check": int((check_by - now) // DAY),
-                    "device_code": self._device_code,
-                    "message": {
-                        "active": "Đã kích hoạt bản quyền vĩnh viễn.",
-                        "active_grace": "Đã kích hoạt. Hãy kết nối Internet để làm mới bản quyền.",
-                        "check_required": "Đã kích hoạt, nhưng cần kết nối Internet để xác nhận lại bản quyền.",
-                    }[state],
-                }
+                result["state"] = state
+                result["check_by"] = int(check_by)
+                result["days_until_check"] = int((check_by - now) // DAY)
+                result["message"] = {
+                    "active": "Đã kích hoạt bản quyền vĩnh viễn.",
+                    "active_grace": "Đã kích hoạt. Hãy kết nối Internet để làm mới bản quyền.",
+                    "check_required": "Đã kích hoạt, nhưng cần kết nối Internet để xác nhận lại bản quyền.",
+                }[state]
+                return result
             data.pop("token", None)
             data["last_issue"] = "token_rejected"
             self._write(data)
-        started = data.get("trial_started")
-        if not isinstance(started, (int, float)):
-            started = now
-            data["trial_started"] = started
-            self._write(data)
-        elapsed_days = max(0.0, (now - float(started)) / DAY)
-        trial_active = elapsed_days < TRIAL_DAYS
-        days_left = max(0, math.ceil(TRIAL_DAYS - elapsed_days)) if trial_active else 0
+        # Chưa đăng ký key: nhắc mềm, KHÔNG hết hạn, KHÔNG khóa tính năng nào.
         return {
-            "state": "trial" if trial_active else "trial_expired",
+            "state": "unregistered",
             "licensed": False,
-            "trial_days_left": days_left,
             "device_code": self._device_code,
-            "message": (
-                f"Đang dùng thử, còn {days_left} ngày." if trial_active
-                else "Đã hết thời gian dùng thử. Hãy nhập mã kích hoạt để tiếp tục dùng đầy đủ."
-            ),
+            "message": "Chưa đăng ký key. Mọi tính năng vẫn dùng đầy đủ — hãy lấy key miễn phí qua email để ghi danh.",
         }
 
     # ---- online ----------------------------------------------------------------------------------
@@ -217,6 +225,33 @@ class LicenseManager:
         result = self.status()
         result["seats"] = body.get("license") or {}
         return result
+
+    def request_free_key(self, email: str) -> dict[str, Any]:
+        """Đăng ký nhận KEY MIỄN PHÍ qua email (Phase 1).
+
+        Server sinh key, gửi THẲNG vào email người dùng và KHÔNG trả key thô về đây; vì vậy kết quả chỉ
+        gồm trạng thái hàng đợi và gợi ý 4 ký tự cuối. Người dùng mở email, sao chép key rồi dán vào ô kích hoạt.
+        """
+        address = str(email or "").strip()
+        if not _EMAIL_RE.match(address) or len(address) > 254:
+            raise LicenseError("invalid_email", "Email chưa hợp lệ. Hãy nhập đúng dạng ten@domain.com.")
+        payload: dict[str, Any] = {
+            "product": "3t-office",
+            "email": address,
+            "device_fingerprint": self._fingerprint,
+            "device_name": device_mod.device_name(),
+            "app_version": self.app_version,
+            "platform": self.platform_name,
+            "locale": "vi",
+        }
+        body = self._post("free/request", payload)
+        return {
+            "requested": True,
+            "status": str(body.get("status") or "queued"),
+            "key_hint": str(body.get("key_hint") or ""),
+            "email": address,
+            "message": "Đã gửi key miễn phí tới email của bạn. Hãy mở email, sao chép key rồi dán vào ô Mã kích hoạt bên dưới.",
+        }
 
     def refresh(self) -> dict[str, Any]:
         """Ask the server to renew the token (call in the background; failures leave the stored token intact)."""

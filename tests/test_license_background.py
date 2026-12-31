@@ -14,9 +14,10 @@ import main as vnmain  # noqa: E402
 
 
 class RefreshPolicyTests(unittest.TestCase):
-    def test_trial_and_unlicensed_never_touch_the_network(self):
-        self.assertFalse(vnmain._license_refresh_due({"licensed": False, "state": "trial"}))
-        self.assertFalse(vnmain._license_refresh_due({"licensed": False, "state": "trial_expired"}))
+    def test_unregistered_never_touches_the_network(self):
+        self.assertFalse(vnmain._license_refresh_due({"licensed": False, "state": "unregistered"}))
+        # Key miễn phí offline_perpetual: licensed nhưng không có days_until_check -> không gọi mạng.
+        self.assertFalse(vnmain._license_refresh_due({"licensed": True, "state": "active", "perpetual": True}))
 
     def test_active_is_refreshed_only_within_seven_days_of_the_check_date(self):
         self.assertFalse(vnmain._license_refresh_due({"licensed": True, "state": "active", "days_until_check": 20}))

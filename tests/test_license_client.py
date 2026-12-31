@@ -172,30 +172,32 @@ class ManagerTests(unittest.TestCase):
             fingerprint=self.fingerprint, public_keys=(self.public_b64,),
         )
 
-    def token_for(self, fingerprint=None, *, check_days=30, grace_days=30, issued_offset=0):
+    def token_for(self, fingerprint=None, *, check_days=30, grace_days=30, issued_offset=0,
+                  edition="perpetual", mode="offline_perpetual", typ="lic"):
         token, _ = self.server.issue_license_token(
-            self.private, "lic-1", fingerprint or self.fingerprint, "WXYZ", check_days=check_days, grace_days=grace_days,
+            self.private, "lic-1", fingerprint or self.fingerprint, "WXYZ",
+            edition=edition, check_days=check_days, grace_days=grace_days, mode=mode, typ=typ,
         )
         return token
 
-    def test_trial_starts_on_first_status_and_expires(self):
+    def test_unregistered_state_never_expires(self):
         first = self.manager.status()
-        self.assertEqual(first["state"], "trial")
-        self.assertEqual(first["trial_days_left"], 30)
-        self.clock[0] += 10 * DAY
-        self.assertEqual(self.manager.status()["trial_days_left"], 20)
-        self.clock[0] += 21 * DAY
-        expired = self.manager.status()
-        self.assertEqual(expired["state"], "trial_expired")
-        self.assertFalse(expired["licensed"])
+        self.assertEqual(first["state"], "unregistered")
+        self.assertFalse(first["licensed"])
+        # Dù bao nhiêu thời gian trôi qua, máy chưa đăng ký vẫn chỉ là "unregistered", không bao giờ "hết hạn".
+        self.clock[0] += 400 * DAY
+        later = self.manager.status()
+        self.assertEqual(later["state"], "unregistered")
+        self.assertFalse(later["licensed"])
+        self.assertNotIn("trial_days_left", later)
 
     def test_activate_stores_verified_token(self):
         token = self.token_for()
-        self.responses["activate"] = (200, {"token": token, "license": {"seats_used": 1, "seats_max": 2}})
+        self.responses["activate"] = (200, {"token": token, "license": {"seats_used": 1, "seats_max": 1}})
         result = self.manager.activate(self.key.lower())
         self.assertEqual(result["state"], "active")
         self.assertTrue(result["licensed"])
-        self.assertEqual(result["seats"]["seats_max"], 2)
+        self.assertEqual(result["seats"]["seats_max"], 1)
         sent = self.calls[-1][1]
         self.assertEqual(sent["key"], self.key)
         self.assertEqual(sent["device_fingerprint"], self.fingerprint)
@@ -216,7 +218,7 @@ class ManagerTests(unittest.TestCase):
             self.manager.activate(self.key)
         self.assertEqual(ctx.exception.code, "seats_exhausted")
         self.assertEqual(ctx.exception.extra["active_devices"], ["PC-X"])
-        self.assertEqual(self.manager.status()["state"], "trial")
+        self.assertEqual(self.manager.status()["state"], "unregistered")
 
     def test_network_failure_keeps_state(self):
         with self.assertRaises(LicenseError) as ctx:
@@ -234,11 +236,25 @@ class ManagerTests(unittest.TestCase):
         forged, _ = self.server.issue_license_token(other, "lic-1", self.fingerprint, "WXYZ")
         (Path(self.dir.name) / "license.json").write_text(json.dumps({"token": forged}), encoding="utf-8")
         status = self.manager.status()
-        self.assertEqual(status["state"], "trial")
+        self.assertEqual(status["state"], "unregistered")
         self.assertNotIn("token", json.loads((Path(self.dir.name) / "license.json").read_text(encoding="utf-8")))
 
-    def test_check_by_then_grace_then_reminder(self):
-        self.responses["activate"] = (200, {"token": self.token_for(check_days=30, grace_days=30)})
+    def test_offline_perpetual_key_never_requires_recheck(self):
+        # Key miễn phí (offline_perpetual) luôn active, không countdown, không days_until_check -> không gọi mạng.
+        self.responses["activate"] = (200, {"token": self.token_for(edition="free", check_days=0)})
+        activated = self.manager.activate(self.key)
+        self.assertEqual(activated["state"], "active")
+        self.assertTrue(activated.get("perpetual"))
+        self.assertTrue(activated.get("free"))
+        self.assertNotIn("days_until_check", activated)
+        self.clock[0] += 500 * DAY
+        later = self.manager.status()
+        self.assertEqual(later["state"], "active")
+        self.assertTrue(later["licensed"])
+
+    def test_legacy_recheck_token_still_grace_then_reminder(self):
+        # Token loại cũ có hạn kiểm tra lại (mode khác offline_perpetual) vẫn giữ grace -> nhắc, không tự tắt.
+        self.responses["activate"] = (200, {"token": self.token_for(check_days=30, grace_days=30, mode="subscription")})
         self.manager.activate(self.key)
         self.clock[0] += 29 * DAY
         self.assertEqual(self.manager.status()["state"], "active")
@@ -249,15 +265,49 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(later["state"], "check_required")
         self.assertTrue(later["licensed"], "an offline license is never silently turned off")
 
+    def test_cert_token_is_rejected_as_not_a_license(self):
+        # Token typ="cert" (Phase 2, ký bằng cặp khóa riêng) KHÔNG được coi là bản quyền sử dụng.
+        self.responses["activate"] = (200, {"token": self.token_for(typ="cert")})
+        with self.assertRaises(LicenseError) as ctx:
+            self.manager.activate(self.key)
+        self.assertEqual(ctx.exception.code, "bad_token")
+
+    def test_request_free_key_posts_and_never_returns_raw_key(self):
+        self.responses["request"] = (200, {"ok": True, "status": "queued", "key_hint": "…WXYZ"})
+        result = self.manager.request_free_key("Nguoi.Dung@Example.COM")
+        self.assertTrue(result["requested"])
+        self.assertEqual(result["status"], "queued")
+        self.assertEqual(result["key_hint"], "…WXYZ")
+        endpoint, payload = self.calls[-1]
+        self.assertEqual(endpoint, "request")  # .../license/free/request
+        self.assertEqual(payload["email"], "Nguoi.Dung@Example.COM")
+        self.assertEqual(payload["device_fingerprint"], self.fingerprint)
+        self.assertEqual(payload["platform"], "windows")
+        # Không có key thô 3TO- nào lọt ra client qua luồng này.
+        self.assertNotIn("3TO", json.dumps(result))
+
+    def test_request_free_key_rejects_bad_email_without_network(self):
+        for bad in ("", "khong-co-at", "a@b", "a@b@c.com", "a @b.com"):
+            with self.assertRaises(LicenseError) as ctx:
+                self.manager.request_free_key(bad)
+            self.assertEqual(ctx.exception.code, "invalid_email")
+        self.assertEqual(self.calls, [])
+
+    def test_request_free_key_surfaces_server_rejection(self):
+        self.responses["request"] = (503, {"error": "email_unavailable", "message": "Chưa cấu hình gửi email."})
+        with self.assertRaises(LicenseError) as ctx:
+            self.manager.request_free_key("a@b.com")
+        self.assertEqual(ctx.exception.code, "email_unavailable")
+
     def test_refresh_replaces_token_and_survives_network_loss(self):
-        self.responses["activate"] = (200, {"token": self.token_for(check_days=30)})
+        self.responses["activate"] = (200, {"token": self.token_for(check_days=30, mode="subscription")})
         self.manager.activate(self.key)
         self.clock[0] += 25 * DAY
         self.responses.pop("activate")
         offline = self.manager.refresh()
         self.assertEqual(offline["refresh_error"], "network")
         self.assertEqual(offline["state"], "active")
-        renewed = self.token_for(check_days=60)
+        renewed = self.token_for(check_days=60, mode="subscription")
         self.responses["validate"] = (200, {"valid": True, "token": renewed})
         self.assertEqual(self.manager.refresh()["state"], "active")
         self.assertGreater(self.manager.status()["days_until_check"], 30)

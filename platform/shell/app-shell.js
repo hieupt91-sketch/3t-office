@@ -864,9 +864,29 @@ export class AppShell {
       } else {
         chip.classList.add("is-trial");
         chip.classList.remove("is-active");
-        if (label) label.textContent = status?.state === "trial" ? "Dùng thử · Nhập khóa" : "Nhập khóa";
+        if (label) label.textContent = "Nhập khóa";
+        // Chưa đăng ký: hiện màn hình chào MỀM một lần để mời lấy key miễn phí (có nút "Để sau", không chặn).
+        this._maybeShowLicenseWelcome(status);
       }
     } catch (_) { /* không chặn giao diện nếu đọc trạng thái lỗi */ }
+  }
+
+  _maybeShowLicenseWelcome(status) {
+    // Chỉ mời khi thật sự chưa đăng ký, và chỉ một lần (tôn trọng lựa chọn "Để sau" của người dùng).
+    if (status?.ok && status.licensed) return;
+    if (this._licenseWelcomeTriggered) return;
+    this._licenseWelcomeTriggered = true;
+    try {
+      const seen = (typeof localStorage !== "undefined") && localStorage.getItem("vno.license.welcomeSeen") === "1";
+      if (seen) return;
+    } catch (_) { /* localStorage có thể bị chặn; vẫn hiện chào */ }
+    try { if (typeof localStorage !== "undefined") localStorage.setItem("vno.license.welcomeSeen", "1"); } catch (_) {}
+    // Hoãn một nhịp để không cản trở lúc khởi động, rồi mở hộp chào ở chế độ welcome.
+    setTimeout(() => {
+      withLazyFeatureProgress(this.appName, "Chào mừng 3T Office", () => import("../license/license-dialog.js"))
+        .then(({ showLicenseWelcome }) => { if (typeof showLicenseWelcome === "function") showLicenseWelcome(); })
+        .catch(() => { /* không chặn giao diện nếu nạp hộp chào lỗi */ });
+    }, 800);
   }
 
   async _showLicenseDialog() {

@@ -168,10 +168,13 @@ class EmailService:
                 subject, body = render_template(template, data, raw_keys=raw_keys)
                 self.send_smtp_message(to_email, subject, body)
 
+                # Da gui xong: xoa ban ma hoa key thô (keys_enc) khoi outbox de khong luu key qua thoi diem can thiet.
+                sanitized = {k: v for k, v in data.items() if k != "keys_enc"}
+                sanitized_json = json.dumps(sanitized, ensure_ascii=False)
                 sent_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                 conn.execute(
-                    """UPDATE email_outbox SET status = 'sent', sent_at = ?, attempts = ?, updated_at = ? WHERE id = ?""",
-                    (sent_iso, attempts, sent_iso, email_id),
+                    """UPDATE email_outbox SET status = 'sent', sent_at = ?, attempts = ?, payload_json = ?, updated_at = ? WHERE id = ?""",
+                    (sent_iso, attempts, sanitized_json, sent_iso, email_id),
                 )
                 sent_count += 1
             except Exception as exc:

@@ -107,48 +107,54 @@ def commerce_env(tmp_path: Path):
     }
 
 
-def test_scenario_1_zero_cost_order_flow(commerce_env):
-    """Kịch bản 1: Đơn 0 đồng tự hoàn tất -> key cấp -> email outbox -> activate thành công -> admin thấy."""
+def test_scenario_1_public_zero_cost_order_is_refused(commerce_env):
+    """Kịch bản 1 (chính sách mới): Đơn 0đ công khai qua /shop/orders BỊ TỪ CHỐI (chống cấp key vô hạn).
+    Key miễn phí CHỈ cấp qua luồng đăng ký email /license/free/request — gửi key qua email, KHÔNG trả key thô."""
     client = commerce_env["client"]
     db_path = commerce_env["db_path"]
 
-    # 1. Tạo đơn giá 0 (gói perpetual mặc định có giá 0)
+    # 1. Gói perpetual mặc định giá 0 -> đơn công khai 0đ phải bị từ chối, KHÔNG tạo đơn, KHÔNG cấp key.
     order_req = {
         "plan": "perpetual",
         "quantity": 1,
-        "customer": {
-            "email": "khach0dong@example.vn",
-            "name": "Nguyễn Văn Không Đồng",
-            "phone": "0912345678",
-            "company": "Công ty Thử Nghiệm",
-            "tax_code": "0123456789",
-            "address": "Hà Nội",
-        },
-        "want_invoice": True,
+        "customer": {"email": "khach0dong@example.vn", "name": "Nguyễn Văn Không Đồng"},
         "source": "web",
     }
     res = client.post("/api/v1/shop/orders", json=order_req)
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "fulfilled"
-    assert data["amount_vnd"] == 0
-    assert len(data["keys"]) == 1
-    issued_key = data["keys"][0]
-    order_code = data["order_code"]
+    assert res.status_code == 400, res.text
+    assert res.json()["error"] == "free_not_via_shop"
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM license_keys").fetchone()[0] == 0
+
+    # 2. Luồng free đúng: /license/free/request -> 200 queued HOẶC 503 fail-closed khi chưa cấu hình SMTP.
+    #    Dù nhánh nào cũng KHÔNG trả key thô. (Luồng đầy đủ kiểm ở test_license_free_phase1.py.)
+    free_res = client.post("/api/v1/license/free/request", json={
+        "email": "khach0dong@example.vn", "full_name": "Nguyễn Văn Không Đồng", "locale": "vi",
+    })
+    # Endpoint fail-closed 503 nếu email service chưa cấu hình trong app này; chấp nhận 200 (queued) hoặc 503.
+    assert free_res.status_code in (200, 503), free_res.text
+    if free_res.status_code == 200:
+        body = free_res.json()
+        assert "3TO" not in json.dumps(body)  # không bao giờ lộ key thô
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM email_outbox WHERE to_email = ? AND template = 'free_key_issued' ORDER BY rowid DESC",
+                ("khach0dong@example.vn",),
+            ).fetchone()
+            assert row is not None
+            assert "3TO" not in str(row["payload_json"]) or "keys_enc" in str(row["payload_json"])
+
+
+def test_paid_key_activates_and_is_visible_to_admin(commerce_env):
+    """Thay cho phần cuối kịch bản 1 cũ: key cấp qua đơn CÓ TIỀN kích hoạt được và quản trị thấy đơn/key/thiết bị."""
+    client = commerce_env["client"]
+    order_code, issued_key = _mint_key_via_paid_order(
+        commerce_env, {"email": "khach_paid_s1@example.vn", "name": "Nguyễn Văn Có Phí"}
+    )
     assert issued_key.startswith("3TO-")
 
-    # 2. Email đã nằm trong email_outbox
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        outbox_row = conn.execute(
-            "SELECT * FROM email_outbox WHERE to_email = ?", ("khach0dong@example.vn",)
-        ).fetchone()
-        assert outbox_row is not None
-        assert outbox_row["template"] == "order_fulfilled"
-        # Đảm bảo outbox KHÔNG lưu key thô dưới dạng plain text
-        assert issued_key not in outbox_row["payload_json"]
-
-    # 3. Kích hoạt ứng dụng với key vừa cấp qua /api/v1/license/activate
     act_res = client.post("/api/v1/license/activate", json={
         "product": "3t-office",
         "key": issued_key,
@@ -161,27 +167,19 @@ def test_scenario_1_zero_cost_order_flow(commerce_env):
     act_data = act_res.json()
     assert "token" in act_data
     assert act_data["license"]["seats_used"] == 1
-    assert act_data["license"]["edition"] == "perpetual"
 
-    # 4. Quản trị viên đăng nhập và thấy đơn, key, thiết bị
     login_res = client.post("/api/v1/admin/login", json={"username": "admin_owner", "password": "secretpassword123"})
     assert login_res.status_code == 200
-    csrf = login_res.json()["csrf_token"]
 
-    # Kiểm tra danh sách đơn
     orders_res = client.get("/api/v1/admin/orders")
     assert orders_res.status_code == 200
-    order_list = orders_res.json()["orders"]
-    found_order = next((o for o in order_list if o["code"] == order_code), None)
+    found_order = next((o for o in orders_res.json()["orders"] if o["code"] == order_code), None)
     assert found_order is not None
     assert found_order["status"] == "fulfilled"
 
-    # Kiểm tra key trong admin
     keys_res = client.get(f"/api/v1/admin/keys?q={issued_key[-4:]}")
     assert keys_res.status_code == 200
     assert len(keys_res.json()["keys"]) >= 1
-
-    # Kiểm tra thiết bị trong chi tiết key
     key_id = keys_res.json()["keys"][0]["id"]
     detail_res = client.get(f"/api/v1/admin/keys/{key_id}")
     assert detail_res.status_code == 200
@@ -357,14 +355,10 @@ def test_scenario_4_refund_revokes_key_and_validate_returns_revoked(commerce_env
     client = commerce_env["client"]
     db_path = commerce_env["db_path"]
 
-    # 1. Tạo và hoàn tất đơn 0đ để lấy key
-    res = client.post("/api/v1/shop/orders", json={
-        "plan": "perpetual",
-        "quantity": 1,
-        "customer": {"email": "khach4@example.com", "name": "Khách Hoàn Tiền"},
-    })
-    issued_key = res.json()["keys"][0]
-    order_code = res.json()["order_code"]
+    # 1. Cấp key qua đơn CÓ TIỀN (đã fulfill) rồi lấy key thô từ outbox giải mã
+    order_code, issued_key = _mint_key_via_paid_order(
+        commerce_env, {"email": "khach4@example.com", "name": "Khách Hoàn Tiền"}
+    )
 
     # 2. Máy kích hoạt key thành công
     act_res = client.post("/api/v1/license/activate", json={
@@ -416,13 +410,10 @@ def test_scenario_5_reissue_key_from_customer_portal(commerce_env):
     db_path = commerce_env["db_path"]
 
     cust_email = "khach5_reissue@example.com"
-    # Tạo đơn lấy key
-    order_res = client.post("/api/v1/shop/orders", json={
-        "plan": "perpetual",
-        "quantity": 1,
-        "customer": {"email": cust_email, "name": "Ngô Văn E"},
-    })
-    old_key = order_res.json()["keys"][0]
+    # Cấp key qua đơn CÓ TIỀN rồi lấy key thô từ outbox giải mã
+    _order_code, old_key = _mint_key_via_paid_order(
+        commerce_env, {"email": cust_email, "name": "Ngô Văn E"}
+    )
 
     # Khách đăng nhập Cổng khách hàng bằng mã 6 số
     code_req = client.post("/api/v1/portal/login", json={"email": cust_email})
@@ -490,14 +481,10 @@ def test_scenario_6_role_based_access_control(commerce_env):
     assert client.get("/api/v1/admin/orders").status_code == 401
     assert client.get("/api/v1/admin/customers").status_code == 401
 
-    # Tạo đơn mẫu
-    order_res = client.post("/api/v1/shop/orders", json={
-        "plan": "perpetual",
-        "quantity": 1,
-        "customer": {"email": "khach6@example.com", "name": "Vũ Văn F"},
-    })
+    # Tạo đơn mẫu (đơn CÓ TIỀN; đơn 0đ công khai nay đã bị chặn)
+    order_code = _make_paid_order(client, db_path, "khach6@example.com")
     with sqlite3.connect(db_path) as conn:
-        oid = conn.execute("SELECT id FROM orders WHERE code = ?", (order_res.json()["order_code"],)).fetchone()[0]
+        oid = conn.execute("SELECT id FROM orders WHERE code = ?", (order_code,)).fetchone()[0]
 
     # 2. Đăng nhập tài khoản SUPPORT
     client.cookies.clear()
@@ -703,21 +690,14 @@ def test_customer_portal_full_management(commerce_env):
     client.cookies.clear()
 
     cust_email = "khach_portal_full@example.vn"
-    # 1. Tạo đơn mua bản quyền
-    order_res = client.post("/api/v1/shop/orders", json={
-        "plan": "perpetual",
-        "quantity": 1,
-        "customer": {
-            "email": cust_email,
-            "name": "Đặng Thị Thảo",
-            "phone": "0934567890",
-            "company": "Công ty TNHH Phần Mềm",
-            "tax_code": "0109988776",
-        },
+    # 1. Cấp key qua đơn CÓ TIỀN (đã fulfill) rồi lấy key thô từ outbox giải mã
+    order_code, issued_key = _mint_key_via_paid_order(commerce_env, {
+        "email": cust_email,
+        "name": "Đặng Thị Thảo",
+        "phone": "0934567890",
+        "company": "Công ty TNHH Phần Mềm",
+        "tax_code": "0109988776",
     })
-    assert order_res.status_code == 200
-    issued_key = order_res.json()["keys"][0]
-    order_code = order_res.json()["order_code"]
 
     # 2. Kích hoạt 1 máy với key
     act_res = client.post("/api/v1/license/activate", json={
@@ -914,6 +894,37 @@ def _make_paid_order(client, db_path, email: str, price: int = 300000) -> str:
     res = client.post("/api/v1/shop/orders", json={"plan": "perpetual", "quantity": 1, "customer": {"email": email, "name": "Khach"}, "source": "web"})
     assert res.status_code == 200, res.text
     return res.json()["order_code"]
+
+
+def _mint_key_via_paid_order(commerce_env, customer: dict, price: int = 300000) -> tuple[str, str]:
+    """Cấp một key THẬT qua đường CÓ TIỀN (đặt giá > 0 -> đơn -> webhook hợp lệ -> fulfill), rồi lấy key thô
+    bằng cách GIẢI MÃ email order_fulfilled trong outbox (key không còn trả qua HTTP sau khi chặn đơn 0đ công khai).
+    Trả về (order_code, raw_key)."""
+    from emails.service import decrypt_payload
+    client = commerce_env["client"]
+    db_path = commerce_env["db_path"]
+    secret = commerce_env["settings"].install_token_secret
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE plans SET price_vnd = ? WHERE code = 'perpetual'", (price,))
+        conn.commit()
+    order_res = client.post("/api/v1/shop/orders", json={
+        "plan": "perpetual", "quantity": 1, "customer": customer, "source": "web",
+    })
+    assert order_res.status_code == 200, order_res.text
+    order_code = order_res.json()["order_code"]
+    wh = _post_webhook(client, {"id": f"evt_{uuid.uuid4().hex[:10]}", "content": order_code, "amount": price})
+    assert wh.status_code == 200 and wh.json().get("result") == "fulfilled", wh.text
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT payload_json FROM email_outbox WHERE to_email = ? AND template = 'order_fulfilled' ORDER BY rowid DESC",
+            (customer["email"],),
+        ).fetchone()
+    assert row is not None, "khong tim thay email order_fulfilled trong outbox"
+    payload = json.loads(row["payload_json"])
+    dec = decrypt_payload(payload["keys_enc"], secret)
+    assert dec and dec.get("raw_keys"), "khong giai ma duoc key tho tu outbox"
+    return order_code, dec["raw_keys"][0]
 
 
 def test_forged_webhook_cannot_reserve_a_real_event_id(commerce_env):

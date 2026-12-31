@@ -12,8 +12,7 @@ import { formatLicenseKeyInput, isLicenseKeyComplete } from "./license-key-forma
 let _activeDialog = null;
 
 const STATE_LABELS = {
-  trial: "Dùng thử",
-  trial_expired: "Hết hạn dùng thử",
+  unregistered: "Chưa đăng ký",
   active: "Đã kích hoạt",
   active_grace: "Đã kích hoạt",
   check_required: "Đã kích hoạt"
@@ -38,7 +37,7 @@ function escapeHtml(value) {
 
 function statusBadgeClass(state) {
   if (state === "active") return "is-ok";
-  if (state === "trial" || state === "active_grace") return "is-info";
+  if (state === "unregistered" || state === "active_grace") return "is-info";
   return "is-warn";
 }
 
@@ -49,13 +48,15 @@ function renderStatus(status) {
   const label = STATE_LABELS[status.state] || "Bản quyền";
   const lines = [];
   if (status.licensed) {
-    lines.push("Loại: bản quyền vĩnh viễn, nhận mọi bản cập nhật.");
+    lines.push(status.free
+      ? "Loại: key miễn phí, đầy đủ mọi tính năng, dùng vĩnh viễn."
+      : "Loại: bản quyền vĩnh viễn, nhận mọi bản cập nhật.");
     if (status.key_hint) lines.push(`Mã kích hoạt kết thúc bằng ${escapeHtml(status.key_hint)}.`);
-    if (status.state === "active" && Number.isFinite(status.days_until_check)) {
+    if (status.state === "active" && !status.perpetual && Number.isFinite(status.days_until_check)) {
       lines.push(`Lần xác nhận tiếp theo trong khoảng ${Math.max(0, status.days_until_check)} ngày (cần Internet, không bắt buộc).`);
     }
-  } else if (status.state === "trial") {
-    lines.push("Bạn đang dùng thử đầy đủ mọi tính năng.");
+  } else if (status.state === "unregistered") {
+    lines.push("Mọi tính năng vẫn dùng đầy đủ. Lấy key miễn phí qua email chỉ để ghi danh, không bắt buộc.");
   }
   return `
     <div class="vno-license-badge ${statusBadgeClass(status.state)}">${escapeHtml(label)}</div>
@@ -64,8 +65,15 @@ function renderStatus(status) {
   `;
 }
 
-export async function showLicenseDialog() {
+export function showLicenseWelcome() {
+  // Màn hình chào MỀM lúc khởi động: cùng hộp, nhấn mạnh lấy key miễn phí, nút đóng ghi "Để sau".
+  // KHÔNG chặn ứng dụng, KHÔNG khóa tính năng nào.
+  return showLicenseDialog({ welcome: true });
+}
+
+export async function showLicenseDialog(options = {}) {
   if (_activeDialog) return;
+  const welcome = !!options.welcome;
   captureEditorFocus();
   const previousActiveElement = document.activeElement;
 
@@ -80,7 +88,8 @@ export async function showLicenseDialog() {
   dialog.setAttribute("tabindex", "-1");
   dialog.innerHTML = `
     <header class="vno-license-header">
-      <h1 class="vno-license-title" id="vno-license-title">Tài khoản và bản quyền</h1>
+      <h1 class="vno-license-title" id="vno-license-title">${welcome ? "Chào mừng bạn đến với 3T Office" : "Tài khoản và bản quyền"}</h1>
+      ${welcome ? '<p class="vno-license-welcome-sub">Ứng dụng đã sẵn sàng dùng đầy đủ. Bạn có thể lấy key miễn phí qua email để ghi danh, hoặc để sau.</p>' : ""}
     </header>
     <div class="vno-license-body">
       <section class="vno-license-status" id="vno-license-status" aria-live="polite" aria-busy="true">
@@ -90,6 +99,16 @@ export async function showLicenseDialog() {
       <p class="vno-license-message" id="vno-license-message" role="alert" hidden></p>
 
       <section class="vno-license-section" id="vno-license-activate-section" hidden>
+        <div class="vno-license-free" id="vno-license-free">
+          <p class="vno-license-hint">Chưa có key? Nhận ngay <strong>key miễn phí</strong> qua email — đầy đủ mọi tính năng, mỗi máy một key. Không bắt buộc, có thể để sau.</p>
+          <label class="vno-license-label" for="vno-license-email">Email nhận key</label>
+          <input class="vno-license-input" id="vno-license-email" type="email" autocomplete="email" spellcheck="false"
+                 inputmode="email" placeholder="ten@domain.com" aria-describedby="vno-license-free-hint">
+          <p class="vno-license-hint" id="vno-license-free-hint">Chúng tôi gửi key thẳng vào email này. Mở email, sao chép key rồi dán vào ô Mã kích hoạt bên dưới.</p>
+          <div class="vno-license-actions">
+            <button type="button" class="vno-license-btn" id="vno-license-free-request">Nhận key miễn phí qua email</button>
+          </div>
+        </div>
         <label class="vno-license-label" for="vno-license-key">Mã kích hoạt</label>
         <input class="vno-license-input" id="vno-license-key" type="text" autocomplete="off" spellcheck="false"
                inputmode="text" placeholder="3TO-XXXXX-XXXXX-XXXXX-XXXXX" aria-describedby="vno-license-key-hint">
@@ -124,7 +143,7 @@ export async function showLicenseDialog() {
       </section>
     </div>
     <footer class="vno-license-footer">
-      <button type="button" class="vno-license-btn" id="vno-license-close">Đóng</button>
+      <button type="button" class="vno-license-btn" id="vno-license-close">${welcome ? "Để sau" : "Đóng"}</button>
     </footer>
   `;
   backdrop.appendChild(dialog);
@@ -219,6 +238,28 @@ export async function showLicenseDialog() {
     }
   });
   activateBtn.addEventListener("click", () => runOperation("license_activate", [formatLicenseKeyInput(keyInput.value)], "Đã kích hoạt bản quyền. Cảm ơn bạn đã sử dụng 3T Office."));
+  const emailInput = $("#vno-license-email");
+  const freeBtn = $("#vno-license-free-request");
+  const requestFreeKey = async () => {
+    if (busy) return;
+    setMessage("");
+    const email = (emailInput?.value || "").trim();
+    if (!email) { setMessage("Hãy nhập email để nhận key miễn phí."); emailInput?.focus?.(); return; }
+    setBusy(true);
+    const result = await callApi("license_request_free_key", email);
+    setBusy(false);
+    if (result.ok) {
+      setMessage(result.message || "Đã gửi key miễn phí tới email của bạn. Hãy mở email và dán key vào ô Mã kích hoạt.", "ok");
+      keyInput.focus?.();
+    } else {
+      setMessage(result.message || "Chưa gửi được key. Vui lòng thử lại sau.");
+      emailInput?.focus?.();
+    }
+  };
+  freeBtn?.addEventListener("click", requestFreeKey);
+  emailInput?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !busy) { event.preventDefault(); requestFreeKey(); }
+  });
   $("#vno-license-apply-offline").addEventListener("click", () => {
     const code = $("#vno-license-offline-code").value.trim();
     if (!code) { setMessage("Hãy dán mã kích hoạt ngoại tuyến vào ô trên."); return; }
@@ -291,6 +332,6 @@ export async function showLicenseDialog() {
   document.addEventListener("keydown", handleKeyDown, true);
 
   await refreshStatus();
-  if (!activateSection.hidden) keyInput.focus();
+  if (!activateSection.hidden) (welcome ? emailInput : keyInput)?.focus?.();
   else $("#vno-license-close").focus();
 }

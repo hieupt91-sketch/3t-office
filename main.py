@@ -4159,6 +4159,10 @@ class VnOfficeApi:
     def license_activate(self, key, email=None):
         return self._license_call(lambda manager: manager.activate(str(key or ""), str(email).strip() or None if email else None))
 
+    def license_request_free_key(self, email):
+        """Đăng ký nhận key miễn phí qua email; server gửi thẳng key vào hộp thư, không trả key thô về đây."""
+        return self._license_call(lambda manager: manager.request_free_key(str(email or "")))
+
     def license_refresh(self):
         return self._license_call(lambda manager: manager.refresh())
 
