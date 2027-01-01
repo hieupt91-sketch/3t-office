@@ -410,7 +410,7 @@ export const SHEET_HELP_ENTRIES = [
     keywords: ["kiểm tra dữ liệu", "data validation", "danh sách", "số nguyên", "số thập phân", "ngày", "giờ", "độ dài văn bản", "công thức tùy chỉnh", "thông báo nhập", "cảnh báo lỗi", "khoanh dữ liệu sai"],
     steps: [
       "Bôi các ô cần giới hạn. Mở tab Dữ liệu, nhóm Công cụ dữ liệu, nhấn Kiểm tra dữ liệu (cột giữa, dưới Điền nhanh / Xóa trùng lặp).",
-      "Trong Thiết đặt, chọn loại: Số nguyên, Số thập phân, Danh sách lựa chọn, Ngày, Giờ, Độ dài văn bản hoặc Tùy chỉnh (công thức). Với số/ngày/giờ/độ dài, chọn toán tử giữa, không giữa, bằng, khác, lớn hơn, nhỏ hơn… rồi nhập một hoặc hai giới hạn. Danh sách nhận các mục cách nhau bằng dấu phẩy; công thức tùy chỉnh bắt đầu bằng dấu =.",
+      "Trong Thiết đặt, chọn loại: Số nguyên, Số thập phân, Danh sách lựa chọn, Ngày, Giờ, Độ dài văn bản hoặc Tùy chỉnh (công thức). Với số/ngày/giờ/độ dài, chọn toán tử giữa, không giữa, bằng, khác, lớn hơn, nhỏ hơn… rồi nhập một hoặc hai giới hạn. Danh sách nhận các mục cách nhau bằng dấu phẩy, hoặc một vùng ô nguồn bắt đầu bằng dấu = như =$A$1:$A$5 hay ='Danh mục'!$A$1:$A$20 (sửa ô nguồn thì danh sách đổi theo, ô trống được bỏ qua); công thức tùy chỉnh bắt đầu bằng dấu =.",
       "Mở phần Thông báo nhập, đánh dấu Hiện thông báo khi chọn ô rồi nhập Tiêu đề và Nội dung. Thông báo này hiện khi trỏ vào ô đã kiểm tra.",
       "Trong Cảnh báo lỗi, chọn Dừng để từ chối dữ liệu sai; Cảnh báo hoặc Thông tin để báo nhưng vẫn cho giữ giá trị. Có thể tự đặt tiêu đề và nội dung lỗi. Nhấn Đồng ý để áp dụng.",
       "Nhấn Khoanh vòng dữ liệu sai để đánh dấu các ô hiện có đang vi phạm. Nút Xóa tất cả gỡ quy tắc khỏi đúng vùng đang chọn, không xóa dữ liệu trong ô.",
@@ -2022,6 +2022,36 @@ export const SHEET_HELP_ENTRIES = [
       "Chọn một ô rồi nhập công thức vào ô hoặc thanh công thức phía trên lưới. Cảnh báo áp dụng cho UNIQUE, FILTER, SORT, SORTBY, XLOOKUP, XMATCH, IFS, SWITCH, TEXTJOIN, CONCAT, MAXIFS, MINIFS, LET, SEQUENCE và RANDARRAY; mọi hàm có tiền tố _xlfn. cũng được nhận diện.",
       "Nhấn Enter để xác nhận. Nếu công thức có hàm thuộc danh sách, một thanh thông báo dưới thanh ruy-băng nêu tên hàm và cho biết ứng dụng bảng tính phiên bản cũ có thể hiện #NAME?. Thông báo không chặn tính toán trong Sheet; mỗi hàm chỉ được nhắc một lần trong phiên đang mở.",
       "Nếu không cần nhắc nữa, bấm Tắt cảnh báo trong phiên này trên thanh thông báo. Tùy chọn chỉ áp dụng đến khi đóng phiên ứng dụng; lần mở sau cảnh báo tự bật lại. Tab Công thức > nhóm Hàm tính toán là nơi tra cứu danh sách và chèn các hàm đang có trong Sheet."
+    ]
+  },
+  {
+    id: "sheet.file.fastEngineOpen",
+    app: "sheet",
+    commandIds: ["common.file.open"],
+    title: "Mở tệp XLSX lớn nhanh hơn",
+    summary: "Với các tệp .xlsx đủ điều kiện, Sheet đọc thẳng dữ liệu trong tệp nên mở nhanh hơn. Toàn bộ các hàng và trang tính được nạp xong rồi mới cho sửa, nên tính tổng, tìm kiếm, lưu, in và xuất PDF luôn dùng đủ dữ liệu.",
+    ribbon: { tab: "Tệp", tabId: "file", group: "Mở" },
+    keywords: ["mở nhanh", "tệp lớn", "xlsx lớn", "nạp dữ liệu", "phần trăm", "mở tệp"],
+    steps: [
+      "Mở tệp như thường lệ bằng Tệp > Mở hoặc Ctrl+O rồi chọn tệp .xlsx. Sheet tự chọn cách mở phù hợp với tệp; bạn không cần chỉnh gì.",
+      "Với tệp lớn, bản xem nhanh có thể hiện trước. Thanh trạng thái ở cuối cửa sổ ghi \"Đang nạp dữ liệu bảng tính…\" kèm phần trăm cho tới khi đủ dữ liệu.",
+      "Khi nạp xong, bạn sửa, cuộn, chuyển trang tính và lưu như mọi tệp khác.",
+      "Nếu tệp có tính năng chưa thuộc diện mở nhanh (ví dụ biểu đồ, ảnh, bảng tổng hợp) hoặc việc đọc nhanh gặp lỗi, Sheet tự mở bằng cách thông thường như trước; dữ liệu vẫn đầy đủ và bạn không cần làm gì thêm."
+    ]
+  },
+  {
+    id: "sheet.file.fastEngineSave",
+    app: "sheet",
+    commandIds: ["common.file.save"],
+    title: "Lưu tệp XLSX chỉ ghi những ô bạn đã sửa",
+    summary: "Khi chế độ lưu nhanh được bật trên máy và bạn chỉ sửa nội dung ô, Sheet ghi đúng các ô đó vào tệp .xlsx gốc. Biểu đồ, ảnh, định dạng và những phần khác của tệp được giữ nguyên như lúc mở.",
+    ribbon: { tab: "Tệp", tabId: "file", group: "Lưu" },
+    keywords: ["lưu nhanh", "lưu xlsx", "ctrl+s", "giữ nguyên biểu đồ", "giữ định dạng", "lưu tệp lớn"],
+    steps: [
+      "Mở tệp .xlsx, sửa số, chữ hoặc công thức rồi nhấn Ctrl+S (hoặc Tệp > Lưu) như thường lệ. Sheet ghi các ô đã sửa cùng kết quả của những công thức phụ thuộc vào chúng.",
+      "Nếu bạn thay đổi thứ khác ngoài nội dung ô, ví dụ in đậm, đổi độ rộng cột, chèn hàng, thêm trang tính hoặc ghi chú, Sheet tự lưu toàn bộ tệp theo cách thông thường. Bạn không cần chọn gì thêm.",
+      "Trước khi thay tệp cũ, Sheet kiểm tra lại tệp vừa ghi. Nếu có điều gì không chắc chắn, Sheet bỏ bản đó và lưu theo cách thông thường, tệp của bạn không bị ảnh hưởng.",
+      "Tệp có mật khẩu, tệp .xls, .ods, .csv và lệnh Lưu bản sao luôn được lưu theo cách thông thường."
     ]
   }
 ];

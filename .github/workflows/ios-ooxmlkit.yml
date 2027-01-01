@@ -27,6 +27,11 @@ concurrency:
   group: ios-ooxmlkit-${{ github.ref }}
   cancel-in-progress: true
 
+# Hai lớp kiểm công thức trên cột nguyên và tham chiếu bảng chiếm hơn 90% thời gian (23 phút bản release, khoảng hai giờ bản
+# debug). Chúng chạy đủ ở bản release trên cả Linux và macOS, mỗi bài một tiến trình; các bước khác chạy mọi bài còn lại.
+env:
+  HEAVY_TESTS: FormulaWholeColumnRowTests|FormulaStructuredRefTests
+
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -63,7 +68,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     container: swift:6.0
     defaults:
       run:
@@ -74,15 +79,17 @@ jobs:
       - name: Phiên bản Swift (Linux, swift-corelibs-foundation)
         run: swift --version
       - name: swift test (Linux, debug)
-        run: swift test 2>&1 | grep -E "error:|Test Suite '.*xctest'|Executed [0-9]+ tests"
+        run: swift test --skip "$HEAVY_TESTS" 2>&1 | grep -E "error:|Test Suite '.*xctest'|Executed [0-9]+ tests"
       - name: swift test (Linux, release)
-        run: swift test -c release -Xswiftc -enable-testing 2>&1 | grep -E "error:|Executed [0-9]+ tests"
+        run: swift test -c release -Xswiftc -enable-testing --skip "$HEAVY_TESTS" 2>&1 | grep -E "error:|Executed [0-9]+ tests"
+      - name: Bài kiểm nặng (Linux, release)
+        run: swift test -c release -Xswiftc -enable-testing --filter "$HEAVY_TESTS" --parallel --num-workers 3 2>&1 | tail -40
 
   ios:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 150
     defaults:
       run:
         working-directory: ports/ios/OOXMLKit
@@ -93,7 +100,9 @@ jobs:
       - name: Phiên bản công cụ
         run: xcodebuild -version && swift --version
       - name: swift test (macOS)
-        run: swift test 2>&1 | grep -E "error:|Test Suite '.*xctest'|Executed [0-9]+ tests"
+        run: swift test --skip "$HEAVY_TESTS" 2>&1 | grep -E "error:|Test Suite '.*xctest'|Executed [0-9]+ tests"
+      - name: Bài kiểm nặng (macOS, release)
+        run: swift test -c release -Xswiftc -enable-testing --filter "$HEAVY_TESTS" --parallel --num-workers 2 2>&1 | tail -40
       - name: Build cho thiết bị iOS/iPadOS (arm64, không ký)
         run: |
           xcodebuild build -scheme OOXMLKit-Package -destination 'generic/platform=iOS' \
@@ -112,8 +121,12 @@ jobs:
       - name: Test trên simulator iPhone
         run: |
           xcodebuild test -scheme OOXMLKit-Package -destination "id=${{ steps.sim.outputs.iphone }}" \
+            -skip-testing:OOXMLSpreadsheetTests/FormulaWholeColumnRowTests \
+            -skip-testing:OOXMLSpreadsheetTests/FormulaStructuredRefTests \
             CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "error:|Test Suite '.*xctest' (passed|failed)|Test Case .* failed|Executed [0-9]+ tests"
       - name: Test trên simulator iPad
         run: |
           xcodebuild test -scheme OOXMLKit-Package -destination "id=${{ steps.sim.outputs.ipad }}" \
+            -skip-testing:OOXMLSpreadsheetTests/FormulaWholeColumnRowTests \
+            -skip-testing:OOXMLSpreadsheetTests/FormulaStructuredRefTests \
             CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "error:|Test Suite '.*xctest' (passed|failed)|Test Case .* failed|Executed [0-9]+ tests"

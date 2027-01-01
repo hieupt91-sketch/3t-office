@@ -366,10 +366,11 @@ public final class OPCPackage {
             }
         }
         if contentTypes.isModified {
+            // Gói có sẵn: giữ đúng chỗ của [Content_Types].xml trong ZIP gốc. Chỉ gói mới dựng mới đưa nó lên đầu như Office.
+            let isNew = zipNameByKey[OPCPackage.key(.contentTypes)] == nil
             writeEntry(.contentTypes, contentTypes.document.serialized())
-            let name = zipNameByKey[OPCPackage.key(.contentTypes)] ?? "[Content_Types].xml"
             contentTypes.isModified = false
-            if archive.entryNames.first != name { archive.moveEntry(name, to: 0) }
+            if isNew { archive.moveEntry(PartName.contentTypes.zipName, to: 0) }
         }
         modifiedXML.removeAll()
         pendingData.removeAll()

@@ -25,10 +25,12 @@ concurrency:
 jobs:
   windows-experimental:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     continue-on-error: true
     env:
       SWIFT_RELEASE: ${{ github.event.inputs.swift_release || '6.1.3' }}
+      # Hai lớp nặng quá chậm ở bản debug nên chạy riêng ở bản release (giống ios-ooxmlkit.yml); mọi bài đều được chạy.
+      HEAVY_TESTS: FormulaWholeColumnRowTests|FormulaStructuredRefTests
     steps:
       - uses: actions/checkout@v4
       - uses: compnerd/gha-setup-swift@main
@@ -40,27 +42,34 @@ jobs:
       - name: swift build -c release --product ooxml-engine
         working-directory: ports/ios/OOXMLKit
         run: swift build -c release --product ooxml-engine
-      # Debug như máy Windows của team (nơi lỗi tràn ngăn xếp lộ ra). Không lọc kết quả: ghi mã thoát, số dòng "Executed" và phần
+      # Debug như máy Windows của team (nơi lỗi tràn ngăn xếp lộ ra). Không lọc kết quả: ghi mã thoát, bài cuối và phần
       # cuối nhật ký vào bản tóm tắt để thấy được cả khi quy trình test CHẾT giữa chừng (không in tổng).
       - name: swift test (debug)
         working-directory: ports/ios/OOXMLKit
         shell: bash
         run: |
           set +e
-          swift test > ../../../swift-test-windows.log 2>&1
+          # `--parallel` chạy từng bài một tiến trình; không có nó, `--skip` dồn tên mọi bài vào một dòng lệnh, quá dài với Windows (lỗi 206).
+          swift test --skip "$HEAVY_TESTS" --parallel --num-workers 4 > ../../../swift-test-windows.log 2>&1
           rc=$?
           {
             echo "### swift test (Windows, debug, Swift ${SWIFT_RELEASE})"
             echo "- mã thoát: **$rc** (0 = tất cả đạt)"
-            echo "- số dòng 'Executed N tests': $(grep -cE 'Executed [0-9]+ tests' ../../../swift-test-windows.log)"
+            echo "- bài cuối đã chạy: $(grep -oE '^\[[0-9]+/[0-9]+\] Testing' ../../../swift-test-windows.log | tail -1)"
             echo "- test lỗi: $(grep -cE 'error:' ../../../swift-test-windows.log)"
             echo "- dấu hiệu sập: $(grep -ciE 'crashed|stack overflow|c00000fd' ../../../swift-test-windows.log)"
             echo '```'
             tail -25 ../../../swift-test-windows.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          grep -E 'error:' ../../../swift-test-windows.log | head -40
           tail -25 ../../../swift-test-windows.log
-          exit 0
+          exit $rc
+      - name: Bài kiểm nặng (release)
+        if: success() || failure()
+        working-directory: ports/ios/OOXMLKit
+        shell: bash
+        run: swift test -c release -Xswiftc -enable-testing --filter "$HEAVY_TESTS" --parallel --num-workers 3 2>&1 | tail -40
       - name: Tải nhật ký
         if: always()
         uses: actions/upload-artifact@v4

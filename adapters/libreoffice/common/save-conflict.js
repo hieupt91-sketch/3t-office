@@ -30,6 +30,9 @@ export async function saveInPlaceCheckingExternalChange(appKind, content, target
     if (choice !== "overwrite") return { status: "cancelled" };
     const acknowledged = await globalUnoBridge.acknowledgeExternalChange(result.path || targetPath, result.fingerprint);
     if (acknowledged?.status !== "ok") return acknowledged;
+    // Tệp trên đĩa không còn là tệp đã mở: không được lấy lại phần "chưa sửa" từ đó, nếu không bản ghi đè sẽ trộn
+    // nội dung của người khác vào.
+    if (appKind === "slides") content = String(content).replace(/ vno:src-(?:untouched|shapes)="[^"]*"/g, "");
     result = await globalUnoBridge.saveRealFileInPlace(appKind, content, targetPath, sourcePath);
   }
   return result;

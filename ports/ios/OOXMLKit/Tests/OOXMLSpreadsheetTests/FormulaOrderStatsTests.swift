@@ -33,7 +33,7 @@ final class FormulaOrderStatsTests: XCTestCase {
     func testMedianErrors() {
         XCTAssertEqual(calc("MEDIAN()"), err("#VALUE!"))
         XCTAssertEqual(calc("MEDIAN(\"abc\")"), err("#VALUE!"))
-        XCTAssertEqual(calc("MEDIAN(A5:A6)", range), err("#DIV/0!"), "không có số nào")
+        XCTAssertEqual(calc("MEDIAN(A5:A6)", range), err("#NUM!"), "không có số nào — #NUM! như Excel (sửa lát 373)")
         XCTAssertEqual(calc("MEDIAN(#N/A)"), err("#N/A"), "lỗi lan truyền")
     }
 

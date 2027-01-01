@@ -118,6 +118,10 @@ export function resolveDisplayFont(name, genericFamily) {
   return "Arial";
 }
 
+// Mỗi lần mở hoặc lưu xong một tệp là một phiên bản mới của gói nguồn mà các slide đang trỏ về.
+let sourceVersionCounter = 0;
+const nextSourceVersion = () => ++sourceVersionCounter;
+
 export class SlidesAdapter {
   constructor(canvasController) {
     this.canvas = canvasController;
@@ -1304,6 +1308,33 @@ export class SlidesAdapter {
     }
   }
 
+  /**
+   * Chữ trong text:p: ODF gộp các dấu cách liền nhau và bỏ dấu cách đầu đoạn, nên phần thừa phải ghi bằng text:s.
+   * `state` nối các đoạn chữ cùng một đoạn văn.
+   */
+  _odfText(text, state = { afterSpace: true }) {
+    const escaped = String(this._escapeXml(text));
+    let out = "";
+    for (const part of escaped.split(/( +|\t)/)) {
+      if (!part) continue;
+      if (part === "\t") {
+        out += "<text:tab/>";
+        state.afterSpace = true;
+        continue;
+      }
+      if (part[0] !== " ") {
+        out += part;
+        state.afterSpace = /\s$/.test(part);
+        continue;
+      }
+      const extra = state.afterSpace ? part.length : part.length - 1;
+      if (!state.afterSpace) out += " ";
+      if (extra > 0) out += extra > 1 ? `<text:s text:c="${extra}"/>` : "<text:s/>";
+      state.afterSpace = true;
+    }
+    return out;
+  }
+
   _spansToOdf(texts, block, ctx) {
     const paraName = this._ensureNamedStyle(ctx.paraStyles, "vnoP", {
       align: block.align,
@@ -1312,8 +1343,9 @@ export class SlidesAdapter {
       spaceBefore: block.spaceBefore
     });
     const styleAttr = paraName ? ` text:style-name="${paraName}"` : "";
+    const spacing = { afterSpace: true };
     const inner = (texts || []).map(({ text, fmt }) => {
-      const escaped = this._escapeXml(text);
+      const escaped = this._odfText(text, spacing);
       const name = this._ensureNamedStyle(ctx.textStyles, "vnoT", fmt);
       return name ? `<text:span text:style-name="${name}">${escaped}</text:span>` : escaped;
     }).join("");
@@ -1327,6 +1359,7 @@ export class SlidesAdapter {
     const blocks = [];
     let current = { texts: [], align: base?.align || null, lineHeight: null, indent: null, spaceBefore: null, list: null };
     let blockquoteDepth = 0;
+    let itemStart = 0;
     const formatStack = [base?.fmt ? { ...base.fmt } : {}];
     const currentFmt = () => Object.assign({}, ...formatStack);
     const flush = () => {
@@ -1358,16 +1391,18 @@ export class SlidesAdapter {
         if (tag === "ul") current.list = "bullet";
         if (tag === "ol") current.list = "number";
         if (tag === "br") {
-          flush();
+          // <br> đứng một mình (Enter hai lần, <div><br></div>) là một đoạn trống. Trong mục danh sách thì để </li> ghi.
+          if (current.texts.length) flush();
+          else if (!current.list) blocks.push({ ...current, texts: [], list: null });
           return;
         }
         if ((tag === "p" || tag === "div" || tag === "li") && current.texts.length) flush();
-        if (tag === "li") current.list = current.list || "bullet";
+        if (tag === "li") { current.list = current.list || "bullet"; itemStart = blocks.length; }
         formatStack.push(css);
       },
       close: (tag) => {
         if (tag === "li" || tag === "p" || tag === "div") {
-          if (current.texts.length || tag === "li") flush();
+          if (current.texts.length || (tag === "li" && blocks.length === itemStart)) flush();
           current.spaceBefore = null;
           current.indent = blockquoteDepth ? `${blockquoteDepth * 36}pt` : (base?.indent || null);
         }
@@ -1658,13 +1693,15 @@ export class SlidesAdapter {
     html = html.replace(/<text:line-break\b[^>]*\/?>/gi, "<br>");
     html = html.replace(/<text:s\b[^>]*text:c=["'](\d+)["'][^>]*\/?>/gi, (_, c) => " ".repeat(parseInt(c, 10) || 1));
     html = html.replace(/<text:s\b[^>]*\/?>/gi, " ");
+    html = html.replace(/<text:tab\b[^>]*\/?>/gi, "\t");
     html = html.replace(/<text:span\b([^>]*)>([\s\S]*?)<\/text:span>/gi, (_, attrs, content) => {
       const name = attrs.match(/text:style-name=["']([^"']+)["']/i)?.[1];
       const fmt = maps?.text?.get(name) || {};
       let cleanContent = String(content)
         .replace(/<text:line-break\b[^>]*\/?>/gi, "<br>")
         .replace(/<text:s\b[^>]*text:c=["'](\d+)["'][^>]*\/?>/gi, (_, c) => " ".repeat(parseInt(c, 10) || 1))
-        .replace(/<text:s\b[^>]*\/?>/gi, " ");
+        .replace(/<text:s\b[^>]*\/?>/gi, " ")
+        .replace(/<text:tab\b[^>]*\/?>/gi, "\t");
       const parts = cleanContent.split(/<br\s*\/?>/i);
       let wrapped = parts.map(p => this._escapeXml(this._unescapeXml(p.replace(/<[^>]+>/g, "")))).join("<br>");
       if (fmt.bold) wrapped = `<b>${wrapped}</b>`;
@@ -1731,7 +1768,15 @@ export class SlidesAdapter {
         if (!listStack.length) closeList();
         continue;
       }
-      if (match[4] === undefined) continue; // <text:p/> rỗng: giữ hành vi cũ (không tạo đoạn)
+      const blank = !/\S/.test(String(match[4] || "").replace(/<(?!text:(?:s|tab|line-break)\b)[^>]+>/g, ""));
+      if (blank) {
+        // Dòng trống giữa các đoạn: PowerPoint không vẽ ký hiệu đầu dòng cho đoạn trống. Trong danh sách đánh số thì bỏ
+        // như cũ, vì tách danh sách làm số chạy lại từ 1.
+        if (listStack.length && openTag === "ol") continue;
+        closeList();
+        out += "<div><br></div>";
+        continue;
+      }
       if (listStack.length && !headerDepth) {
         const depth = listStack.length;
         const tag = listStack[depth - 1] === "number" ? "ol" : "ul";
@@ -1782,7 +1827,7 @@ export class SlidesAdapter {
       }
     }
     closeList();
-    return out;
+    return /<br>/.test(out) && !out.replace(/<[^>]+>/g, "").trim() ? "" : out;
   }
 
   _frameHtmlByClass(pageXml, className, maps) {
@@ -2110,7 +2155,7 @@ export class SlidesAdapter {
   _textParagraphsXml(text) {
     const lines = String(text ?? "").split("\n");
     if (lines.length === 1 && lines[0] === "") return "<text:p/>";
-    return lines.map((line) => `<text:p>${this._escapeXml(line)}</text:p>`).join("");
+    return lines.map((line) => `<text:p>${this._odfText(line)}</text:p>`).join("");
   }
 
   _dataUrlParts(src) {
@@ -3476,10 +3521,18 @@ export class SlidesAdapter {
       const chartType = ["bar", "line", "pie", "area"].includes(shape.chartType) ? shape.chartType : "bar";
       const labels = Array.isArray(shape.labels) ? shape.labels.map(String) : [];
       const data = Array.isArray(shape.data) ? shape.data.map((value) => Number.isFinite(Number(value)) ? Number(value) : 0) : [];
-      const count = Math.max(labels.length, data.length);
+      const toNumber = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+      const more = Array.isArray(shape.series) && shape.series.length > 1
+        ? shape.series.slice(1).map(item => ({ name: String(item?.name || ""), data: (item?.data || []).map(toNumber) }))
+        : [];
+      const firstName = more.length ? this._escapeXml(shape.series[0]?.name || "") : null;
+      const count = Math.max(labels.length, data.length, ...more.map(item => item.data.length));
       const title = this._escapeXml(shape.title || "Biểu đồ dữ liệu");
-      const vnAttrs = ` vno:chart="true" vno:chart-type="${chartType}" vno:chart-title="${title}" vno:chart-labels="${this._escapeXml(JSON.stringify(labels))}" vno:chart-data="${this._escapeXml(JSON.stringify(data))}"`;
-      const rows = Array.from({ length: count }, (_, index) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${this._escapeXml(labels[index] || `Mục ${index + 1}`)}</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="${data[index] ?? 0}"><text:p>${data[index] ?? 0}</text:p></table:table-cell></table:table-row>`).join("");
+      const vnAttrs = ` vno:chart="true" vno:chart-type="${chartType}" vno:chart-title="${title}" vno:chart-labels="${this._escapeXml(JSON.stringify(labels))}" vno:chart-data="${this._escapeXml(JSON.stringify(data))}"${more.length ? ` vno:chart-series="${this._escapeXml(JSON.stringify([{ name: String(shape.series[0]?.name || ""), data }, ...more]))}"` : ""}`;
+      const numberCell = value => `<table:table-cell office:value-type="float" office:value="${value}"><text:p>${value}</text:p></table:table-cell>`;
+      // Cột B là dãy đầu, C, D... là các dãy sau (tối đa 25 dãy trong bảng cục bộ của biểu đồ).
+      const extra = more.slice(0, 24).map((item, index) => ({ ...item, column: String.fromCharCode(67 + index) }));
+      const rows = Array.from({ length: count }, (_, index) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${this._escapeXml(labels[index] || `Mục ${index + 1}`)}</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="${data[index] ?? 0}"><text:p>${data[index] ?? 0}</text:p></table:table-cell>${extra.map(item => numberCell(item.data[index] ?? 0)).join("")}</table:table-row>`).join("");
       const endRow = Math.max(2, count + 1);
       const axes = chartType === "pie" ? "" : `<chart:axis chart:dimension="x" chart:name="primary-x"><chart:categories table:cell-range-address="local-table.$A$2:.$A$${endRow}"/></chart:axis><chart:axis chart:dimension="y" chart:name="primary-y"><chart:grid chart:class="major"/></chart:axis>`;
       return `
@@ -3489,8 +3542,8 @@ export class SlidesAdapter {
               <office:body><office:chart>
                 <chart:chart svg:width="${this._pxToOdf(shape.w)}" svg:height="${this._pxToOdf(shape.h)}" xlink:href="." xlink:type="simple" chart:class="chart:${chartType}">
                   <chart:title><text:p>${title}</text:p></chart:title><chart:legend chart:legend-position="end"/>
-                  <chart:plot-area>${axes}<chart:series chart:values-cell-range-address="local-table.$B$2:.$B$${endRow}" chart:label-cell-address="local-table.$B$1" chart:class="chart:${chartType}">${Array.from({ length: count }, () => "<chart:data-point/>").join("")}</chart:series></chart:plot-area>
-                  <table:table table:name="local-table"><table:table-header-columns><table:table-column/></table:table-header-columns><table:table-columns><table:table-column/></table:table-columns><table:table-header-rows><table:table-row><table:table-cell/><table:table-cell office:value-type="string"><text:p>${title}</text:p></table:table-cell></table:table-row></table:table-header-rows><table:table-rows>${rows}</table:table-rows></table:table>
+                  <chart:plot-area>${axes}<chart:series chart:values-cell-range-address="local-table.$B$2:.$B$${endRow}" chart:label-cell-address="local-table.$B$1" chart:class="chart:${chartType}">${Array.from({ length: count }, () => "<chart:data-point/>").join("")}</chart:series>${extra.map(item => `<chart:series chart:values-cell-range-address="local-table.$${item.column}$2:.$${item.column}$${endRow}" chart:label-cell-address="local-table.$${item.column}$1" chart:class="chart:${chartType}"/>`).join("")}</chart:plot-area>
+                  <table:table table:name="local-table"><table:table-header-columns><table:table-column/></table:table-header-columns><table:table-columns><table:table-column${extra.length ? ` table:number-columns-repeated="${extra.length + 1}"` : ""}/></table:table-columns><table:table-header-rows><table:table-row><table:table-cell/><table:table-cell office:value-type="string"><text:p>${firstName ?? title}</text:p></table:table-cell>${extra.map(item => `<table:table-cell office:value-type="string"><text:p>${this._escapeXml(item.name)}</text:p></table:table-cell>`).join("")}</table:table-row></table:table-header-rows><table:table-rows>${rows}</table:table-rows></table:table>
                 </chart:chart>
               </office:chart></office:body>
             </office:document>
@@ -3589,6 +3642,7 @@ export class SlidesAdapter {
     for (const shape of serializedShapes) {
       nameByShape.set(shape, this._defaultShapeName(shape, shapeCounters, shapeUsedNames));
     }
+    for (const [shape, name] of nameByShape) this._exportNames?.set(shape, name);
 
     if (!groups.length) return serializedShapes.map(shape => this._serializeShape(shape, map.get(String(shape.id)), map, richCtx, nameByShape.get(shape))).join("");
 
@@ -3945,17 +3999,19 @@ export class SlidesAdapter {
 
   _paragraphsFromXml(xml) {
     const paragraphs = [];
-    const regex = /<text:p\b[^>]*>([\s\S]*?)<\/text:p>/gi;
+    const regex = /<text:p\b[^>]*?(?:\/>|>([\s\S]*?)<\/text:p>)/gi;
     let match;
     while ((match = regex.exec(xml)) !== null) {
-      let inner = match[1]
+      let inner = String(match[1] || "").trim()
         .replace(/<text:line-break\b[^>]*\/?>/gi, "\n")
         .replace(/<text:s\b[^>]*text:c=["'](\d+)["'][^>]*\/?>/gi, (_, c) => " ".repeat(parseInt(c, 10) || 1))
-        .replace(/<text:s\b[^>]*\/?>/gi, " ");
-      const clean = this._unescapeXml(inner.replace(/<[^>]+>/g, "")).trim();
-      if (clean && clean !== "<number>" && !clean.startsWith("<")) paragraphs.push(clean);
+        .replace(/<text:s\b[^>]*\/?>/gi, " ")
+        .replace(/<text:tab\b[^>]*\/?>/gi, "\t");
+      const clean = this._unescapeXml(inner.replace(/<[^>]+>/g, ""));
+      if (clean !== "<number>" && !clean.startsWith("<")) paragraphs.push(clean.trim() ? clean : "");
     }
-    return paragraphs;
+    // Dòng trống giữa các đoạn là của người dùng; khung không có chữ nào thì coi như rỗng.
+    return paragraphs.some(Boolean) ? paragraphs : [];
   }
 
   /**
@@ -4395,16 +4451,23 @@ export class SlidesAdapter {
       const supportedType = ["bar", "line", "pie", "area"].includes(chartClass) ? chartClass : "bar";
       const metadataLabels = this._unescapeXml(this._attr(attrs, "vno:chart-labels"));
       const metadataData = this._unescapeXml(this._attr(attrs, "vno:chart-data"));
-      let labels = [], data = [];
+      let labels = [], data = [], series = null;
+      try { series = JSON.parse(this._unescapeXml(this._attr(attrs, "vno:chart-series")) || "null"); } catch (_) { series = null; }
       try { labels = JSON.parse(metadataLabels || "[]"); } catch (_) { labels = []; }
       try { data = JSON.parse(metadataData || "[]"); } catch (_) { data = []; }
       if (!labels.length && /<table:table\b/i.test(inner)) {
-        const rows = this._parseTableCells(inner).slice(1);
+        const [head = [], ...rows] = this._parseTableCells(inner);
         labels = rows.map((row) => row[0] || "");
         data = rows.map((row) => Number(row[1]) || 0);
+        // Bảng cục bộ của LibreOffice: mỗi cột sau cột nhãn là một dãy số, tên dãy ở hàng đầu. Biểu đồ phân tán,
+        // bong bóng... có cột X riêng nên vẫn chỉ đọc dãy đầu.
+        const columns = (inner.match(/<chart:series\b/gi) || []).length;
+        if (columns > 1 && supportedType === chartClass) {
+          series = Array.from({ length: columns }, (_, index) => ({ name: String(head[index + 1] || ""), data: rows.map((row) => Number(row[index + 1]) || 0) }));
+        }
       }
       const xmlTitle = inner.match(/<chart:title\b[^>]*>[\s\S]*?<text:p\b[^>]*>([\s\S]*?)<\/text:p>/i)?.[1] || "";
-      return { ...base, type: "chart", chartType: supportedType, title: this._unescapeXml(this._attr(attrs, "vno:chart-title")) || this._unescapeXml(xmlTitle.replace(/<[^>]+>/g, "")).trim() || "Biểu đồ dữ liệu", labels, data, color: "transparent" };
+      return { ...base, type: "chart", chartType: supportedType, title: this._unescapeXml(this._attr(attrs, "vno:chart-title")) || this._unescapeXml(xmlTitle.replace(/<[^>]+>/g, "")).trim() || "Biểu đồ dữ liệu", labels, data, ...(Array.isArray(series) && series.length > 1 ? { series } : {}), color: "transparent" };
     }
 
     // soffice PPTX hop keeps <table:table> but injects a sibling <draw:image> preview
@@ -5078,6 +5141,7 @@ export class SlidesAdapter {
     const slides = (this.canvas && this.canvas.slides) || [];
     const sections = (this.canvas && this.canvas.sections) || [];
     const richCtx = this._newRichTextContext();
+    this._exportNames = new Map();
     let pagesXml = "";
 
     // Mọi khung placeholder (title/body/notes) bên dưới được thiết kế theo tỉ lệ
@@ -5116,7 +5180,7 @@ export class SlidesAdapter {
           <draw:page-thumbnail presentation:class="page" svg:x="2.1cm" svg:y="2.1cm" svg:width="16.8cm" svg:height="9.45cm" draw:page-number="${idx + 1}"/>
           <draw:frame presentation:style-name="prNotes" presentation:class="notes" svg:x="2.1cm" svg:y="12.7cm" svg:width="16.8cm" svg:height="12.8cm">
             <draw:text-box>
-              ${slide.notes.split("\n").map((line) => `<text:p>${this._escapeXml(line)}</text:p>`).join("")}
+              ${slide.notes.split("\n").map((line) => `<text:p>${this._odfText(line)}</text:p>`).join("")}
             </draw:text-box>
           </draw:frame>
         </presentation:notes>` : "";
@@ -5184,11 +5248,19 @@ export class SlidesAdapter {
       let vnTransitionAttr = slide.transition?.type === "morph" ? ' vno:transition="morph"' : "";
       // Bố cục gốc của slide trong tệp PowerPoint: bước lưu dùng để trỏ lại về đúng bố cục của bản cái gốc.
       if (slide.srcLayout) vnTransitionAttr += ` vno:src-layout="${this._escapeXml(slide.srcLayout)}"`;
-      if (slide.srcSlide) {
+      // Slide còn nằm trong ngăn Hoàn tác hay bộ nhớ tạm từ trước lần lưu gần nhất (hoặc từ tệp khác) trỏ về phần không
+      // còn đúng: dựng lại như thường thay vì lấy nhầm nội dung.
+      const srcCurrent = slide._srcVer === undefined || slide._srcVer === this._srcVer;
+      if (slide.srcSlide && srcCurrent) {
         vnTransitionAttr += ` vno:src-slide="${this._escapeXml(slide.srcSlide)}"`;
         // Slide chưa sửa gì (dấu vân tay không đổi, không có nhận xét): bước lưu trả lại nguyên XML slide gốc.
         if (slide._srcFp && !(slide.comments && slide.comments.length) && this._slideFingerprint(slide) === slide._srcFp) {
           vnTransitionAttr += ` vno:src-untouched="${this._escapeXml(slide.srcSlide)}"`;
+        } else {
+          // Slide đã sửa: từng hình chưa đụng tới vẫn được trả lại nguyên XML gốc (biểu đồ nhiều dãy số, SmartArt,
+          // đoạn trống, khoảng trắng... là những thứ mô hình và LibreOffice không giữ hết).
+          const kept = this._untouchedShapeNames(slide);
+          if (kept.length) vnTransitionAttr += ` vno:src-shapes="${this._escapeXml(JSON.stringify(kept))}"`;
         }
       }
       if (slide.transition?.sourceXml) {
@@ -5678,15 +5750,123 @@ export class SlidesAdapter {
       // trạng thái/ghi chú che phần dưới). Thu nhỏ cho vừa như PowerPoint khi mở tệp; trang vừa sẵn giữ nguyên.
       this.canvas.fitToWindowIfOverflowing?.();
       // Dấu vân tay lúc vừa mở: slide nào còn nguyên đến lúc lưu thì lưu lại đúng XML gốc của PowerPoint.
+      const slideSize = JSON.stringify(this.canvas.slideSize || null);
+      this._srcVer = nextSourceVersion();
       for (const slide of this.canvas.slides) {
-        if (slide?.srcSlide) slide._srcFp = this._slideFingerprint(slide);
+        if (!slide?.srcSlide) continue;
+        slide._srcVer = this._srcVer;
+        slide._srcFp = this._slideFingerprint(slide);
+        for (const shape of slide.shapes || []) {
+          const name = String(shape?.name || "").trim();
+          if (name) shape._src = { ver: this._srcVer, slide: slide.srcSlide, name, size: slideSize, layout: slide.layoutType, box: this._shapeBox(shape), turn: this._shapeTurn(shape), fp: this._shapeFingerprint(shape) };
+        }
+      }
+    }
+  }
+
+  /** Dấu vân tay nội dung một hình: bỏ mã hình (bản sao của slide được cấp mã mới) và vị trí, cỡ (ghi riêng). */
+  _shapeFingerprint(shape) {
+    try {
+      const { id, _src, x, y, w, h, ...content } = shape;
+      return JSON.stringify(content);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _shapeTurn(shape) {
+    return `${Number(shape?.rotation) || 0}|${Boolean(shape?.flipH)}|${Boolean(shape?.flipV)}`;
+  }
+
+  _shapeBox(shape) {
+    return ["x", "y", "w", "h"].map(key => Number(shape?.[key]) || 0);
+  }
+
+  /**
+   * Các hình của slide còn nguyên nội dung như trong tệp: [[tên khi lưu, tên trong slide gốc, vị trí], ...].
+   * `vị trí` là null khi hình đứng yên; khi hình chỉ bị kéo hoặc đổi cỡ thì là {box, was} theo EMU;
+   * "box" khi nội dung đã sửa nhưng khung vẫn ở chỗ cũ: chỉ lấy lại khung.
+   */
+  _untouchedShapeNames(slide) {
+    if (this.canvas?._masterThemeTouched) return [];
+    const slideSize = JSON.stringify(this.canvas?.slideSize || null);
+    const kept = new Map(), edited = [];
+    for (const shape of slide.shapes || []) {
+      const src = shape?._src;
+      if (!src || src.ver !== this._srcVer || shape.groupId || src.slide !== slide.srcSlide || src.size !== slideSize || src.layout !== slide.layoutType) continue;
+      const name = String(shape.name || "").trim();
+      if (!name || !src.fp) continue;
+      const box = this._shapeBox(shape);
+      if (this._shapeFingerprint(shape) !== src.fp) {
+        // Chỉ sửa chữ: LibreOffice nới khung theo chữ tràn ngay từ lúc mở, nên vị trí và cỡ lấy lại từ tệp gốc.
+        if (JSON.stringify(box) === JSON.stringify(src.box) && this._shapeTurn(shape) === src.turn) edited.push([name, src.name, "box"]);
+        continue;
+      }
+      const moved = box.some((value, index) => Math.abs(value - src.box[index]) > 1e-6);
+      const resized = moved && (box[2] !== src.box[2] || box[3] !== src.box[3]);
+      // Đường nối tính lại theo hai đầu; bảng đổi cỡ phải chia lại cột và hàng; hình xoay đổi cỡ thì tâm cũng dời.
+      if (moved && (shape.type === "connector" || shape.type === "line")) continue;
+      if (resized && (shape.type === "table" || shape.rotation)) continue;
+      const toEmu = value => Math.round(value * this._ptPerPx() * 12700);
+      kept.set(String(shape.id), [name, src.name, moved ? { box: box.map(toEmu), was: src.box.map(toEmu) } : null]);
+    }
+    // Đường nối bám vào hình đã sửa phải tính lại theo hình đó.
+    for (const shape of slide.shapes || []) {
+      if (!kept.has(String(shape?.id))) continue;
+      if ([shape.sourceId, shape.targetId].some(id => id && (!kept.has(String(id)) || kept.get(String(id))[2]))) kept.delete(String(shape.id));
+    }
+    return [...kept.values(), ...edited];
+  }
+
+  /** Chụp trạng thái đúng lúc xuất để lưu, dùng cho _adoptSavedPackage khi lưu xong. */
+  _captureSavedPackage() {
+    const slideSize = JSON.stringify(this.canvas?.slideSize || null);
+    return (this.canvas?.slides || []).map((slide, index) => ({
+      slide,
+      part: `ppt/slides/slide${index + 1}.xml`,
+      fp: this._slideFingerprint(slide),
+      shapes: (slide?.shapes || []).map(shape => ({
+        shape,
+        name: this._exportNames?.get(shape) || "",
+        size: slideSize,
+        layout: slide.layoutType,
+        box: this._shapeBox(shape),
+        turn: this._shapeTurn(shape),
+        fp: this._shapeFingerprint(shape)
+      }))
+    }));
+  }
+
+  /**
+   * Lưu xong thì tệp trên đĩa đã đánh số lại các slide theo thứ tự hiện tại. Phải trỏ mỗi slide về đúng phần mới,
+   * nếu không lần lưu sau lấy nhầm nội dung của slide khác (đổi thứ tự, chèn hoặc xóa slide rồi lưu hai lần).
+   */
+  _adoptSavedPackage(captured, savedPath) {
+    const isPptx = /\.pptx$/i.test(String(savedPath || ""));
+    const previous = this._srcVer;
+    this._srcVer = nextSourceVersion();
+    for (const { slide, part, fp, shapes } of captured || []) {
+      if (!slide?.srcSlide || (slide._srcVer !== undefined && slide._srcVer !== previous)) continue;
+      if (!isPptx) {
+        delete slide.srcSlide;
+        delete slide._srcFp;
+        for (const { shape } of shapes) delete shape._src;
+        continue;
+      }
+      slide.srcSlide = part;
+      slide._srcFp = fp;
+      slide._srcVer = this._srcVer;
+      for (const { shape, name, size, layout, box, turn, fp: shapeFp } of shapes) {
+        // Tên do bước lưu tự đặt chưa có trong mô hình: hình đó được dựng lại như thường.
+        if (name && name === String(shape.name || "").trim()) shape._src = { ver: this._srcVer, slide: part, name, size, layout, box, turn, fp: shapeFp };
+        else delete shape._src;
       }
     }
   }
 
   /** Dấu vân tay nội dung một slide (bỏ ghi chú và các trường nội bộ); null nếu không tính được. */
   _slideFingerprint(slide) {
-    const skip = new Set(["notes", "srcSlide", "srcLayout", "_srcFp", "thumbnail"]);
+    const skip = new Set(["notes", "srcSlide", "srcLayout", "_srcFp", "_srcVer", "_src", "thumbnail"]);
     try {
       return JSON.stringify(slide, (key, value) => (skip.has(key) ? undefined : value));
     } catch (_) {
@@ -5713,6 +5893,7 @@ export class SlidesAdapter {
   async save() {
     if (!this.sourceFilePath) return await this.saveAs();
     const fodpContent = this.serializeToFodp();
+    const captured = this._captureSavedPackage();
     const result = await saveInPlaceCheckingExternalChange(
       "slides",
       fodpContent,
@@ -5724,6 +5905,7 @@ export class SlidesAdapter {
     if (result.status === "ok") {
       this.isDirty = false;
       const savedPath = result.path || this.sourceFilePath;
+      this._adoptSavedPackage(captured, savedPath);
       if (savedPath) {
         const savedFileName = savedPath.split(/[/\\]/).pop();
         if (savedFileName) {
@@ -5742,6 +5924,7 @@ export class SlidesAdapter {
 
   async saveAs() {
     const fodpContent = this.serializeToFodp();
+    const captured = this._captureSavedPackage();
     const currentName = this.sourceFilePath
       ? this.sourceFilePath.split(/[/\\]/).pop()
       : (this.shell?.documentName || "Bản trình bày 1.pptx");
@@ -5762,6 +5945,7 @@ export class SlidesAdapter {
         this.shell?.setStatus?.(`Đã xuất PDF: ${String(savedPath).split(/[/\\]/).pop()}`);
         return true;
       }
+      this._adoptSavedPackage(captured, savedPath);
       this.isDirty = false;
       if (savedPath) {
         this.sourceFilePath = savedPath;

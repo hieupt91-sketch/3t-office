@@ -265,3 +265,36 @@ def test_shadow_compares_xml_parts_without_touching_saved_file(tmp_path):
     )
     assert result == {"ok": True, "equal": True, "changed_parts": []}
     assert reference.read_bytes() == original_bytes
+
+
+def test_windows_launch_is_silent_and_restores_error_mode(tmp_path, monkeypatch):
+    """Không nháy cửa sổ console, không hiện hộp "thiếu DLL"; error mode của app trở lại như cũ."""
+    import ctypes
+
+    client_module = load_client()
+    script = fake_engine(tmp_path)
+    modes = [0x8000]
+
+    class Kernel32:
+        @staticmethod
+        def SetErrorMode(value):
+            modes.append(value)
+            return modes[-2]
+
+    monkeypatch.setattr(ctypes, "windll", type("Windll", (), {"kernel32": Kernel32}), raising=False)
+    monkeypatch.setattr(client_module.sys, "platform", "win32")
+    seen = {}
+
+    def launch(_command, **kwargs):
+        seen["flags"] = kwargs.pop("creationflags")
+        seen["mode"] = modes[-1]
+        return subprocess.Popen([sys.executable, str(script)], **kwargs)
+
+    client = client_module.EngineClient(str(script), timeout=2, popen=launch)
+    try:
+        assert client.open(tmp_path / "input.xlsx")["ok"] is True
+    finally:
+        client.close()
+    assert seen["flags"] == 0x08000000
+    assert seen["mode"] & 0x3 == 0x3 and seen["mode"] & 0x8000
+    assert modes[-1] == 0x8000

@@ -80,7 +80,7 @@ class _PayloadRows:
         self.emit(["end-sheet"])
 
     def add_row(self, row_xml: str) -> None:
-        self.emit(["row-xml", row_xml])
+        self.emit(["row-xml", _row_without_chart_frames(row_xml)])
         self.rows += 1
 
     def finish(self) -> bytes:
@@ -157,6 +157,15 @@ def _iter_frame_blocks(xml: str):
             continue
         yield xml[start:end]
         i = end
+
+
+def _row_without_chart_frames(row_xml: str) -> str:
+    """Charts travel in support_xml; their frames (and preview bitmaps) must not reach the row stream."""
+    if "<chart:chart" not in row_xml:
+        return row_xml
+    for frame in [b for b in _iter_frame_blocks(row_xml) if "<chart:chart" in b]:
+        row_xml = row_xml.replace(frame, "", 1)
+    return row_xml
 
 
 def _extract_chart_frames(table_xml: str) -> str:
@@ -353,7 +362,7 @@ def _transform_payload_rows_chunk(args):
     for row_start, row_end in patcher._flat_xml_blocks(output, ("table:table-row",)):
         lines.append(
             (
-                json.dumps(["row-xml", output[row_start:row_end]], ensure_ascii=False, separators=(",", ":"))
+                json.dumps(["row-xml", _row_without_chart_frames(output[row_start:row_end])], ensure_ascii=False, separators=(",", ":"))
                 + "\n"
             ).encode("utf-8")
         )

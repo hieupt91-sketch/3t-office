@@ -102,6 +102,324 @@ final class OOXMLBridgeTests: XCTestCase {
         XCTAssertEqual(try callExpectingError("sheet.readRows", ["handle": h, "sheet": "Dữ liệu"])["code"] as? String, "handle")
     }
 
+    // MARK: M7 lát 128 — sheet.readRows phủ giá trị tràn (spill: true)
+
+    /// Ô tràn không lưu giá trị trong tệp nên `sheet.readRows` mặc định trả rỗng;
+    /// với `spill: true` phải thấy giá trị tràn (neo SEQUENCE(3) tại D1 → D2=2, D3=3).
+    func testSheetReadRowsSpillOverlay() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+
+        func cells(_ r: [String: Any]) -> [[String: Any]] { r["cells"] as! [[String: Any]] }
+        func at(_ r: [String: Any], _ ref: String) -> [String: Any]? {
+            cells(r).first { $0["ref"] as? String == ref }
+        }
+        func num(_ c: [String: Any]?) -> Double? { (c?["value"] as? [String: Any])?["v"] as? Double }
+
+        // Mặc định (không spill): chỉ neo D1, D2/D3 không có trong kết quả.
+        let plain = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "range": "D1:D3"])
+        XCTAssertNotNil(at(plain, "D1"), "neo phai co trong ket qua")
+        XCTAssertEqual(at(plain, "D1")?["formula"] as? String, "SEQUENCE(3)")
+        XCTAssertNil(at(plain, "D2"), "khong spill: o tran khong co gia tri luu")
+        XCTAssertNil(at(plain, "D3"), "khong spill: o tran khong co gia tri luu")
+
+        // spill: true, cửa sổ theo vùng: D2=2, D3=3 xuất hiện; neo giữ công thức, giá trị lưu rỗng.
+        let spilled = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(num(at(spilled, "D2")), 2)
+        XCTAssertEqual(num(at(spilled, "D3")), 3)
+        XCTAssertEqual(at(spilled, "D1")?["formula"] as? String, "SEQUENCE(3)")
+        XCTAssertEqual((at(spilled, "D1")?["value"] as? [String: Any])?["t"] as? String, "empty",
+                       "gia tri luu cua neo van rong (chi phu o tran, khong tinh lai neo)")
+
+        // spill: true, cửa sổ theo hàng (from/count): vẫn thấy ô tràn trong các hàng đó.
+        let rows = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "from": 2, "count": 2, "spill": true])
+        XCTAssertEqual(num(at(rows, "D2")), 2)
+        XCTAssertEqual(num(at(rows, "D3")), 3)
+        XCTAssertNil(at(rows, "D1"), "cua so hang 2-3 khong chua neo")
+
+        // Tràn 2D: SEQUENCE(2,2) tại F1 → G1=2, F2=3, G2=4.
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "F1", "formula": "SEQUENCE(2,2)"])
+        let twoD = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "range": "D1:G2", "spill": true])
+        XCTAssertEqual(num(at(twoD, "G1")), 2)
+        XCTAssertEqual(num(at(twoD, "F2")), 3)
+        XCTAssertEqual(num(at(twoD, "G2")), 4)
+        XCTAssertEqual(num(at(twoD, "D2")), 2, "tran doc D1 van con")
+        try call("close", ["handle": h])
+    }
+
+    /// Tràn bị chặn → không phủ ô nào, ô chặn giữ giá trị; xóa ô chặn rồi đọc lại
+    /// thì engine phải tính lại (không dùng bản tính cũ) và tràn xuất hiện.
+    func testSheetReadRowsSpillBlockedAndInvalidated() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setValue", ["handle": h, "sheet": "Tràn", "ref": "D2", "value": ["t": "n", "v": 99]])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+
+        func at(_ r: [String: Any], _ ref: String) -> [String: Any]? {
+            (r["cells"] as! [[String: Any]]).first { $0["ref"] as? String == ref }
+        }
+        func num(_ c: [String: Any]?) -> Double? { (c?["value"] as? [String: Any])?["v"] as? Double }
+
+        let blocked = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(num(at(blocked, "D2")), 99, "o chan giu gia tri")
+        XCTAssertNil(at(blocked, "D3"), "tran bi chan: khong phu D3")
+
+        // Xóa ô chặn → lần đọc sau phải tính lại, không dùng engine đã lưu lúc bị chặn.
+        try call("sheet.clear", ["handle": h, "sheet": "Tràn", "ref": "D2"])
+        let freed = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(num(at(freed, "D2")), 2)
+        XCTAssertEqual(num(at(freed, "D3")), 3)
+        try call("close", ["handle": h])
+    }
+
+    // MARK: M7 lát 131 — sheet.read (đường DOM) phủ giá trị tràn (spill: true)
+
+    /// Cùng lớp phủ như lát 128 (`sheet.readRows`) nhưng cho đường DOM: ô tràn không lưu
+    /// giá trị trong tệp nên `sheet.read` mặc định trả rỗng; với `spill: true` phải thấy
+    /// giá trị tràn (neo SEQUENCE(3) tại D1 → D2=2, D3=3).
+    func testSheetReadSpillOverlay() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+
+        func cells(_ r: [String: Any]) -> [[String: Any]] { r["cells"] as! [[String: Any]] }
+        func at(_ r: [String: Any], _ ref: String) -> [String: Any]? {
+            cells(r).first { $0["ref"] as? String == ref }
+        }
+        func num(_ c: [String: Any]?) -> Double? { (c?["value"] as? [String: Any])?["v"] as? Double }
+
+        // Mặc định (không spill): chỉ neo D1, D2/D3 không có trong kết quả.
+        let plain = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3"])
+        XCTAssertNotNil(at(plain, "D1"), "neo phai co trong ket qua")
+        XCTAssertEqual(at(plain, "D1")?["formula"] as? String, "SEQUENCE(3)")
+        XCTAssertNil(at(plain, "D2"), "khong spill: o tran khong co gia tri luu")
+        XCTAssertNil(at(plain, "D3"), "khong spill: o tran khong co gia tri luu")
+
+        // spill: true, theo vùng: D2=2, D3=3 xuất hiện; neo giữ công thức, giá trị lưu rỗng.
+        let spilled = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(num(at(spilled, "D2")), 2)
+        XCTAssertEqual(num(at(spilled, "D3")), 3)
+        XCTAssertEqual(at(spilled, "D1")?["formula"] as? String, "SEQUENCE(3)")
+        XCTAssertEqual((at(spilled, "D1")?["value"] as? [String: Any])?["t"] as? String, "empty",
+                       "gia tri luu cua neo van rong (chi phu o tran, khong tinh lai neo)")
+
+        // spill: true, không range (đọc toàn sheet): vẫn thấy ô tràn.
+        let whole = try call("sheet.read", ["handle": h, "sheet": "Tràn", "spill": true])
+        XCTAssertEqual(num(at(whole, "D2")), 2)
+        XCTAssertEqual(num(at(whole, "D3")), 3)
+
+        // Tràn 2D: SEQUENCE(2,2) tại F1 → G1=2, F2=3, G2=4.
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "F1", "formula": "SEQUENCE(2,2)"])
+        let twoD = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:G2", "spill": true])
+        XCTAssertEqual(num(at(twoD, "G1")), 2)
+        XCTAssertEqual(num(at(twoD, "F2")), 3)
+        XCTAssertEqual(num(at(twoD, "G2")), 4)
+        XCTAssertEqual(num(at(twoD, "D2")), 2, "tran doc D1 van con")
+        try call("close", ["handle": h])
+    }
+
+    /// Tràn bị chặn → không phủ ô nào, ô chặn giữ giá trị; xóa ô chặn rồi đọc lại
+    /// thì engine phải tính lại (không dùng bản tính cũ) và tràn xuất hiện.
+    func testSheetReadSpillBlockedAndInvalidated() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setValue", ["handle": h, "sheet": "Tràn", "ref": "D2", "value": ["t": "n", "v": 99]])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+
+        func at(_ r: [String: Any], _ ref: String) -> [String: Any]? {
+            (r["cells"] as! [[String: Any]]).first { $0["ref"] as? String == ref }
+        }
+        func num(_ c: [String: Any]?) -> Double? { (c?["value"] as? [String: Any])?["v"] as? Double }
+
+        let blocked = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(num(at(blocked, "D2")), 99, "o chan giu gia tri")
+        XCTAssertNil(at(blocked, "D3"), "tran bi chan: khong phu D3")
+
+        // Xóa ô chặn → lần đọc sau phải tính lại, không dùng engine đã lưu lúc bị chặn.
+        try call("sheet.clear", ["handle": h, "sheet": "Tràn", "ref": "D2"])
+        let freed = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(num(at(freed, "D2")), 2)
+        XCTAssertEqual(num(at(freed, "D3")), 3)
+        try call("close", ["handle": h])
+    }
+
+    // MARK: M7 lát 132 — neo tràn bị chặn hiển thị #SPILL! khi đọc với spill: true
+
+    /// Neo bị chặn: Excel hiển thị #SPILL! ngay tại ô neo, nhưng ô neo lưu giá trị
+    /// rỗng trong tệp nên `sheet.read` mặc định không thấy lỗi; với `spill: true`
+    /// phải thấy lỗi (công thức neo giữ nguyên, ô chặn giữ giá trị).
+    func testSheetReadSpillBlockedAnchorShowsSpillError() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setValue", ["handle": h, "sheet": "Tràn", "ref": "D2", "value": ["t": "n", "v": 99]])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+
+        func at(_ r: [String: Any], _ ref: String) -> [String: Any]? {
+            (r["cells"] as! [[String: Any]]).first { $0["ref"] as? String == ref }
+        }
+        func num(_ c: [String: Any]?) -> Double? { (c?["value"] as? [String: Any])?["v"] as? Double }
+        func val(_ c: [String: Any]?) -> [String: Any]? { c?["value"] as? [String: Any] }
+
+        // Mặc định (không spill): neo vẫn rỗng như lát 131 (không phủ lỗi khi tắt).
+        let plain = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3"])
+        XCTAssertEqual(val(at(plain, "D1"))?["t"] as? String, "empty", "khong spill: neo giu gia tri luu rong")
+
+        // spill: true: neo = #SPILL!, công thức giữ nguyên, ô chặn giữ 99, D3 không phủ.
+        let blocked = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(val(at(blocked, "D1"))?["t"] as? String, "e", "neo bi chan phai la loi")
+        XCTAssertEqual(val(at(blocked, "D1"))?["v"] as? String, "#SPILL!")
+        XCTAssertEqual(at(blocked, "D1")?["formula"] as? String, "SEQUENCE(3)")
+        XCTAssertEqual(num(at(blocked, "D2")), 99, "o chan giu gia tri")
+        XCTAssertNil(at(blocked, "D3"), "tran bi chan: khong phu D3")
+
+        // Xóa ô chặn → neo hết #SPILL!, trở lại giá trị lưu rỗng (lát 131), tràn xuất hiện.
+        try call("sheet.clear", ["handle": h, "sheet": "Tràn", "ref": "D2"])
+        let freed = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(val(at(freed, "D1"))?["t"] as? String, "empty", "het chan: neo lai la gia tri luu rong")
+        XCTAssertEqual(num(at(freed, "D2")), 2)
+        XCTAssertEqual(num(at(freed, "D3")), 3)
+        try call("close", ["handle": h])
+    }
+
+    /// Cùng hành vi cho `sheet.readRows` (dùng chung lớp phủ): neo bị chặn hiện
+    /// #SPILL! trong cửa sổ hàng; xóa ô chặn thì lỗi biến mất, tràn xuất hiện.
+    func testSheetReadRowsSpillBlockedAnchorShowsSpillError() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setValue", ["handle": h, "sheet": "Tràn", "ref": "D2", "value": ["t": "n", "v": 99]])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+
+        func at(_ r: [String: Any], _ ref: String) -> [String: Any]? {
+            (r["cells"] as! [[String: Any]]).first { $0["ref"] as? String == ref }
+        }
+        func num(_ c: [String: Any]?) -> Double? { (c?["value"] as? [String: Any])?["v"] as? Double }
+        func val(_ c: [String: Any]?) -> [String: Any]? { c?["value"] as? [String: Any] }
+
+        let blocked = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(val(at(blocked, "D1"))?["t"] as? String, "e", "neo bi chan phai la loi")
+        XCTAssertEqual(val(at(blocked, "D1"))?["v"] as? String, "#SPILL!")
+        XCTAssertEqual(num(at(blocked, "D2")), 99, "o chan giu gia tri")
+        XCTAssertNil(at(blocked, "D3"), "tran bi chan: khong phu D3")
+
+        try call("sheet.clear", ["handle": h, "sheet": "Tràn", "ref": "D2"])
+        let freed = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(val(at(freed, "D1"))?["t"] as? String, "empty", "het chan: neo lai la gia tri luu rong")
+        XCTAssertEqual(num(at(freed, "D2")), 2)
+        XCTAssertEqual(num(at(freed, "D3")), 3)
+        try call("close", ["handle": h])
+    }
+
+    // MARK: M7 lát 173 — ô tràn tổng hợp kế thừa định dạng số của neo khi đọc với spill: true
+
+    /// Excel áp định dạng số của neo cho cả vùng tràn; ô tràn không lưu trong
+    /// tệp nên lớp phủ tổng hợp chúng với style 0 — nay phải chép style /
+    /// numberFormat / isDate của neo. Ô đã có trong tệp giữ định dạng riêng
+    /// của nó (ngoài phạm vi lát này).
+    func testSheetReadRowsSpillOverlayInheritsAnchorNumberFormat() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+        try call("sheet.format", ["handle": h, "sheet": "Tràn", "ref": "D1", "change": ["numberFormat": "dd/mm/yyyy"]])
+        // Đối chứng: neo không định dạng thì ô tràn giữ style 0.
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "F1", "formula": "SEQUENCE(3)"])
+
+        func at(_ r: [String: Any], _ ref: String) -> [String: Any]? {
+            (r["cells"] as! [[String: Any]]).first { $0["ref"] as? String == ref }
+        }
+        func num(_ c: [String: Any]?) -> Double? { (c?["value"] as? [String: Any])?["v"] as? Double }
+
+        let spilled = try call("sheet.readRows", ["handle": h, "sheet": "Tràn", "range": "D1:F3", "spill": true])
+        let d1 = at(spilled, "D1")!
+        let d1Style = d1["style"] as? Int
+        XCTAssertNotEqual(d1Style, 0, "neo D1 da duoc dinh dang so ngay")
+        XCTAssertEqual(d1["numberFormat"] as? String, "dd/mm/yyyy", "neo giu dung ma dinh dang")
+        XCTAssertEqual(d1["isDate"] as? Bool, true, "neo la dinh dang ngay")
+        for ref in ["D2", "D3"] {
+            let c = at(spilled, ref)!
+            XCTAssertEqual(num(c), ref == "D2" ? 2 : 3, "\(ref) giu gia tri tran")
+            XCTAssertEqual(c["style"] as? Int, d1Style, "\(ref) ke thua style cua neo D1")
+            XCTAssertEqual(c["numberFormat"] as? String, "dd/mm/yyyy", "\(ref) ke thua dinh dang ngay cua neo")
+            XCTAssertEqual(c["isDate"] as? Bool, true, "\(ref) ke thua co ngay cua neo")
+        }
+        // Đối chứng: neo F1 không định dạng (style 0, numberFormat "General")
+        // → ô tràn F2/F3 kế thừa đúng như vậy, không có cờ ngày.
+        for ref in ["F2", "F3"] {
+            let c = at(spilled, ref)!
+            XCTAssertEqual(c["style"] as? Int, 0, "\(ref) ke thua style 0 cua neo khong dinh dang")
+            XCTAssertEqual(c["numberFormat"] as? String, "General", "\(ref) ke thua General cua neo")
+            XCTAssertNil(c["isDate"], "\(ref) khong co co ngay")
+        }
+        // Cùng hành vi cho đường DOM sheet.read.
+        let viaRead = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(at(viaRead, "D2")?["style"] as? Int, d1Style, "sheet.read: D2 ke thua style cua neo")
+        XCTAssertEqual(at(viaRead, "D2")?["numberFormat"] as? String, "dd/mm/yyyy", "sheet.read: D2 ke thua dinh dang ngay")
+        try call("close", ["handle": h])
+    }
+
+    // MARK: M7 lát 133 — `used` của `sheet.read` gồm ô tràn khi `spill: true`
+
+    /// `used` (vùng đã dùng) chỉ tính theo ô đã lưu nên ô tràn — không lưu giá trị
+    /// trong tệp — không vào vùng; với `spill: true` phải gồm cả ô tràn (mức sheet,
+    /// không giới hạn theo `range` yêu cầu).
+    func testSheetReadUsedIncludesSpillCells() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+
+        func used(_ r: [String: Any]) -> String { r["used"] as! String }
+
+        // Mặc định (không spill): chỉ neo đã lưu.
+        let plain = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3"])
+        XCTAssertEqual(used(plain), "D1", "khong spill: used chi theo o da luu")
+
+        // spill: true, theo vùng: gồm D2/D3 tràn.
+        let spilled = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D3", "spill": true])
+        XCTAssertEqual(used(spilled), "D1:D3")
+
+        // spill: true, chỉ đọc neo: used vẫn mức sheet, gồm cả tràn ngoài vùng đọc.
+        let narrow = try call("sheet.read", ["handle": h, "sheet": "Tràn", "range": "D1:D1", "spill": true])
+        XCTAssertEqual(used(narrow), "D1:D3", "used la muc sheet, khong gioi han theo range")
+
+        // spill: true, không range: gồm tràn.
+        let whole = try call("sheet.read", ["handle": h, "sheet": "Tràn", "spill": true])
+        XCTAssertEqual(used(whole), "D1:D3")
+
+        // Tràn 2D: SEQUENCE(2,2) tại F1 → hộp bao D1:G3 (gồm cả D3 của tràn D1).
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "F1", "formula": "SEQUENCE(2,2)"])
+        let twoD = try call("sheet.read", ["handle": h, "sheet": "Tràn", "spill": true])
+        XCTAssertEqual(used(twoD), "D1:G3")
+        try call("close", ["handle": h])
+    }
+
+    /// Tràn bị chặn: không có ô tràn nào nên `used` chỉ theo ô đã lưu (neo + ô chặn);
+    /// xóa ô chặn thì tràn xuất hiện và `used` mở rộng theo.
+    func testSheetReadUsedWithBlockedSpillStaysStored() throws {
+        let b64 = try Fixtures.data("xlsx/rich-excel.xlsx").base64EncodedString()
+        let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
+        try call("sheet.add", ["handle": h, "name": "Tràn"])
+        try call("sheet.setValue", ["handle": h, "sheet": "Tràn", "ref": "D2", "value": ["t": "n", "v": 99]])
+        try call("sheet.setFormula", ["handle": h, "sheet": "Tràn", "ref": "D1", "formula": "SEQUENCE(3)"])
+
+        func used(_ r: [String: Any]) -> String { r["used"] as! String }
+
+        let blocked = try call("sheet.read", ["handle": h, "sheet": "Tràn", "spill": true])
+        XCTAssertEqual(used(blocked), "D1:D2", "tran bi chan: khong co o tran de mo rong used")
+
+        try call("sheet.clear", ["handle": h, "sheet": "Tràn", "ref": "D2"])
+        let freed = try call("sheet.read", ["handle": h, "sheet": "Tràn", "spill": true])
+        XCTAssertEqual(used(freed), "D1:D3")
+        try call("close", ["handle": h])
+    }
+
     func testSheetSetValuesUsesPatchPathAndFallsBackToDOM() throws {
         let b64 = try Fixtures.data("real/sample-sheet.xlsx").base64EncodedString()
         let h = try call("open", ["base64": b64, "lazy": true])["handle"] as! String
@@ -126,7 +444,10 @@ final class OOXMLBridgeTests: XCTestCase {
         let re = try call("sheet.read", ["handle": h2, "range": "B\(lastRow + 3):B\(lastRow + 3)"])
         XCTAssertEqual(((re["cells"] as! [[String: Any]]).first?["value"] as? [String: Any])?["v"] as? Double, 12.5)
 
-        // Sheet đang ở dạng DOM (đã sheet.read) → đường vá từ chối, bridge tự ghi bằng DOM.
+        // Sheet đang ở dạng DOM → đường vá từ chối, bridge tự ghi bằng DOM.
+        // Lát 301: `sheet.read` không còn dựng DOM (đọc qua SheetRowReader), nên
+        // nạp DOM bằng một lệnh ghi qua DOM (setFormula) trước khi kiểm tra.
+        try call("sheet.setFormula", ["handle": h2, "ref": "Z1", "formula": "1+1"])
         let r2 = try call("sheet.setValues", ["handle": h2, "cells": [["ref": "C1", "value": ["t": "n", "v": 5]]]])
         XCTAssertEqual(r2["path"] as? String, "dom")
         let c1 = try call("sheet.read", ["handle": h2, "range": "C1:C1"])
@@ -241,19 +562,6 @@ final class OOXMLBridgeTests: XCTestCase {
         let re = try call("doc.read", ["handle": h2])["paragraphs"] as! [[String: Any]]
         XCTAssertEqual(re[0]["text"] as? String, "BÁO CÁO (BẢN CẦU NỐI)")
         XCTAssertEqual(re.last?["text"] as? String, "Dòng mới qua cầu nối")
-    }
-
-    func testDocTextboxParagraphsThroughBridge() throws {
-        let h = try openFixture("docx/rich-word.docx")
-        let r = try call("doc.textboxParagraphs", ["handle": h])
-        XCTAssertEqual(r["total"] as? Int, 2, "1 VML + 1 DrawingML")
-        let ps = r["paragraphs"] as! [[String: Any]]
-        XCTAssertEqual(ps.map { $0["text"] as? String }, ["Nội dung hộp văn bản", "Nội dung hộp văn bản"])
-        // doc.replace đã phủ textbox từ trước: thay qua cầu nối phải đổi cả 2 bản.
-        let n = try call("doc.replace", ["handle": h, "find": "Nội dung hộp văn bản", "replace": "Nội dung hộp văn bản (CẦU NỐI)"])["count"] as! Int
-        XCTAssertEqual(n, 2)
-        let re = try call("doc.textboxParagraphs", ["handle": h])["paragraphs"] as! [[String: Any]]
-        XCTAssertEqual(re.map { $0["text"] as? String }, ["Nội dung hộp văn bản (CẦU NỐI)", "Nội dung hộp văn bản (CẦU NỐI)"])
     }
 
     // MARK: PPTX
@@ -1070,5 +1378,18 @@ final class OOXMLBridgeTests: XCTestCase {
         XCTAssertTrue(docXML.contains("<w:drawing>"), docXML)
         let h2 = try call("open", ["base64": b64])["handle"] as! String
         XCTAssertEqual(try call("doc.read", ["handle": h2])["total"] as? Int, before + 1)
+    }
+
+    func testDocTextboxParagraphsThroughBridge() throws {
+        let h = try openFixture("docx/rich-word.docx")
+        let r = try call("doc.textboxParagraphs", ["handle": h])
+        XCTAssertEqual(r["total"] as? Int, 2, "1 VML + 1 DrawingML")
+        let ps = r["paragraphs"] as! [[String: Any]]
+        XCTAssertEqual(ps.map { $0["text"] as? String }, ["Nội dung hộp văn bản", "Nội dung hộp văn bản"])
+        // doc.replace đã phủ textbox từ trước: thay qua cầu nối phải đổi cả 2 bản.
+        let n = try call("doc.replace", ["handle": h, "find": "Nội dung hộp văn bản", "replace": "Nội dung hộp văn bản (CẦU NỐI)"])["count"] as! Int
+        XCTAssertEqual(n, 2)
+        let re = try call("doc.textboxParagraphs", ["handle": h])["paragraphs"] as! [[String: Any]]
+        XCTAssertEqual(re.map { $0["text"] as? String }, ["Nội dung hộp văn bản (CẦU NỐI)", "Nội dung hộp văn bản (CẦU NỐI)"])
     }
 }

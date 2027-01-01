@@ -14,12 +14,21 @@ import { getVnCommand } from "../common/command-dispatch-mapper.js";
 import { overlayFodsStructureProtection } from "./xlsx-workbook-protection.js";
 import { overlayActiveSheetToFods } from "./xlsx-active-sheet.js";
 import { buildSheetPayloadModel, toPlain as sheetPayloadToPlain } from "./sheet-payload-parser.js";
+import { adoptSavedFormats, buildSaveDelta, captureSaveBaseline } from "./sheet-engine-save.js";
+import {
+  applyEngineWindow,
+  buildEngineWorkbook,
+  engineMissingRanges,
+  engineRowOutlineGroups,
+  engineRangeIsLoaded,
+} from "./sheet-engine-mapper.js";
 import {
   parseOfficeHtmlTable,
   parseOfficeTsv,
   serializeSheetRangeToClipboard
 } from "../../../platform/clipboard/office-clipboard.js";
 import { extractSheetRangeData, extractSheetChartData } from "../../../apps/sheet/sheet-chart-data.js";
+import { splitFormulaStrings, translateFormulaRefs } from "../../../apps/sheet/formula-ref-shift.js";
 import { TABLE_STYLE_PRESETS, findTableStylePreset } from "../../../apps/sheet/cell-style-presets.js";
 import { parseInternalLink, formatInternalLink, toFodsHref, fromFodsHref } from "../../../apps/sheet/sheet-internal-link.js";
 import { showShapeGalleryDialog } from "../../../apps/sheet/sheet-shape-gallery.js";
@@ -44,6 +53,9 @@ import {
 export function isExternalLinkCacheSheetName(name) {
   return /^'[^']+'#./.test(String(name || ""));
 }
+
+/** Số hàng mỗi lần đọc khi nạp trọn sổ qua engine: đủ lớn để ít lượt đi về, đủ nhỏ để giao diện không khựng. */
+const ENGINE_LOAD_CHUNK_ROWS = 1000;
 
 /** Bỏ các trang đệm liên kết ngoài khỏi mô hình sổ vừa phân tích (giữ nguyên nếu chỉ còn chúng). */
 export function dropExternalLinkCacheSheets(workbook) {
@@ -194,6 +206,18 @@ export class SheetAdapter {
     this._clipboardModel = null;
     this._clipboardSourceSheet = null;
     this._nativeClipboardHandlers = null;
+    // S3-2: phiên engine chỉ-đọc của tài liệu đang mở (null khi mở bằng FODS).
+    this._enginePayload = null;
+    this._engineOpenId = null;
+    this._engineLoadedRanges = null;
+    this._engineMaterializedSheets = null;
+    this._engineWindowInFlight = new Map();
+    // W3: trạng thái lúc mở để lưu qua engine (null khi cờ VNO_OOXML_ENGINE tắt).
+    this._engineSaveEnabled = false;
+    this._engineSaveBaseline = null;
+    if (this.grid) {
+      this.grid.ensureEngineWindow = (sheet, r0, r1) => this.ensureEngineWindow(sheet, r0, r1);
+    }
   }
 
   /**
@@ -908,11 +932,18 @@ export class SheetAdapter {
    * Only includes properties that affect visual formatting: numberFormat, font, borders, fill, alignment.
    * Returns a simple string hash (not cryptographic).
    */
+  // Định dạng số chưa có mã Excel: tính cả số thập phân, ký hiệu tiền…, nếu không chỉ tăng giảm số thập phân bị coi là chưa sửa.
+  _numberFormatKey(format) {
+    if (!format?.category) return "";
+    const { category, odf, ...options } = format;
+    return Object.keys(options).length ? `${category} ${JSON.stringify(options)}` : category;
+  }
+
   _computeStyleHash(style) {
     if (!style || Object.keys(style).length === 0) return "";
     // Extract only visual formatting properties
     const visualProps = {
-      numberFormat: style.numberFormat?.excelCode || style.numberFormat?.code || style.numberFormat?.category || "",
+      numberFormat: style.numberFormat?.excelCode || style.numberFormat?.code || this._numberFormatKey(style.numberFormat),
       fontFamily: style.fontFamily || "",
       fontSize: style.fontSize || "",
       fontWeight: style.fontWeight || "",
@@ -1588,7 +1619,7 @@ export class SheetAdapter {
     const autoRows = new Map();
     if (!raw) return autoRows;
     try {
-      const layout = JSON.parse(this._unescapeXml(raw));
+      const layout = typeof raw === "string" ? JSON.parse(this._unescapeXml(raw)) : raw;
       for (const [column, width] of Object.entries(layout.columns || {})) if (Number.isFinite(Number(width))) colWidths.set(column, Number(width));
       // S30c: cột không có <col> trong XLSX = bề rộng mặc định Excel (không phải dcw·MDW + 5 của LibreOffice)
       if (Number.isFinite(Number(layout.defaultCol)) && Number(layout.defaultCol) > 0) {
@@ -1856,13 +1887,13 @@ export class SheetAdapter {
     // A deleted reference is `#REF!` in Excel syntax but `[#REF!]` in ODF. Written bare,
     // LibreOffice cannot parse the formula and saves `=#N/A` (legacy06.xls, 9 cells).
     // Only outside "string literals" — a quoted "#REF!" is user text.
-    expression = expression.split(/("(?:[^"]|"")*")/).map((part, index) => (
+    expression = splitFormulaStrings(expression).map((part, index) => (
       index % 2 === 1 ? part : part.replace(/(^|[^\w\]])#REF!/g, (_, before) => {
         references.push("[#REF!]");
         return `${before}__VNO_REF_${references.length - 1}__`;
       })
     )).join("");
-    expression = expression.split(/("(?:[^"]|"")*")/).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'[^']+'|[A-Za-z0-9_À-ỹ ]+)!)?(\$?[A-Z]+\$?\d+):(\$?[A-Z]+\$?\d+)/g, (_, sheet, start, end) => {
+    expression = splitFormulaStrings(expression).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'(?:[^']|'')+'|[A-Za-z0-9_À-ỹ ]+)!)?(\$?[A-Z]+\$?\d+):(\$?[A-Z]+\$?\d+)/g, (_, sheet, start, end) => {
       const prefix = sheet ? `$${sheet.slice(0, -1)}.` : ".";
       references.push(`[${prefix}${start}:${prefix}${end}]`);
       return `__VNO_REF_${references.length - 1}__`;
@@ -1871,12 +1902,12 @@ export class SheetAdapter {
     // reference, LibreOffice writes rows 1..1048576. Left as Excel syntax the
     // sheet part became `'giá cost1' $A:$C` in the saved XLSX and Excel refused
     // to open the workbook (measured on xét lương công ty.xlsx).
-    expression = expression.split(/("(?:[^"]|"")*")/).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'[^']+'|[A-Za-z0-9_À-ỹ ]+)!)?(?<![A-Za-z0-9_.\]])(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})(?![A-Za-z0-9_(])/g, (_, sheet, startAbs, startCol, endAbs, endCol) => {
+    expression = splitFormulaStrings(expression).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'(?:[^']|'')+'|[A-Za-z0-9_À-ỹ ]+)!)?(?<![A-Za-z0-9_.\]])(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})(?![A-Za-z0-9_(])/g, (_, sheet, startAbs, startCol, endAbs, endCol) => {
       const prefix = sheet ? `$${sheet.slice(0, -1)}.` : ".";
       references.push(`[${prefix}${startAbs}${startCol}$1:${prefix}${endAbs}${endCol}$1048576]`);
       return `__VNO_REF_${references.length - 1}__`;
     })).join("");
-    expression = expression.split(/("(?:[^"]|"")*")/).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'[^']+'|[A-Za-z0-9_À-ỹ ]+)!)?(\$?[A-Z]+\$?\d+)/g, (_, sheet, cell) => {
+    expression = splitFormulaStrings(expression).map((part, index) => index % 2 === 1 ? part : part.replace(/((?:'(?:[^']|'')+'|[A-Za-z0-9_À-ỹ ]+)!)?(\$?[A-Z]+\$?\d+)/g, (_, sheet, cell) => {
       const prefix = sheet ? `$${sheet.slice(0, -1)}.` : ".";
       references.push(`[${prefix}${cell}]`);
       return `__VNO_REF_${references.length - 1}__`;
@@ -3384,7 +3415,8 @@ export class SheetAdapter {
         ref: `${match[3]}${match[4]}:${match[5]}${match[6]}`,
         hasHeaders: get("table-headers") !== "false",
         style: preset.id,
-        excelStyle: preset.excelStyle || preset.id,
+        // Kiểu dựng sẵn của Excel mà ứng dụng chưa vẽ: hiện bằng kiểu mặc định nhưng lưu lại đúng tên cũ.
+        excelStyle: /^TableStyle(?:Light|Medium|Dark)\d+$/.test(rawStyle) ? rawStyle : preset.excelStyle || preset.id,
         showAutoFilter: get("table-show-autofilter") !== "false",
         showRowStripes: get("table-row-stripes") !== "false",
         showColumnStripes: get("table-column-stripes") === "true",
@@ -3396,6 +3428,11 @@ export class SheetAdapter {
       return "";
     });
     if (Object.keys(importedTablesBySheet).length) workbook.tablesBySheet = importedTablesBySheet;
+    this._paintImportedTables(workbook, importedTablesBySheet);
+  }
+
+  /** Phủ màu của kiểu bảng lên các ô của bảng (chỉ để hiển thị). */
+  _paintImportedTables(workbook, importedTablesBySheet) {
     for (const [sheetName, tables] of Object.entries(importedTablesBySheet)) {
       const cells = workbook.sheetsData?.[sheetName];
       if (!cells) continue;
@@ -3457,7 +3494,7 @@ export class SheetAdapter {
         const quotedSheet = /^[A-Za-z0-9_]+$/.test(sheetName) ? sheetName : `'${sheetName.replace(/'/g, "''")}'`;
         const address = `${quotedSheet}.${match[1]}${match[2]}:${quotedSheet}.${match[3]}${match[4]}`;
         const preset = findTableStylePreset(table.style || table.excelStyle);
-        const style = preset.excelStyle || table.excelStyle || table.style || "TableStyleMedium2";
+        const style = table.excelStyle || preset.excelStyle || table.style || "TableStyleMedium2";
         ranges.push(
           `<table:database-range table:name="${this._escapeXml(table.name)}"`
           + ` table:target-range-address="${this._escapeXml(address)}" table:display-filter-buttons="${table.showAutoFilter === false ? "false" : "true"}"`
@@ -3674,7 +3711,10 @@ export class SheetAdapter {
       if (!cssVal || cssVal === "none") return `${side}="none"`;
       const m = String(cssVal).match(/^([\d.]+)px\s+(solid|dashed|dotted|double)\s+(#[0-9a-fA-F]+|[\w]+)$/);
       if (!m) return `${side}="none"`;
-      const ptVal = Number((parseFloat(m[1]) * (72 / 96)).toFixed(2));
+      // LibreOffice chỉ ghi viền vừa từ 1,75pt và viền dày từ 2,49pt (đo 31/12): đổi thẳng 2px thành 1,5pt thì lưu xong thành viền mảnh.
+      const px = parseFloat(m[1]);
+      const heavy = m[2] === "solid" || m[2] === "dashed";
+      const ptVal = heavy && px >= 2 && px < 3 ? 1.76 : heavy && px >= 3 && px < 4 ? 2.5 : Number((px * (72 / 96)).toFixed(2));
       let style = m[2];
       if (style === "double") style = "double-thin";
       return `${side}="${ptVal}pt ${style} ${m[3]}"`;
@@ -3877,8 +3917,9 @@ export class SheetAdapter {
         const name = `vno_validation_${sheetIndex + 1}_${ruleIndex + 1}`;
         let condition = "";
         if (rule.type === "list") {
+          const source = rule.source ? this._formulaToOdf(rule.source).replace(/^of:=/, "") : "";
           const values = Array.isArray(rule.values) ? rule.values : String(rule.values || "").split(",");
-          const quoted = values.map(value => `&quot;${this._escapeXml(String(value).trim().replace(/"/g, '""'))}&quot;`).join(";");
+          const quoted = source ? this._escapeXml(source) : values.map(value => `&quot;${this._escapeXml(String(value).trim().replace(/"/g, '""'))}&quot;`).join(";");
           if (!quoted) return;
           condition = `of:cell-content-is-in-list(${quoted})`;
         } else if (rule.type === "custom") {
@@ -3886,9 +3927,11 @@ export class SheetAdapter {
           if (!formula) return;
           condition = `of:is-true-formula(${this._escapeXml(formula)})`;
         } else {
-          const first = Number(rule.formula1 ?? rule.min);
-          const second = Number(rule.formula2 ?? rule.max);
-          if (!Number.isFinite(first)) return;
+          const operand = value => String(value ?? "").startsWith("=")
+            ? this._escapeXml(this._formulaToOdf(value).replace(/^of:=/, "")) : Number(value);
+          const first = operand(rule.formula1 ?? rule.min);
+          const second = operand(rule.formula2 ?? rule.max);
+          if (Number.isNaN(first)) return;
           const typeGuard = {
             numberRange: "cell-content-is-whole-number()", whole: "cell-content-is-whole-number()",
             decimal: "cell-content-is-decimal-number()", date: "cell-content-is-date()",
@@ -4174,7 +4217,8 @@ export class SheetAdapter {
           // S8: Write vno:xf only if style hasn't changed since import.
           let xfAttr = "";
           if (item.style?.origXf != null && item.style.styleHashAtImport === this._computeStyleHash(item.style)) {
-            xfAttr = ` vno:xf="${item.style.origXf}"`;
+            const xf = this._sourceXf ? this._sourceXf.get(Number(item.style.origXf)) : item.style.origXf;
+            if (xf !== undefined) xfAttr = ` vno:xf="${xf}"`;
           }
           const nativeFormatKeys = ["horizontalAlignment", "verticalAlignment", "indentLevel", "whiteSpace", "shrinkToFit", "textDirection", "textRotation", "fontUnderline", "fontPosition", "fillPattern", "fillPatternColor", "fillGradient", "borderDiagonalUp", "borderDiagonalDown", "locked", "formulaHidden"];
           const isNativeDefault = (key, value) => value === undefined || value === null || value === "none" || value === "general" || (key === "locked" && value === true) || (key === "formulaHidden" && value === false) || (key === "shrinkToFit" && value === false) || (key === "whiteSpace" && value === "nowrap" && item.style?.origXf == null);
@@ -4419,7 +4463,7 @@ export class SheetAdapter {
       const chartsXml = this._serializeChartsXml(sheetName);
       const sparklinesXml = this._serializeSparklinesXml(sheetName);
       const shapesXml = this._serializePageAnchoredImagesXml(pageAnchoredImages);
-      return `<table:table table:name="${this._escapeXml(sheetName)}"${pageAttrs}${printRangeAttr}${clearPrintAreaAttr}${protectedAttr}>${chartsXml}${shapesXml}${columnsXml}${rowsXml}${localNames ? `<table:named-expressions>${localNames}</table:named-expressions>` : ""}${conditionalXml ? `<calcext:conditional-formats>${conditionalXml}</calcext:conditional-formats>` : ""}${sparklinesXml}</table:table>`;
+      return `<table:table table:name="${this._escapeXml(sheetName)}"${pageAttrs}${printRangeAttr}${clearPrintAreaAttr}${protectedAttr}${this._sourceTrackingAttrs(sheetName)}>${chartsXml}${shapesXml}${columnsXml}${rowsXml}${localNames ? `<table:named-expressions>${localNames}</table:named-expressions>` : ""}${conditionalXml ? `<calcext:conditional-formats>${conditionalXml}</calcext:conditional-formats>` : ""}${sparklinesXml}</table:table>`;
     }).join("");
 
     const dataPilotTables = [];
@@ -4851,6 +4895,11 @@ ${pristineXlsxMarker}${docPropsMarker}
     const listMatch = raw.match(/cell-content-is-in-list\((.+)\)\s*$/i);
     if (listMatch) {
       const inner = listMatch[1];
+      // Nguồn là vùng ô hoặc tên vùng, không phải chuỗi trong ngoặc kép.
+      if (!/^\s*["']/.test(inner) || /^\s*'[^']*'[#$.!]/.test(inner)) {
+        const source = this._formulaFromOdf(`of:=${inner.trim()}`).replace(/((?:'(?:[^']|'')+'|[^'!:=(]+)!)([^:]+):\1/g, "$1$2:");
+        if (/[A-Za-z]/.test(source) && !source.includes(";")) return { type: "list", values: [], source };
+      }
       const parts = inner.includes(";") ? inner.split(";") : inner.split(",");
       const values = parts.map(part => part.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       return values.length ? { type: "list", values } : null;
@@ -4951,7 +5000,9 @@ ${pristineXlsxMarker}${docPropsMarker}
         condition: this._unescapeXml(attrs.match(/table:condition=["']([^"']*)["']/i)?.[1] || ""),
         base: this._unescapeXml(attrs.match(/table:base-cell-address=["']([^"']*)["']/i)?.[1] || ""),
         allowBlank: attrs.match(/table:allow-empty-cell=["']([^"']*)["']/i)?.[1] !== "false",
-        metadata
+        metadata,
+        sheet: this._unescapeXml(attrs.match(/vno:validation-sheet=["']([^"']*)["']/i)?.[1] || ""),
+        range: this._parseOdfTargetRange(attrs.match(/vno:validation-range=["']([^"']*)["']/i)?.[1], "")?.range || null
       });
       return "";
     });
@@ -4986,6 +5037,19 @@ ${pristineXlsxMarker}${docPropsMarker}
     for (const [name, definition] of definitions.entries()) {
       const parsed = definition.metadata || this._parseValidationCondition(definition.condition);
       if (!parsed) continue;
+      // Có vùng chính xác thì dùng: gộp các ô về một hình bao làm quy tắc nhiều vùng rời phủ cả ô ở giữa.
+      if (definition.metadata && definition.range && workbook.dataValidationsBySheet[definition.sheet]) {
+        const { base, ...rule } = parsed;
+        const start = definition.range.start;
+        const from = /^([A-Z]+)(\d+)$/.exec(base || "");
+        if (from) for (const key of ["formula1", "formula2", "source"]) {
+          if (String(rule[key] ?? "").startsWith("=")) {
+            rule[key] = translateFormulaRefs(rule[key], start.r - Number(from[2]), this._columnNumber(start.c) - this._columnNumber(from[1]));
+          }
+        }
+        workbook.dataValidationsBySheet[definition.sheet].push({ ...rule, id: `dv-import-${++dvIndex}`, range: definition.range });
+        continue;
+      }
       const hits = hitsByName.get(name) || [];
       const bySheet = new Map();
       for (const hit of hits) {
@@ -6157,6 +6221,233 @@ ${pristineXlsxMarker}${docPropsMarker}
     }
   }
 
+  /**
+   * S3-2: mở workbook từ payload engine (S3-1) — dựng model metadata đầy đủ
+   * + cửa sổ đầu của sheet active rồi commit qua `_commitWorkbook` không đổi
+   * (phương án B+ §2). Lỗi map/commit ném ra để phía gọi rơi về FODS.
+   */
+  loadFromEngine(result) {
+    if (!this.grid) return false;
+    const payload = result?.enginePayload || result;
+    if (!payload || typeof payload !== "object" || !payload.styles || !payload.layouts) {
+      throw new Error("Payload engine không hợp lệ.");
+    }
+    const perfEnabled = typeof window !== "undefined" && window.__vnoPerfDebug === true;
+    const perfStart = perfEnabled ? performance.now() : 0;
+    if (perfEnabled) {
+      this.grid.__vnoPerfLoadAt = perfStart;
+      this.grid.__vnoPerfRenderLogged = false;
+    }
+    const workbook = buildEngineWorkbook(payload, this, { numberFormatFromExcelCode });
+    workbook.enginePayload = payload;
+    // Trạng thái phiên đặt trước commit: switchSheet/render trong commit đã
+    // có thể hỏi ensureEngineWindow và sổ đăng ký phải sẵn sàng.
+    this._enginePayload = payload;
+    this._engineOpenId = payload.openId || result?.openId || null;
+    this._engineLoadedRanges = workbook.engineLoadedRanges;
+    this._engineMaterializedSheets = workbook.engineMaterializedSheets;
+    this._engineWindowInFlight.clear();
+    try {
+      const loaded = this._commitWorkbook(workbook, perfStart, "loadFromEngine");
+      if (!loaded) throw new Error("Không dựng được sổ làm việc từ dữ liệu engine.");
+      return true;
+    } catch (error) {
+      this._enginePayload = null;
+      this._engineOpenId = null;
+      this._engineLoadedRanges = null;
+      this._engineMaterializedSheets = null;
+      this._engineWindowInFlight.clear();
+      throw error;
+    }
+  }
+
+  /**
+   * S3-3: nạp HẾT mọi hàng của mọi sheet vào mô hình rồi mới commit. Lưới không bao giờ thấy sổ nạp dở, nên lưu, in,
+   * xuất PDF, tự phục hồi, tìm kiếm và SUM luôn chạy trên dữ liệu đủ. Trong lúc nạp, bản xem nhanh giữ màn hình.
+   */
+  async loadFromEngineFully(result) {
+    if (!this.grid) return false;
+    const payload = result?.enginePayload || result;
+    if (!payload || typeof payload !== "object" || !payload.styles || !payload.layouts) {
+      throw new Error("Payload engine không hợp lệ.");
+    }
+    const openId = payload.openId || result?.openId || null;
+    const options = { payload, numberFormatFromExcelCode };
+    const workbook = buildEngineWorkbook(payload, this, { numberFormatFromExcelCode });
+    this._mergeEngineHead(workbook, payload.head);
+    const windows = [];
+    let totalRows = 0;
+    for (const sheet of workbook.sheets) {
+      const lastRow = Math.max(
+        Number(payload.loadBoundsBySheet?.[sheet]?.lastRow) || 0,
+        Number(workbook.contentBoundsBySheet[sheet]?.lastRow) || 0,
+      );
+      for (const [from, to] of lastRow ? engineMissingRanges(workbook.engineLoadedRanges, sheet, 1, lastRow) : []) {
+        totalRows += to - from + 1;
+        for (let row = from; row <= to; row += ENGINE_LOAD_CHUNK_ROWS) {
+          windows.push([sheet, row, Math.min(row + ENGINE_LOAD_CHUNK_ROWS - 1, to)]);
+        }
+      }
+    }
+    const read = async ([sheet, r0, r1]) => {
+      const loaded = await this._sheetEngineWindow(openId, sheet, r0, r1);
+      if (loaded?.ok !== true) throw new Error(loaded?.error || "Không nạp được cửa sổ dữ liệu.");
+      return loaded;
+    };
+    const outlineRows = {};
+    const noteOutline = (sheet, rows) => {
+      for (const row of rows || []) if (row.outlineLevel > 0) (outlineRows[sheet] ||= []).push(row);
+    };
+    noteOutline(payload.firstWindow?.sheet, payload.firstWindow?.rows);
+    let loadedRows = 0;
+    // Xin trước một khối trong lúc dựng khối hiện tại; đọc tuần tự nên engine không phải chạy song song.
+    let next = windows.length ? read(windows[0]) : null;
+    for (let index = 0; index < windows.length; index++) {
+      const window = await next;
+      next = index + 1 < windows.length ? read(windows[index + 1]) : null;
+      next?.catch(() => {});
+      applyEngineWindow(workbook, windows[index][0], window, this, options);
+      noteOutline(windows[index][0], window.rows);
+      loadedRows += windows[index][2] - windows[index][1] + 1;
+      this.shell?.setStatus?.(`Đang nạp dữ liệu bảng tính… ${Math.round(loadedRows * 100 / totalRows)}%`);
+    }
+    // Cùng bộ tính bề rộng cột/chiều cao hàng với đường LibreOffice (hàng tự động, bọc chữ, phông lớn).
+    for (const sheet of workbook.sheets) {
+      const layout = payload.xlsxLayouts?.[sheet];
+      if (!layout) continue;
+      workbook.autoRowsAtImportBySheet[sheet] = this._applyXlsxLayoutOverlay(
+        layout, workbook.rowHeightsBySheet[sheet], workbook.colWidthsBySheet[sheet],
+        { data: workbook.sheetsData[sheet], mergedRanges: workbook.mergedRangesBySheet[sheet] },
+      );
+    }
+    if (workbook.tablesBySheet) this._paintImportedTables(workbook, workbook.tablesBySheet);
+    let outlineIndex = 0;
+    workbook.outlineGroupsBySheet = Object.fromEntries(workbook.sheets.map(sheet => [sheet,
+      engineRowOutlineGroups(outlineRows[sheet]).map(group => ({ id: `outline-import-${++outlineIndex}`, ...group }))]));
+    // Sổ đã đủ: không để lại sổ đăng ký vùng thiếu nào cho lưới.
+    workbook.engineLoadedRanges = null;
+    workbook.engineMaterializedSheets = null;
+    workbook.engineFirstWindowStaleCells = [];
+    if (!this._commitWorkbook(workbook, 0, "loadFromEngine")) throw new Error("Không dựng được sổ làm việc từ dữ liệu engine.");
+    const release = globalUnoBridge?.desktopApi?.sheet_engine_release;
+    if (typeof release === "function") Promise.resolve(release(String(openId || ""))).catch(() => {});
+    return true;
+  }
+
+  /**
+   * Phần không phải ô (trang in, chia khung, kịch bản, định dạng có điều kiện) đến dưới dạng FODS chỉ có bảng rỗng,
+   * đọc bằng chính `parseFods` để hai đường mở cho cùng một mô hình.
+   */
+  _mergeEngineHead(workbook, head) {
+    if (!head?.fods) return;
+    const parsed = this.parseFods(head.fods);
+    for (const key of ["pageSetupBySheet", "splitPanesBySheet", "scenariosBySheet", "conditionalFormattingBySheet", "dataValidationsBySheet",
+      "autoFilterBySheet", "tablesBySheet"]) {
+      if (parsed[key] !== undefined) workbook[key] = parsed[key];
+    }
+    workbook.pageBreaksBySheet = Object.fromEntries(workbook.sheets.map(name => {
+      const breaks = head.pageBreaks?.[name] || {};
+      return [name, { rows: [...(breaks.rows || [])], cols: (breaks.cols || []).map(column => this._columnName(column)) }];
+    }));
+  }
+
+  /** Gọi API cửa sổ của S3-1 qua cầu pywebview (hoặc hàm tiêm khi test). */
+  async _sheetEngineWindow(openId, sheet, r0, r1) {
+    if (typeof this.options?.sheetEngineWindow === "function") {
+      return await this.options.sheetEngineWindow(openId, sheet, r0, r1);
+    }
+    const api = globalUnoBridge?.desktopApi;
+    if (!api || typeof api.sheet_engine_window !== "function") {
+      return { ok: false, error: "Dịch vụ nạp dữ liệu theo cửa sổ chưa sẵn sàng." };
+    }
+    return await api.sheet_engine_window(String(openId || ""), String(sheet), Number(r0), Number(r1));
+  }
+
+  /** Fallback FODS khi map engine thất bại (API S3-2 trong main.py). */
+  async _sheetEngineFallback(openId) {
+    if (typeof this.options?.sheetEngineFallback === "function") {
+      return await this.options.sheetEngineFallback(openId);
+    }
+    const api = globalUnoBridge?.desktopApi;
+    if (!api || typeof api.sheet_engine_fallback !== "function") {
+      return { status: "error", message: "Không có dữ liệu dự phòng cho lần mở qua engine." };
+    }
+    return await api.sheet_engine_fallback(String(openId || ""));
+  }
+
+  /**
+   * S3-2 móc 2 (§2/§5.4): bảo đảm hàng [r0,r1] của sheet đã có trong model.
+   * Chỉ nạp phần còn thiếu theo sổ đăng ký, theo khối 200 hàng; trùng lặp
+   * đang bay được gộp. Điền xong vẽ lại đúng vùng đang hiển thị. Trả true
+   * khi vùng yêu cầu đã đủ dữ liệu (hoặc không phải phiên engine).
+   */
+  async ensureEngineWindow(sheet, r0, r1) {
+    if (!this._enginePayload || !this._engineOpenId || !this.grid) return false;
+    const sheetName = String(sheet || this.grid.activeSheet || "");
+    if (!sheetName || !this.grid.sheets?.includes(sheetName)) return false;
+    const registry = this._engineLoadedRanges || this.grid.__vnoEngineLoadedRanges;
+    if (!(registry instanceof Map)) return false;
+    this._engineLoadedRanges = registry;
+    const bounds = this.grid.contentBoundsBySheet?.[sheetName] || {};
+    const maxRow = Math.max(1, Number(this.grid.rowCount) || 1, Number(bounds.lastRow) || 0);
+    const start = Math.max(1, Math.min(maxRow, Math.trunc(Number(r0) || 1)));
+    const end = Math.max(start, Math.min(maxRow, Math.trunc(Number(r1) || start)));
+    if (engineRangeIsLoaded(registry, sheetName, start, end)) return true;
+
+    const missing = engineMissingRanges(registry, sheetName, start, end);
+    const chunks = [];
+    for (const [a, b] of missing) {
+      let chunkStart = Math.floor((a - 1) / 200) * 200 + 1;
+      while (chunkStart <= b && chunks.length < 5) {
+        chunks.push([chunkStart, Math.min(chunkStart + 199, maxRow)]);
+        chunkStart += 200;
+      }
+      if (chunks.length >= 5) break;
+    }
+    let allOk = true;
+    for (const [chunkStart, chunkEnd] of chunks) {
+      if (engineRangeIsLoaded(registry, sheetName, chunkStart, chunkEnd)) continue;
+      const key = `${sheetName}:${chunkStart}:${chunkEnd}`;
+      let pending = this._engineWindowInFlight.get(key);
+      if (!pending) {
+        pending = (async () => {
+          const result = await this._sheetEngineWindow(this._engineOpenId, sheetName, chunkStart, chunkEnd);
+          if (!result || result.ok !== true) {
+            throw new Error(result?.error || "Không nạp được cửa sổ dữ liệu.");
+          }
+          const applied = applyEngineWindow(this.grid, sheetName, result, this, {
+            payload: this._enginePayload,
+            numberFormatFromExcelCode,
+          });
+          for (const coord of applied.staleCells || []) this.grid.__vnoEngineStaleCells?.add(coord);
+          const lastRow = Number(bounds.lastRow) || 0;
+          if (lastRow > 0 && engineRangeIsLoaded(registry, sheetName, 1, lastRow)) {
+            this._engineMaterializedSheets?.add(sheetName);
+          }
+          return applied;
+        })();
+        this._engineWindowInFlight.set(key, pending);
+        pending.catch(() => {}).finally(() => {
+          if (this._engineWindowInFlight.get(key) === pending) this._engineWindowInFlight.delete(key);
+        });
+      }
+      try {
+        await pending;
+      } catch (error) {
+        allOk = false;
+        console.warn("[SheetAdapter] Không nạp được cửa sổ engine:", error);
+        this.shell?.setStatus?.("Không nạp được vùng dữ liệu tiếp theo. Hãy thử cuộn lại hoặc mở lại tệp.");
+      }
+    }
+    if (sheetName === this.grid.activeSheet) {
+      this.grid._invalidateRowTopsCache?.();
+      this.grid._renderVirtualRows?.(this.grid.currentStartRow || start, this.grid.currentEndRow || end);
+      this.grid._updateRangeSelectionVisuals?.();
+      this.grid.updateStatus?.();
+    }
+    return allOk && engineRangeIsLoaded(registry, sheetName, start, end);
+  }
+
   _snapshotGridForOpen() {
     return new Map(Object.keys(this.grid || {}).map(key => [key, this.grid[key]]));
   }
@@ -6167,6 +6458,7 @@ ${pristineXlsxMarker}${docPropsMarker}
       if (!snapshot.has(key)) delete this.grid[key];
     }
     for (const [key, value] of snapshot) this.grid[key] = value;
+    this.grid.resetFormulaState?.();
     try {
       this.grid._renderSheetTabs?.();
       if (this.grid.activeSheet) this.grid.switchSheet?.(this.grid.activeSheet, { skipSave: true });
@@ -6229,6 +6521,8 @@ ${pristineXlsxMarker}${docPropsMarker}
       this.grid.printAreaBySheet[sheetName] = workbook.printAreaBySheet[sheetName] || null;
       this.grid.pageSetupBySheet[sheetName] = workbook.pageSetupBySheet[sheetName];
     }
+    // Sổ khác hẳn: đồ thị phụ thuộc và bộ đệm vùng của sổ trước mà còn thì sửa ô đầu tiên không tính lại công thức.
+    this.grid.resetFormulaState?.();
     this.grid.conditionalFormattingBySheet = {};
     this.grid.dataValidationsBySheet = {};
     this.grid.pivotTablesBySheet = {};
@@ -6309,6 +6603,28 @@ ${pristineXlsxMarker}${docPropsMarker}
         this.grid.sheetStates[sheetName].filterRange = autoFilterRef;
       }
     }
+    this.grid.forgetCellMoves?.();
+    this.grid.knownHiddenRowsBySheet = Object.fromEntries(workbook.sheets.map(name => [name, new Set(this.grid.userHiddenRowsBySheet[name])]));
+    // S3-2 móc 1 (§2): biên cuộn + sổ đăng ký vùng đã nạp của đường engine.
+    // Đặt trước switchSheet để lưới biết vùng nào đã có dữ liệu ngay lần vẽ đầu;
+    // workbook FODS/payload không mang các trường này nên trạng thái engine cũ
+    // bị xóa sạch (cờ tắt = hành vi như cũ).
+    this.grid.contentBoundsBySheet = workbook.contentBoundsBySheet || {};
+    this.grid.__vnoEngineLoadedRanges = workbook.engineLoadedRanges || null;
+    this.grid.__vnoEngineMaterializedSheets = workbook.engineMaterializedSheets || null;
+    this.grid.__vnoEngineDefaultRowHeights = workbook.engineDefaultRowHeights || null;
+    this.grid.__vnoEnginePayload = workbook.enginePayload || null;
+    this.grid.__vnoEngineStaleCells = new Set(workbook.engineFirstWindowStaleCells || []);
+    if (!workbook.enginePayload) {
+      this._enginePayload = null;
+      this._engineOpenId = null;
+      this._engineLoadedRanges = null;
+      this._engineMaterializedSheets = null;
+      this._engineWindowInFlight.clear();
+    }
+    if (typeof this.grid.ensureEngineWindow !== "function") {
+      this.grid.ensureEngineWindow = (sheet, r0, r1) => this.ensureEngineWindow(sheet, r0, r1);
+    }
     // switchSheet bước 1 ghi trạng thái SỐNG của grid (isFilterActive=false lúc mới mở) đè lên sheetStates
     // của sheet đang active — đo vòng 8: sheet cuối của lan01/lan11 mất AutoFilter vì grid vừa tạo sheet đó.
     // Mọi trạng thái đã được nạp từ workbook ở trên nên bỏ qua bước lưu này (skipSave: true).
@@ -6350,7 +6666,10 @@ ${pristineXlsxMarker}${docPropsMarker}
         if (m) _maxRowInFile = Math.max(_maxRowInFile, Number(m[2]));
       }
     }
-    this.grid.rowCount = Math.max(200, _maxRowInFile + 50);
+    // S3-2 móc 1: model nạp một phần mang rowCountHint từ contentBounds để
+    // cuộn không cụt ở cuối cửa sổ đầu; model đầy đủ không có hint thì giữ
+    // nguyên công thức cũ.
+    this.grid.rowCount = Math.max(200, Number(workbook.rowCountHint) || 0, _maxRowInFile + 50);
     // Bộ đệm vị trí hàng nằm ở grid (adapter không có hàm này — lời gọi cũ là no-op).
     this.grid._invalidateRowTopsCache?.(null);
     // LibreOffice recalculates add-in functions it does not have (e.g. the Vietnamese
@@ -6615,6 +6934,9 @@ ${pristineXlsxMarker}${docPropsMarker}
     this.externalLinkCells = 0;
     this.sourceFileName = "BangTinh";
     this.sourceFilePath = "";
+    this._engineSaveEnabled = false;
+    this._engineSaveBaseline = null;
+    this._sourceXf = null;
     this.isDirty = false;
     this.documentProperties = normalizeDocumentProperties();
     this.isFinal = false;
@@ -6693,6 +7015,100 @@ ${pristineXlsxMarker}${docPropsMarker}
     return this.grid?.sheets?.length || (this.grid?.sheetsData ? Object.keys(this.grid.sheetsData).length : 1);
   }
 
+  /** Công thức của lưới → công thức ghi trong XLSX (tiền tố _xlfn, Table[Cột]); "" khi không đổi được. */
+  formulaForXlsxFile(formula, sheetName, coordinate) {
+    const text = String(formula || "");
+    if (!text.startsWith("=") || this._isExternalOdfFormula(this._formulaToOdf(text)) || /\[[^\]]*\][^!]*!/.test(text)) return "";
+    const source = this.grid.hasStructuredReference?.(text)
+      ? this.grid.structuredFileFormula(text, sheetName, coordinate)
+      : text;
+    return mapOoxmlFunctionPrefixes(String(source || "").replace(/^=/, ""), { write: true });
+  }
+
+  /**
+   * W3: thử lưu chỉ các ô đã đổi qua ooxml-engine. Trả null khi phải lưu bằng LibreOffice như cũ
+   * (cờ tắt, thay đổi ngoài phạm vi, engine từ chối, tệp trên đĩa đã đổi…).
+   */
+  async _trySaveThroughEngine() {
+    if (!this._engineSaveEnabled || !this._engineSaveBaseline) return null;
+    const api = globalUnoBridge?.desktopApi;
+    if (typeof api?.save_sheet_cells_in_place !== "function") return null;
+    try {
+      const built = buildSaveDelta(this, this._engineSaveBaseline);
+      this._engineSaveReason = built.ok ? "" : built.reason;
+      if (!built.ok) return null;
+      const result = await api.save_sheet_cells_in_place(built.delta, this.sourceFilePath);
+      if (result?.status === "ok") return { ...result, styled: built.styled };
+      this._engineSaveReason = result?.reason || result?.status || "unknown";
+    } catch (error) {
+      this._engineSaveReason = "error";
+      console.warn("[SheetAdapter] Lưu qua engine không thành công, chuyển sang LibreOffice:", error);
+    }
+    return null;
+  }
+
+  /** Chụp trạng thái để lưu qua engine; phải gọi TRƯỚC khi chờ ghi tệp, để ô sửa trong lúc chờ vẫn là thay đổi. */
+  _captureEngineSaveBaseline(options) {
+    if (!this._engineSaveEnabled) return null;
+    try {
+      return captureSaveBaseline(this, options);
+    } catch (error) {
+      console.warn("[SheetAdapter] Không chụp được trạng thái để lưu qua engine:", error);
+      return null;
+    }
+  }
+
+  _installEngineSaveBaseline(baseline, throughEngine = false) {
+    if (baseline) {
+      baseline.path = this.sourceFilePath || null;
+      // Tệp do LibreOffice ghi lại có thể đánh số định dạng khác với các ô trong lưới.
+      baseline.fromDisk = throughEngine && this._engineSaveBaseline?.fromDisk !== false;
+    }
+    this._engineSaveBaseline = baseline;
+  }
+
+  /**
+   * `origXf` của ô là chỉ số định dạng trong tệp LÚC MỞ. LibreOffice đánh số lại định dạng mỗi lần lưu, nên từ đó phải
+   * đổi qua `_sourceXf` (chỉ số lúc mở → chỉ số trong tệp đang nằm trên đĩa) trước khi ghi `vno:xf`; nếu không, lần lưu
+   * sau sẽ lấy nhầm định dạng của ô khác. Định dạng không có trong bảng thì ghi theo những gì lưới đang hiện.
+   */
+  _trackSavedFormats(sourceXf) {
+    if (sourceXf === "same") return;
+    const written = new Map(Object.entries(sourceXf || {}).map(([from, to]) => [Number(from), Number(to)]));
+    this._sourceXf = this._sourceXf
+      ? new Map([...this._sourceXf].filter(([, disk]) => written.has(disk)).map(([opened, disk]) => [opened, written.get(disk)]))
+      : written;
+  }
+
+  /** Cho phép lưu biết trang nào đã dời ô và hàng ẩn nào lưới đã biết, để không đặt lại nội dung tệp gốc vào chỗ cũ. */
+  _sourceTrackingAttrs(sheetName) {
+    const moves = this.grid.cellMovesBySheet?.[sheetName] || [];
+    const known = this.grid.knownHiddenRowsBySheet?.[sheetName];
+    const spans = [];
+    for (const row of [...(known || [])].sort((a, b) => a - b)) {
+      const last = spans[spans.length - 1];
+      if (last && last[1] === row - 1) last[1] = row; else spans.push([row, row]);
+    }
+    return `${moves.length ? ` vno:moved="${this._escapeXml(moves.join(" "))}"` : ""}${spans.length ? ` vno:known-hidden-rows="${spans.map(([a, b]) => a === b ? a : `${a}-${b}`).join(" ")}"` : ""}`;
+  }
+
+  /** Trạng thái dời ô và hàng ẩn tại lúc ghi; áp dụng khi lưu xong vì tệp vừa ghi trở thành tệp gốc của lần sau. */
+  _captureSourceTracking() {
+    const grid = this.grid || {};
+    return {
+      moves: Object.fromEntries(Object.entries(grid.cellMovesBySheet || {}).map(([sheet, moves]) => [sheet, moves.length])),
+      hidden: Object.fromEntries((grid.sheets || []).map(name => [name, new Set([
+        ...(grid.userHiddenRowsBySheet?.[name] || []), ...(name === grid.activeSheet ? grid.hiddenRows || [] : grid.sheetStates?.[name]?.hiddenRows || []),
+      ])])),
+    };
+  }
+
+  _adoptSourceTracking(tracking) {
+    if (!this.grid) return;
+    this.grid.forgetCellMoves?.(tracking.moves);
+    this.grid.knownHiddenRowsBySheet = tracking.hidden;
+  }
+
   /**
    * Lưu bảng tính:
    * - Nếu bảng tính đã có đường dẫn gốc (sourceFilePath): Ctrl+S / Lưu lưu thẳng vào tệp đó,
@@ -6708,10 +7124,14 @@ ${pristineXlsxMarker}${docPropsMarker}
       return await this.saveAs();
     }
 
-    const fodsContent = this.serializeToFods();
-    const result = await saveInPlaceCheckingExternalChange(
+    const savedState = this._captureEngineSaveBaseline();
+    const savedTracking = this._captureSourceTracking();
+    const engineResult = await this._trySaveThroughEngine();
+    const writtenState = engineResult ? savedState : this._captureEngineSaveBaseline();
+    const tracking = engineResult ? savedTracking : this._captureSourceTracking();
+    const result = engineResult || await saveInPlaceCheckingExternalChange(
       "sheet",
-      fodsContent,
+      this.serializeToFods(),
       this.sourceFilePath,
       this.sourceFilePath,
       () => this.saveAs()
@@ -6720,6 +7140,10 @@ ${pristineXlsxMarker}${docPropsMarker}
     if (result.status === "saved_copy") return true;
     if (result.status === "ok") {
       this.isDirty = false;
+      if (engineResult?.styled?.length && writtenState) adoptSavedFormats(this, writtenState, engineResult.styled, engineResult.styles);
+      if (!engineResult) this._trackSavedFormats(result.sourceXf);
+      this._installEngineSaveBaseline(writtenState, Boolean(engineResult));
+      this._adoptSourceTracking(tracking);
       const savedPath = result.path || this.sourceFilePath;
       if (savedPath) {
         const savedFileName = savedPath.split(/[/\\]/).pop();
@@ -6751,6 +7175,8 @@ ${pristineXlsxMarker}${docPropsMarker}
     if (this.grid?.calculationMode === "manual" && this.grid?.calculateBeforeSave !== false) {
       this.grid?.recalculateAll?.();
     }
+    const writtenState = this._captureEngineSaveBaseline();
+    const tracking = this._captureSourceTracking();
     const fodsContent = this.serializeToFods();
     const currentName = this.sourceFileName || "BangTinh";
     const originalSuggestedName = this.sourceFilePath
@@ -6783,6 +7209,9 @@ ${pristineXlsxMarker}${docPropsMarker}
       this.isDirty = false;
       if (savedPath) {
         this.sourceFilePath = savedPath;
+        this._trackSavedFormats(result.sourceXf);
+        this._installEngineSaveBaseline(writtenState);
+        this._adoptSourceTracking(tracking);
         const savedFileName = savedPath.split(/[/\\]/).pop();
         if (savedFileName) {
           this.sourceFileName = savedFileName.replace(/\.[^/.]+$/, "");
@@ -6915,10 +7344,35 @@ ${pristineXlsxMarker}${docPropsMarker}
         gridSnapshot: this._snapshotGridForOpen(),
         sourceFileName: this.sourceFileName,
         sourceFilePath: this.sourceFilePath,
-        isDirty: this.isDirty
+        isDirty: this.isDirty,
+        engineSaveEnabled: this._engineSaveEnabled,
+        engineSaveBaseline: this._engineSaveBaseline,
+        sourceXf: this._sourceXf
       };
 
-      if (result.sheetPayload) {
+      if (result.enginePayload) {
+        openId = result.openId || result.enginePayload.openId || openId;
+        try {
+          this.shell?.setStatus?.("Đang dựng mô hình bảng tính và chuẩn bị lưới…");
+          const loaded = await this.loadFromEngineFully(result);
+          if (!loaded) throw new Error("Không dựng được sổ làm việc từ dữ liệu engine.");
+        } catch {
+          // S3-2: map engine lỗi thì không có FODS giữ sẵn như đường payload;
+          // xin Python mở lại cùng tệp bằng đường FODS (đóng phiên engine).
+          reportOpenIssue("SheetOpenEngineError", "Engine payload mapping failed; requesting the FODS fallback open.");
+          this.shell?.setStatus?.("Đang tải dữ liệu bảng tính dự phòng…");
+          const fallback = await this._sheetEngineFallback(openId);
+          if (fallback?.status !== "ok") throw new Error("Không lấy được bản dự phòng của bảng tính.");
+          openId = fallback.openId || openId;
+          const loaded = fallback.sheetPayload
+            ? await this.loadFromPayload(fallback.sheetPayload, fallback.ooxmlWorkbookXml || result.ooxmlWorkbookXml)
+            : (typeof fallback.content === "string"
+              && this.loadFromFods(fallback.content, fallback.ooxmlWorkbookXml || result.ooxmlWorkbookXml));
+          if (!loaded) throw new Error("Không dựng được sổ làm việc từ bản dự phòng.");
+          const { enginePayload: _droppedEnginePayload, ...restResult } = result;
+          result = { ...restResult, ...fallback };
+        }
+      } else if (result.sheetPayload) {
         openId = result.openId || openId;
         try {
           this.shell?.setStatus?.("Đang dựng mô hình bảng tính và chuẩn bị lưới…");
@@ -6948,6 +7402,7 @@ ${pristineXlsxMarker}${docPropsMarker}
 
       this.sourceFileName = (result.fileName || "BangTinh").replace(/\.[^/.]+$/, "");
       this.sourceFilePath = result.sourcePath || "";
+      this._sourceXf = null;
       this.isDirty = false;
       if (result.ooxmlCorePropertiesXml || result.ooxmlAppPropertiesXml || result.ooxmlCustomPropertiesXml) {
         const core = parseCorePropertiesXml(result.ooxmlCorePropertiesXml);
@@ -6996,6 +7451,9 @@ ${pristineXlsxMarker}${docPropsMarker}
           dismissible: !this.isFinal
         });
       }
+      // Chụp trước khi áp các ô người dùng đã sửa trong bản xem nhanh: chúng là thay đổi, không phải nội dung tệp.
+      this._engineSaveEnabled = result.engineSave === true;
+      this._engineSaveBaseline = this._captureEngineSaveBaseline();
       const quickView = typeof window !== "undefined" ? window.__vnoSheetQuickViewController : null;
       quickView?.applyPendingEditsToGrid?.(this.grid);
       if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("vno:sheet-full-model-ready"));
@@ -7010,6 +7468,9 @@ ${pristineXlsxMarker}${docPropsMarker}
         this.sourceFileName = previous.sourceFileName;
         this.sourceFilePath = previous.sourceFilePath;
         this.isDirty = previous.isDirty;
+        this._sourceXf = previous.sourceXf;
+        this._engineSaveEnabled = previous.engineSaveEnabled;
+        this._engineSaveBaseline = previous.engineSaveBaseline;
       }
       reportOpenIssue("SheetOpenError", "Workbook opening failed; the previously open workbook was preserved.");
       if (typeof window !== "undefined") window.__vnoSheetOpenStartedAt = null;

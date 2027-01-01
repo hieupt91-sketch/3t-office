@@ -179,6 +179,22 @@ export async function runSheetFormatCellsTests() {
     }
   });
 
+  test("Tăng/giảm số thập phân sửa cả mã định dạng mang từ tệp Excel", () => {
+    const cases = [["#,##0.00", 1, "#,##0.000"], ["#,##0.00", -1, "#,##0.0"], ["0", 1, "0.0"], ["0.0%", -1, "0%"],
+      ['#,##0 "đ";[Red]-#,##0 "đ"', 1, '#,##0.0 "đ";[Red]-#,##0.0 "đ"']];
+    for (const [code, step, expected] of cases) {
+      const grid = new SheetGridController(mockContainer());
+      grid.setCellValue("A", 1, 1234.5);
+      grid.selectedCoord = { c: "A", r: 1 };
+      grid.selectionRange = { start: { c: "A", r: 1 }, end: { c: "A", r: 1 } };
+      const decimals = NumberFormatter.formatCodeDecimals(code);
+      grid.cellsData.get("A1").style = { numberFormat: { category: code.includes("%") ? "percentage" : "number", decimals, useThousands: code.includes(","), excelCode: code } };
+      assert(grid.adjustDecimalPlaces(step), `${code} phải đổi được số thập phân`);
+      const actual = grid.cellsData.get("A1").style.numberFormat;
+      assert(actual.excelCode === expected && actual.decimals === decimals + step, `${code} bước ${step}: nhận ${JSON.stringify(actual)}, chờ ${expected}`);
+    }
+  });
+
   test("Number category and Comma Style button keep separate Excel defaults", () => {
     const grid = new SheetGridController(mockContainer());
     grid.setCellValue("A", 1, 1234.5);

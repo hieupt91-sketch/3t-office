@@ -44,8 +44,8 @@ public final class SheetPatcher {
     /// Vùng cần xóa nội dung (áp SAU mọi lần ghi, như delta của `xlsx.save`). Ô vẫn giữ định dạng.
     private var clearedRanges: [CellRange] = []
     private var committed = false
-    /// Số hàng tối đa đường vá chịu đọc để xóa; vượt thì từ chối (đường DOM xử lý vùng quá lớn).
-    public static let maxClearRows = 5000
+    /// Số hàng dựng DOM cùng lúc khi chỉ xóa: xóa cả trăm nghìn hàng vẫn chỉ giữ một lượt này trong RAM.
+    static let clearBatchRows = 256
 
     init(workbook: Workbook, part: PartName) throws {
         self.workbook = workbook
@@ -76,7 +76,7 @@ public final class SheetPatcher {
     public func setFormula(_ formula: String, cachedValue: CellValue = .empty, at ref: CellReference) throws {
         guard !committed else { throw SheetPatchError.alreadyCommitted }
         if case .string(let s) = cachedValue, s.count > 32_767 { throw SpreadsheetError.stringTooLong(s.count) }
-        let text = formula.hasPrefix("=") ? String(formula.dropFirst()) : formula
+        let text = FormulaRewriter.fileText(of: formula)
         edits[ref, default: CellEdit()].content = .formula(text, cached: cachedValue)
     }
 
@@ -129,19 +129,23 @@ public final class SheetPatcher {
         for range in clearedRanges {
             var index = reader.lowerBound(range.start.row)
             while index < reader.rowCount, reader.rowNumbers[index] <= range.end.row {
-                clearRows.insert(reader.rowNumbers[index])
-                if clearRows.count > SheetPatcher.maxClearRows {
-                    throw SheetPatchError.unsupported("vùng xóa chạm quá \(SheetPatcher.maxClearRows) hàng")
-                }
+                clearRows.insert(index)
                 index += 1
             }
         }
+        let byRow = Dictionary(grouping: edits.keys, by: \.row)
+        // Hàng cuối đi đường thường khi có hàng mới nối sau nó; hàng vừa ghi vừa xóa cũng vậy.
+        let lastRow = reader.rowCount > 0 ? reader.rowNumbers[reader.rowCount - 1] : 0
+        let appendsRows = byRow.keys.contains { $0 > lastRow }
+        let clearOnly = clearRows.filter { index in
+            byRow[reader.rowNumbers[index]] == nil && !(appendsRows && index == reader.rowCount - 1)
+        }.sorted()
+        let cleared = try clearedSegments(clearOnly)
 
         // Giai đoạn 1: dựng DOM nhỏ cho từng hàng bị đụng và kiểm mọi điều kiện, CHƯA sửa gì.
         var patches: [RowPatch] = []
         var appended: [Int] = [] // hàng mới lớn hơn mọi hàng hiện có
-        let byRow = Dictionary(grouping: edits.keys, by: \.row)
-        for r in Set(byRow.keys).union(clearRows).sorted() {
+        for r in byRow.keys.sorted() {
             let index = reader.lowerBound(r)
             if index < reader.rowCount, reader.rowNumbers[index] == r {
                 patches.append(try existingRowPatch(index: index))
@@ -170,35 +174,17 @@ public final class SheetPatcher {
         }
         // Công thức hiện có trong ô đích: chia sẻ/mảng/bảng dữ liệu cần hiểu cả nhóm ⇒ từ chối; công thức thường
         // thì bị ghi đè (nếu có ghi nội dung) và phải hủy calcChain như đường DOM.
-        var dropsOrAddsFormula = false
+        var dropsOrAddsFormula = cleared.droppedFormula
         for patch in patches {
             for (_, row) in patch.rows {
-                for c in row.children(NS.s, "c") {
-                    guard let ref = c.attribute("r").flatMap(CellReference.init) else {
-                        throw SheetPatchError.unsupported("ô không ghi địa chỉ")
-                    }
-                    let cleared = isCleared(ref)
-                    guard edits[ref] != nil || cleared, let f = c.firstChild(NS.s, "f") else { continue }
-                    if let type = f.attribute("t"), type != "normal" {
-                        // Ô CON của nhóm công thức chia sẻ (`<f t="shared" si="N"/>`, không `ref`, không chữ): ghi đè hoặc xóa
-                        // nó chỉ cần bỏ `<f>` của chính ô đó — ô chủ và các ô con khác không đổi, Excel vẫn đọc nhóm bình
-                        // thường (kết quả ô giống đường DOM, vốn bung cả nhóm thành công thức thường). Ô CHỦ (có `ref`/chữ)
-                        // cần chọn ô chủ mới và dịch lại công thức ⇒ để đường DOM.
-                        let isSharedChild = type == "shared" && f.attribute("ref") == nil
-                            && f.textContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        guard isSharedChild else {
-                            throw SheetPatchError.unsupported("ô \(ref.a1) thuộc công thức \(type)")
-                        }
-                    }
-                    if cleared || edits[ref]?.content != nil { dropsOrAddsFormula = true }
-                }
+                if try checkFormulas(in: row) { dropsOrAddsFormula = true }
             }
         }
         for edit in edits.values {
             if case .formula = edit.content { dropsOrAddsFormula = true }
         }
         let head = try patchedHead()
-        var didClear = false
+        var didClear = cleared.didClear
 
         // Giai đoạn 2: ghi giá trị bằng các hàm dùng chung với Worksheet.
         for patch in patches {
@@ -221,18 +207,7 @@ public final class SheetPatcher {
                     }
                 }
                 // Xóa sau khi ghi (cùng thứ tự với đường DOM): ô trong vùng xóa mất giá trị và công thức, giữ định dạng.
-                if !clearedRanges.isEmpty {
-                    for c in row.children(NS.s, "c") {
-                        guard let ref = c.attribute("r").flatMap(CellReference.init), isCleared(ref) else { continue }
-                        try Worksheet.write(.empty, formula: nil, into: c, workbook: workbook, q: q)
-                        let style = c.attribute("s")
-                        if (style == nil || style == "0") && c.elements.isEmpty
-                            && c.attributes.allSatisfy({ $0.name == "r" || $0.name == "s" }) {
-                            c.removeFromParent()
-                        }
-                        didClear = true
-                    }
-                }
+                if try clearCells(in: row, q: q) { didClear = true }
             }
         }
 
@@ -241,10 +216,11 @@ public final class SheetPatcher {
         out.append(slice(0..<reader.rootOpenEnd))
         out.append(head)
         var cursor = reader.sheetDataOpenStart
-        for patch in patches.sorted(by: { ($0.bytes.lowerBound, $0.bytes.isEmpty ? 0 : 1) < ($1.bytes.lowerBound, $1.bytes.isEmpty ? 0 : 1) }) {
-            out.append(slice(cursor..<patch.bytes.lowerBound))
-            out.append(XElement.serializedFragment(patch.sheetData.children))
-            cursor = patch.bytes.upperBound
+        let segments = cleared.segments + patches.map { ($0.bytes, XElement.serializedFragment($0.sheetData.children)) }
+        for (bytes, data) in segments.sorted(by: { ($0.bytes.lowerBound, $0.bytes.isEmpty ? 0 : 1) < ($1.bytes.lowerBound, $1.bytes.isEmpty ? 0 : 1) }) {
+            out.append(slice(cursor..<bytes.lowerBound))
+            out.append(data)
+            cursor = bytes.upperBound
         }
         out.append(slice(cursor..<reader.data.count))
 
@@ -255,6 +231,84 @@ public final class SheetPatcher {
     }
 
     // MARK: Nội bộ
+
+    private typealias Segment = (bytes: Range<Int>, data: Data)
+
+    /// Kiểm công thức hiện có trong các ô đích của hàng. Trả true nếu có công thức bị bỏ; ném `unsupported` nếu ô thuộc
+    /// nhóm công thức mà đường vá không hiểu.
+    private func checkFormulas(in row: XElement) throws -> Bool {
+        var dropped = false
+        for c in row.children(NS.s, "c") {
+            guard let ref = c.attribute("r").flatMap(CellReference.init) else {
+                throw SheetPatchError.unsupported("ô không ghi địa chỉ")
+            }
+            let cleared = isCleared(ref)
+            guard edits[ref] != nil || cleared, let f = c.firstChild(NS.s, "f") else { continue }
+            if let type = f.attribute("t"), type != "normal" {
+                // Ô CON của nhóm công thức chia sẻ (`<f t="shared" si="N"/>`, không `ref`, không chữ): ghi đè hoặc xóa
+                // nó chỉ cần bỏ `<f>` của chính ô đó — ô chủ và các ô con khác không đổi, Excel vẫn đọc nhóm bình
+                // thường (kết quả ô giống đường DOM, vốn bung cả nhóm thành công thức thường). Ô CHỦ (có `ref`/chữ)
+                // cần chọn ô chủ mới và dịch lại công thức ⇒ để đường DOM.
+                let isSharedChild = type == "shared" && f.attribute("ref") == nil
+                    && f.textContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard isSharedChild else {
+                    throw SheetPatchError.unsupported("ô \(ref.a1) thuộc công thức \(type)")
+                }
+            }
+            if cleared || edits[ref]?.content != nil { dropped = true }
+        }
+        return dropped
+    }
+
+    /// Xóa nội dung các ô của hàng nằm trong vùng xóa: mất giá trị và công thức, giữ định dạng. Trả true nếu có ô bị chạm.
+    private func clearCells(in row: XElement, q: (String) -> String) throws -> Bool {
+        guard !clearedRanges.isEmpty else { return false }
+        var touched = false
+        for c in row.children(NS.s, "c") {
+            guard let ref = c.attribute("r").flatMap(CellReference.init), isCleared(ref) else { continue }
+            try Worksheet.write(.empty, formula: nil, into: c, workbook: workbook, q: q)
+            let style = c.attribute("s")
+            if (style == nil || style == "0") && c.elements.isEmpty
+                && c.attributes.allSatisfy({ $0.name == "r" || $0.name == "s" }) {
+                c.removeFromParent()
+            }
+            touched = true
+        }
+        return touched
+    }
+
+    /// Xử lý các hàng CHỈ bị xóa (chỉ số hàng hiện có, tăng dần) theo từng lượt nhỏ: dựng DOM, kiểm, xóa, rồi chỉ giữ byte kết
+    /// quả. Không đụng gì tới gói nên ném `unsupported` giữa chừng vẫn an toàn. Lượt không có ô nào bị chạm giữ byte gốc.
+    private func clearedSegments(_ indices: [Int]) throws -> (segments: [Segment], didClear: Bool, droppedFormula: Bool) {
+        var result: (segments: [Segment], didClear: Bool, droppedFormula: Bool) = ([], false, false)
+        var i = 0
+        while i < indices.count {
+            var run = indices[i]..<(indices[i] + 1)
+            i += 1
+            while i < indices.count, indices[i] == run.upperBound, run.count < SheetPatcher.clearBatchRows {
+                run = run.lowerBound..<(run.upperBound + 1)
+                i += 1
+            }
+            let bytes = reader.byteRange(of: run)
+            let mini = try miniDocument(bytes: bytes)
+            let rows = mini.sheetData.elements
+            guard rows.count == run.count, rows.allSatisfy({ $0.is(NS.s, "row") && $0.attribute("r") != nil }) else {
+                throw SheetPatchError.unsupported("hàng \(reader.rowNumbers[run.lowerBound]) có cấu trúc lạ")
+            }
+            let root = mini.document.root
+            let q: (String) -> String = { root.qualifiedName($0, in: NS.s).name }
+            var touched = false
+            for row in rows {
+                if try checkFormulas(in: row) { result.droppedFormula = true }
+                if try clearCells(in: row, q: q) { touched = true }
+            }
+            if touched {
+                result.segments.append((bytes, XElement.serializedFragment(mini.sheetData.children)))
+                result.didClear = true
+            }
+        }
+        return result
+    }
 
     private struct RowPatch {
         let index: Int? // chỉ số hàng hiện có trong chỉ mục (nil = chỉ gồm hàng mới)

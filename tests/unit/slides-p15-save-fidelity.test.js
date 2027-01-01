@@ -60,9 +60,9 @@ export async function runSlidesP15SaveFidelityTests() {
     assert(/36pt/.test(indents) && /72pt/.test(indents), `kiểu đoạn phải mang lề 36pt và 72pt: ${indents}`);
   });
 
-  await test("L1 Đoạn ngoài danh sách giữ nguyên; đoạn rỗng <text:p/> không nuốt danh sách theo sau", () => {
+  await test("L1 Đoạn ngoài danh sách giữ nguyên; đoạn rỗng <text:p/> thành dòng trống, không nuốt danh sách theo sau", () => {
     const html = newAdapter()._htmlFromOdfXml(`<text:p text:style-name="P51">Tieu de</text:p><text:p/><text:list text:style-name="L11"><text:list-item><text:p>A</text:p></text:list-item><text:list-item><text:p>B</text:p></text:list-item></text:list><text:p>Sau</text:p>`, maps());
-    assert(html === `<div style="text-align:center">Tieu de</div><ul><li>A</li><li>B</li></ul><div>Sau</div>`, `HTML: ${html}`);
+    assert(html === `<div style="text-align:center">Tieu de</div><div><br></div><ul><li>A</li><li>B</li></ul><div>Sau</div>`, `HTML: ${html}`);
   });
 
   await test("L2 Hiệu ứng xuất hiện Mờ dần của hình KHÔNG thành chuyển trang của slide", () => {

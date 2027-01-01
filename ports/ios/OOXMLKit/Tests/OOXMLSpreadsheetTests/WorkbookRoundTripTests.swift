@@ -245,11 +245,10 @@ final class WorkbookRoundTripTests: XCTestCase {
         try ws.setValue("mới", at: "C2")
         let saved = try wb.save()
         let xml = try RoundTrip.partString(saved, "xl/worksheets/sheet1.xml")
-        XCTAssertTrue(xml.contains("<x:row r=\"2\"><x:c r=\"C2\" t=\"s\"><x:v>0</x:v></x:c></x:row>"), xml)
+        XCTAssertTrue(xml.contains("<x:row r=\"2\"><x:c r=\"C2\" t=\"inlineStr\"><x:is><x:t>mới</x:t></x:is></x:c></x:row>"), xml)
         XCTAssertEqual(try Workbook(data: saved).worksheet(at: 0).value("C2"), .string("mới"))
         try RoundTrip.verify(original: original, saved: saved,
-                             allowedChanges: ["xl/worksheets/sheet1.xml", "xl/workbook.xml", "xl/sharedStrings.xml",
-                                              "xl/_rels/workbook.xml.rels", "[Content_Types].xml"], name: "xlsx-prefixed.xlsx")
+                             allowedChanges: ["xl/worksheets/sheet1.xml", "xl/workbook.xml"], name: "xlsx-prefixed.xlsx")
         let wbXML = try RoundTrip.partString(saved, "xl/workbook.xml")
         XCTAssertTrue(wbXML.contains("<x:calcPr fullCalcOnLoad=\"1\"/>"))
     }

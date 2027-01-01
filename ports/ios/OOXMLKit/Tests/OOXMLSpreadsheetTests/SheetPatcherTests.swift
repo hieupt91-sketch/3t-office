@@ -403,21 +403,59 @@ final class SheetPatcherTests: XCTestCase {
         XCTAssertFalse(try Workbook(data: try wb.save()).package.hasPart(PartName("/xl/calcChain.xml")), "xóa công thức hủy calcChain")
     }
 
-    func testClearRangeRejectsSharedFormulaAndOversizedRanges() throws {
+    func testClearRangeRejectsSharedFormulaMaster() throws {
         let part = PartName("/xl/worksheets/sheet1.xml")
-        var wb = try workbook(sheetXML: sheet("<row r=\"1\"><c r=\"A1\"><f t=\"shared\" ref=\"A1:A2\" si=\"0\">1+1</f><v>2</v></c></row><row r=\"2\"><c r=\"A2\"><f t=\"shared\" si=\"0\"/><v>2</v></c></row>"))
-        var before = try wb.package.data(of: part)
-        var patcher = try wb.patcher(forSheetAt: 0)
+        let wb = try workbook(sheetXML: sheet("<row r=\"1\"><c r=\"A1\"><f t=\"shared\" ref=\"A1:A2\" si=\"0\">1+1</f><v>2</v></c></row><row r=\"2\"><c r=\"A2\"><f t=\"shared\" si=\"0\"/><v>2</v></c></row>"))
+        let before = try wb.package.data(of: part)
+        let patcher = try wb.patcher(forSheetAt: 0)
         patcher.clear(range: CellRange("A1")!) // ô chủ
         assertUnsupported({ try patcher.commit() }, "xóa ô chủ của công thức chia sẻ")
         XCTAssertEqual(try wb.package.data(of: part), before, "từ chối thì gói chưa bị đổi")
+    }
 
-        let rows = (1...(SheetPatcher.maxClearRows + 1)).map { "<row r=\"\($0)\"><c r=\"A\($0)\"><v>\($0)</v></c></row>" }.joined()
-        wb = try workbook(sheetXML: sheet(rows))
-        before = try wb.package.data(of: part)
-        patcher = try wb.patcher(forSheetAt: 0)
-        patcher.clear(range: CellRange("A1:A1048576")!)
-        assertUnsupported({ try patcher.commit() }, "vùng xóa chạm quá nhiều hàng")
+    /// Xóa nhiều hàng hơn một lượt xử lý: kết quả giống đường DOM, kể cả hàng cách quãng, hàng vừa ghi vừa xóa, hàng mới nối cuối.
+    func testClearingManyRowsInBatchesMatchesDOM() throws {
+        let part = PartName("/xl/worksheets/sheet1.xml")
+        func row(_ r: Int, _ b: String) -> String {
+            "<row r=\"\(r)\"><c r=\"A\(r)\" s=\"\(r % 4)\"><v>\(r)</v></c><c r=\"B\(r)\">\(b)</c><c r=\"D\(r)\"><v>1</v></c></row>"
+        }
+        let count = SheetPatcher.clearBatchRows * 3 + 7
+        let numbers = (1...count).map { $0 > 300 ? $0 + 5 : $0 }
+        let xml = sheet(numbers.map { row($0, $0 % 3 == 0 ? "<f>A\($0)*2</f><v>0</v>" : "<v>2</v>") }.joined())
+        let last = numbers.last!
+        let range = CellRange("A4:B1048576")!
+        func describe(_ c: Cell) -> String { "\(c.reference.a1)|\(c.value)|\(c.formula ?? "-")|\(c.styleIndex)" }
+        for appends in [false, true] {
+            let wb = try workbook(sheetXML: xml)
+            let patcher = try wb.patcher(forSheetAt: 0)
+            let dom = try workbook(sheetXML: xml)
+            let ws = try dom.worksheet(at: 0)
+            var writes = ["A10": 5.0, "C400": 7.0, "D700": 8.0]
+            if appends { writes["A\(last + 2)"] = 9 }
+            for (ref, value) in writes {
+                try patcher.setValue(.number(value), at: ref)
+                try ws.setValue(value, at: ref)
+            }
+            patcher.clear(range: range)
+            for cell in ws.cells where range.contains(cell.reference) { try ws.clear(cell.reference.a1) }
+            try patcher.commit()
+            let saved = try wb.save()
+            let got = try Workbook(data: saved).worksheet(at: 0).cells.map(describe)
+            let want = try Workbook(data: try dom.save()).worksheet(at: 0).cells.map(describe)
+            XCTAssertEqual(got, want, "appends=\(appends)")
+            let text = String(decoding: try wb.package.data(of: part), as: UTF8.self)
+            XCTAssertTrue(text.contains(row(2, "<v>2</v>")), "hàng ngoài vùng giữ nguyên byte")
+            let reader = try Workbook(data: saved, deferValidation: true, lazyModel: true).rowReader(forSheetAt: 0)
+            XCTAssertNil(try reader.firstContentCell(in: range))
+            XCTAssertEqual(try reader.firstContentCell(in: CellRange("B3:D1048576")!)?.a1, "B3")
+        }
+        // Từ chối ở lượt sau cùng thì gói chưa bị đổi.
+        let shared = "<f t=\"shared\" ref=\"B\(last):B\(last + 1)\" si=\"0\">1+1</f><v>2</v>"
+        let wb = try workbook(sheetXML: sheet(numbers.map { row($0, $0 == last ? shared : "<v>2</v>") }.joined()))
+        let before = try wb.package.data(of: part)
+        let patcher = try wb.patcher(forSheetAt: 0)
+        patcher.clear(range: CellRange("A1:B1048576")!)
+        assertUnsupported({ try patcher.commit() }, "ô chủ nằm ở lượt cuối")
         XCTAssertEqual(try wb.package.data(of: part), before)
     }
 

@@ -32,6 +32,8 @@ public struct CellFormatDetail: Equatable, Sendable {
     }
     public struct Border: Equatable, Sendable {
         public var left: Edge?, right: Edge?, top: Edge?, bottom: Edge?, diagonal: Edge?
+        /// Đường chéo đi lên (/) và đi xuống (\); cùng dùng kiểu nét của `diagonal`.
+        public var diagonalUp = false, diagonalDown = false
     }
     public struct Alignment: Equatable, Sendable {
         public var horizontal: String?
@@ -41,12 +43,18 @@ public struct CellFormatDetail: Equatable, Sendable {
         public var rotation: Int?
         public var shrinkToFit: Bool
     }
+    /// Mặc định của Excel khi `xf` không có `<protection>`: ô bị khóa, công thức không ẩn.
+    public struct Protection: Equatable, Sendable {
+        public var locked = true
+        public var formulaHidden = false
+    }
     public var numberFormatId: Int
     public var numberFormatCode: String
     public var font: Font
     public var fill: Fill
     public var border: Border
     public var alignment: Alignment
+    public var protection = Protection()
 }
 
 extension Workbook {
@@ -75,6 +83,7 @@ extension Workbook {
             guard let e, let style = e.attribute("style") else { return nil }
             return .init(style: style, color: color(e.firstChild(NS.s, "color")))
         }
+        func isTrue(_ value: String?) -> Bool { value == "1" || value == "true" }
         func flag(_ e: XElement?) -> Bool {
             guard let e else { return false }
             let v = e.attribute("val")
@@ -101,12 +110,15 @@ extension Workbook {
                 border: .init(left: edge(border?.firstChild(NS.s, "left") ?? border?.firstChild(NS.s, "start")),
                               right: edge(border?.firstChild(NS.s, "right") ?? border?.firstChild(NS.s, "end")),
                               top: edge(border?.firstChild(NS.s, "top")), bottom: edge(border?.firstChild(NS.s, "bottom")),
-                              diagonal: edge(border?.firstChild(NS.s, "diagonal"))),
+                              diagonal: edge(border?.firstChild(NS.s, "diagonal")),
+                              diagonalUp: isTrue(border?.attribute("diagonalUp")), diagonalDown: isTrue(border?.attribute("diagonalDown"))),
                 alignment: .init(horizontal: al?.attribute("horizontal"), vertical: al?.attribute("vertical"),
                                  wrapText: al?.attribute("wrapText") == "1" || al?.attribute("wrapText") == "true",
                                  indent: Int(al?.attribute("indent") ?? "0") ?? 0,
                                  rotation: al?.attribute("textRotation").flatMap { Int($0) },
-                                 shrinkToFit: al?.attribute("shrinkToFit") == "1" || al?.attribute("shrinkToFit") == "true"))
+                                 shrinkToFit: al?.attribute("shrinkToFit") == "1" || al?.attribute("shrinkToFit") == "true"),
+                protection: .init(locked: xf.firstChild(NS.s, "protection")?.attribute("locked").map(isTrue) ?? true,
+                                  formulaHidden: isTrue(xf.firstChild(NS.s, "protection")?.attribute("hidden"))))
         }
     }
 

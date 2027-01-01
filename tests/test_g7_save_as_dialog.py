@@ -150,7 +150,8 @@ class SaveAsAlternateFormatTests(_WindowsDialogContract):
                     convert_source.assert_not_called()
                 else:
                     write_source.assert_called_once()
-                    self.assertEqual(write_source.call_args.args[1:], (app_kind, ANY, target_ext))
+                    # Tệp gốc đi kèm để bước lưu lấy lại những gì định dạng trung gian không giữ được.
+                    self.assertEqual(write_source.call_args.args[1:], (app_kind, ANY, target_ext, str(source)))
                     convert_source.assert_called_once()
                     self.assertEqual(convert_source.call_args.args[1:3], (app_kind, target_ext))
                     if target_ext == "csv":

@@ -8,10 +8,15 @@ import json
 import unittest
 import zipfile
 
-from adapters.libreoffice.common.ooxml_zip_patch import postprocess_sheet_xlsx
+from adapters.libreoffice.common.ooxml_zip_patch import (
+    apply_data_validations_to_fods,
+    parse_data_validations_from_xlsx,
+    postprocess_sheet_xlsx,
+    sheet_head_fods_for_engine,
+)
 
 
-def make_xlsx() -> bytes:
+def make_xlsx(extra: str = "") -> bytes:
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as package:
         package.writestr(
@@ -24,7 +29,7 @@ def make_xlsx() -> bytes:
         )
         package.writestr(
             "xl/worksheets/sheet1.xml",
-            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>',
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>' + extra + '</worksheet>',
         )
     return output.getvalue()
 
@@ -99,6 +104,49 @@ class SheetValidationAdvancedTests(unittest.TestCase):
         self.assertIn('<customFilter operator="equal" val="An*"/>', sheet)
         self.assertIn('<top10 top="1" percent="0" val="2"/>', sheet)
         self.assertIn('<dynamicFilter type="thisMonth"/>', sheet)
+
+    def test_xlsx_rules_keep_range_sources_formula_limits_and_split_areas(self):
+        source = make_xlsx(
+            '<dataValidations count="5">'
+            '<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="B2:B9 D2:D9"><formula1>$H$1:$H$3</formula1></dataValidation>'
+            '<dataValidation type="list" showDropDown="1" sqref="C2"><formula1>"Có, Không"</formula1></dataValidation>'
+            '<dataValidation type="date" operator="lessThan" sqref="E2"><formula1>TODAY()</formula1></dataValidation>'
+            '<dataValidation type="whole" sqref="F2"><formula1>1</formula1><formula2>10</formula2></dataValidation>'
+            '<dataValidation showInputMessage="1" prompt="chỉ nhắc" sqref="G2"/></dataValidations>'
+            '<extLst><ext xmlns:x14="x"><x14:dataValidations xmlns:xm="m" count="1"><x14:dataValidation type="list" allowBlank="1">'
+            "<x14:formula1><xm:f>'Danh mục'!$A$1:$A$5</xm:f></x14:formula1><xm:sqref>I2:I4</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"
+        )
+        rules = parse_data_validations_from_xlsx(source)["Dữ liệu"]
+        self.assertEqual([rule["sqref"] for rule in rules], ["B2:B9", "D2:D9", "C2", "E2", "F2", "I2:I4"])
+        self.assertEqual([rule.get("source") for rule in rules], ["=$H$1:$H$3"] * 2 + [None] * 3 + ["='Danh mục'!$A$1:$A$5"])
+        self.assertEqual([rule["base"] for rule in rules[:2]], ["B2", "B2"])
+        self.assertEqual((rules[2]["values"], rules[2]["hideDropDown"], rules[2]["allowBlank"]), (["Có", "Không"], True, False))
+        self.assertEqual(rules[3]["formula1"], "=TODAY()")
+        self.assertEqual((rules[4]["type"], rules[4]["min"], rules[4]["max"]), ("numberRange", 1, 10))
+
+        old = fods('<table:content-validation table:name="val1" table:condition="cũ"/>').replace(
+            "</office:spreadsheet>", '<table:table table:name="Dữ liệu"/></office:spreadsheet>')
+        opened = apply_data_validations_to_fods(old, {"Dữ liệu": rules})
+        self.assertNotIn("cũ", opened)
+        saved = postprocess_sheet_xlsx(make_xlsx(), source_fods=opened)
+        with zipfile.ZipFile(io.BytesIO(saved)) as package:
+            sheet = package.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertIn("<formula1>$H$1:$H$3</formula1>", sheet)
+        self.assertIn("<formula1>TODAY()</formula1>", sheet)
+        self.assertIn("!$A$1:$A$5</formula1>", sheet)
+        self.assertIn('showDropDown="1"', sheet)
+
+    def test_engine_head_reports_only_features_it_read_completely(self):
+        rule = '<conditionalFormatting sqref="A1:A3 C1:C3"><cfRule type="cellIs" priority="1" operator="greaterThan"><formula>5</formula></cfRule></conditionalFormatting>'
+        head = sheet_head_fods_for_engine(make_xlsx(
+            rule + '<pageMargins left="0.5" right="0.5" top="1" bottom="1" header="0.3" footer="0.3"/><pageSetup orientation="landscape"/>'
+            '<rowBreaks count="2" manualBreakCount="1"><brk id="4" man="1"/><brk id="9"/></rowBreaks>'))
+        self.assertEqual(head["pageBreaks"], {"Dữ liệu": {"rows": [5], "cols": []}})
+        self.assertEqual(set(head["handled"]["Dữ liệu"]), {"conditionalFormatting", "dataValidations", "tableParts"})
+        self.assertIn("landscape", head["fods"])
+        partial = sheet_head_fods_for_engine(make_xlsx(
+            rule + '<tableParts count="1"><tablePart r:id="rId9"/></tableParts><extLst><x14:conditionalFormatting/></extLst>'))
+        self.assertEqual(partial["handled"]["Dữ liệu"], ["dataValidations"])
 
 
 if __name__ == "__main__":

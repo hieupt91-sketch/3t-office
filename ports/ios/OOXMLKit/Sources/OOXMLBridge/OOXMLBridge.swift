@@ -27,6 +27,10 @@ public final class OOXMLBridge {
     private var counter = 0
     /// Bộ đọc theo cửa sổ hàng đã lập chỉ mục, theo "handle\u{0}part" (chỉ dùng lại khi sheet chưa bị sửa).
     private var rowReaders: [String: SheetRowReader] = [:]
+    /// Engine công thức đã tính cho từng tài liệu mở, theo handle (M7 lát 128): chỉ dựng khi
+    /// `sheet.readRows` được gọi với `spill: true`; bỏ khi sheet bị sửa (cùng tín hiệu
+    /// `package.isModified` như `rowReaders`) hoặc khi đóng tài liệu.
+    private var spillEngines: [String: FormulaEngine] = [:]
     /// Danh sách đoạn thân theo handle, dùng lại giữa các lệnh không đổi cấu trúc (xem `perform`).
     private var paragraphCache: [String: [Paragraph]] = [:]
     private var tableCache: [String: [Table]] = [:]
@@ -80,7 +84,7 @@ public final class OOXMLBridge {
     }
 
     private func encode(_ obj: [String: Any]) -> Data {
-        (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{\"ok\":false,\"error\":{\"code\":\"encode\"}}".utf8)
+        (try? FastJSON.data(obj)) ?? Data("{\"ok\":false,\"error\":{\"code\":\"encode\"}}".utf8)
     }
 
     // MARK: Điều phối
@@ -133,6 +137,7 @@ public final class OOXMLBridge {
             tableCache[handle] = nil
             slideCache[handle] = nil
             rowReaders = rowReaders.filter { !$0.key.hasPrefix(handle + "\u{0}") }
+            spillEngines[handle] = nil
             return [:]
         case "exportBytes": return ["base64": try exportBytes(args).base64EncodedString()]
         case "save": return try save(args)
@@ -224,6 +229,7 @@ public final class OOXMLBridge {
         case "doc.insertParagraph": return try docInsertParagraph(args)
         case "doc.appendParagraph": _ = try word(args).appendParagraph(try args.string("text"), style: args.optString("style")); return [:]
         case "doc.replace": return ["count": try word(args).replaceText(try args.string("find"), with: try args.string("replace"))]
+
         case "doc.textboxParagraphs":
             let tps = try word(args).textboxParagraphs
             return ["total": tps.count, "paragraphs": tps.enumerated().map { ["index": $0.offset, "text": $0.element.text] }]
@@ -729,11 +735,17 @@ public final class OOXMLBridge {
         }
 
         for (index, cell) in cells.enumerated() {
-            let keys: Set<String> = ["sheet", "ref", "value", "type", "formula", "cached", "cachedType", "styleIndex"]
+            let keys: Set<String> = ["sheet", "ref", "value", "type", "formula", "cached", "cachedType", "styleIndex", "styleOnly"]
             for key in cell.keys where !keys.contains(key) {
                 unsupported.append("cells[\(index)].\(key)")
             }
-            if cell["formula"] == nil {
+            if let flag = cell["styleOnly"] {
+                // Chỉ đổi định dạng, nội dung ô giữ nguyên: không được kèm nội dung nào.
+                if flag as? Bool != true || !(cell["styleIndex"] is Int)
+                    || !Set(cell.keys).isDisjoint(with: ["value", "type", "formula", "cached", "cachedType"]) {
+                    unsupported.append("cells[\(index)].styleOnly")
+                }
+            } else if cell["formula"] == nil {
                 guard cell["value"] != nil, let type = cell["type"] as? String,
                       ["number", "string", "bool", "boolean", "error", "empty"].contains(type) else {
                     unsupported.append("cells[\(index)]: value/type")
@@ -791,7 +803,7 @@ public final class OOXMLBridge {
                 let cachedType = cell["cachedType"] as? String ?? (cachedValue is String ? "string" : "number")
                 let cached = try deltaCellValue(cachedValue, type: cachedValue == nil ? "empty" : cachedType)
                 try worksheet.setFormula(formula, at: reference, cachedValue: cached)
-            } else {
+            } else if cell["styleOnly"] == nil {
                 try worksheet.setValue(deltaCellValue(cell["value"], type: cell["type"] as? String ?? "empty"), at: reference)
             }
             if let style = cell["styleIndex"] as? Int { try worksheet.setStyleIndex(style, at: reference) }
@@ -855,10 +867,10 @@ public final class OOXMLBridge {
                         throw BridgeError("reopen", "ô \(reference) còn nội dung sau khi xóa")
                     }
                 } else if let formula = cell["formula"] as? String {
-                    guard try sheet.cell(reference)?.formula == (formula.hasPrefix("=") ? String(formula.dropFirst()) : formula) else {
+                    guard try sheet.cell(reference)?.formula == FormulaRewriter.fileText(of: formula) else {
                         throw BridgeError("reopen", "công thức \(reference) không khớp sau khi mở lại")
                     }
-                } else {
+                } else if cell["styleOnly"] == nil {
                     let expected = try deltaCellValue(cell["value"], type: cell["type"] as? String ?? "empty")
                     guard try sheet.value(reference) == expected else {
                         throw BridgeError("reopen", "giá trị \(reference) không khớp sau khi mở lại")
@@ -870,8 +882,10 @@ public final class OOXMLBridge {
                     }
                 }
             }
+            try verifyStyleOnly(cells, clearedCells, sourceURL: sourceURL, savedURL: targetURL)
             let changedParts = try Self.changedZipParts(before: sourceData, after: savedData)
-            return ["ok": true, "changedParts": changedParts, "unsupported": [String](), "path": "dom"]
+            return ["ok": true, "changedParts": changedParts, "unsupported": [String](), "path": "dom",
+                    "styleOnly": cells.filter { $0["styleOnly"] != nil }.count]
         } catch {
             try? FileManager.default.removeItem(at: targetURL)
             throw error
@@ -904,8 +918,10 @@ public final class OOXMLBridge {
                 let cachedType = cell["cachedType"] as? String ?? (cachedValue is String ? "string" : "number")
                 let cached = try deltaCellValue(cachedValue, type: cachedValue == nil ? "empty" : cachedType)
                 edits.append(Edit(sheet: sheetName, ref: ref, value: nil,
-                                  formula: formula.hasPrefix("=") ? String(formula.dropFirst()) : formula,
+                                  formula: FormulaRewriter.fileText(of: formula),
                                   cached: cached, style: style))
+            } else if cell["styleOnly"] != nil {
+                edits.append(Edit(sheet: sheetName, ref: ref, value: nil, formula: nil, cached: .empty, style: style))
             } else {
                 edits.append(Edit(sheet: sheetName, ref: ref,
                                   value: try deltaCellValue(cell["value"], type: cell["type"] as? String ?? "empty"),
@@ -1020,15 +1036,44 @@ public final class OOXMLBridge {
             // Vùng xóa: sau khi mở lại không ô nào trong vùng còn giá trị hay công thức.
             for c in clears {
                 let reader = try reopened.rowReader(forSheetNamed: c.sheet)
-                for cell in try reader.cells(in: c.range) where cell.value != .empty || cell.formula != nil {
-                    throw BridgeError("reopen", "ô \(cell.reference.a1) còn nội dung sau khi xóa")
+                if let left = try reader.firstContentCell(in: c.range) {
+                    throw BridgeError("reopen", "ô \(left.a1) còn nội dung sau khi xóa")
                 }
             }
+            try verifyStyleOnly(cells, clearedCells, sourceURL: sourceURL, savedURL: targetURL)
             let changedParts = try Self.changedZipParts(beforeURL: sourceURL, afterURL: targetURL)
-            return ["ok": true, "changedParts": changedParts, "unsupported": [String](), "path": "patch"]
+            return ["ok": true, "changedParts": changedParts, "unsupported": [String](), "path": "patch",
+                    "styleOnly": cells.filter { $0["styleOnly"] != nil }.count]
         } catch {
             try? FileManager.default.removeItem(at: targetURL)
             throw error
+        }
+    }
+
+    /// Ô chỉ đổi định dạng (và không nằm trong vùng xóa, không có lần ghi nội dung nào khác) phải còn đúng nội dung của tệp gốc.
+    private func verifyStyleOnly(_ cells: [[String: Any]], _ clearedCells: [[String: Any]], sourceURL: URL, savedURL: URL) throws {
+        func key(_ cell: [String: Any]) -> String {
+            "\((cell["sheet"] as? String ?? "").lowercased())\u{0}\((cell["ref"] as? String ?? "").uppercased())"
+        }
+        let only = cells.filter { $0["styleOnly"] != nil }
+        guard !only.isEmpty else { return }
+        let written = Set(cells.filter { $0["styleOnly"] == nil }.map(key))
+        let clears = clearedCells.compactMap { c -> (String, CellRange)? in
+            guard let sheet = c["sheet"] as? String, let text = c["range"] as? String, let range = CellRange(text) else { return nil }
+            return (sheet.lowercased(), range)
+        }
+        let before = try Workbook(contentsOf: sourceURL, deferValidation: true, lazyModel: true)
+        let after = try Workbook(contentsOf: savedURL, deferValidation: true, lazyModel: true)
+        var readers: [String: (SheetRowReader, SheetRowReader)] = [:]
+        for cell in only where !written.contains(key(cell)) {
+            guard let sheet = cell["sheet"] as? String, let text = cell["ref"] as? String, let ref = CellReference(text),
+                  !clears.contains(where: { $0.0 == sheet.lowercased() && $0.1.contains(ref) }) else { continue }
+            let pair = try readers[sheet] ?? (before.rowReader(forSheetNamed: sheet), after.rowReader(forSheetNamed: sheet))
+            readers[sheet] = pair
+            let old = try pair.0.cell(ref), new = try pair.1.cell(ref)
+            guard (old?.value ?? .empty) == (new?.value ?? .empty), old?.formula == new?.formula else {
+                throw BridgeError("reopen", "nội dung ô \(ref.a1) bị đổi khi chỉ đổi định dạng")
+            }
         }
     }
 
@@ -1312,7 +1357,9 @@ public final class OOXMLBridge {
                 "fill": ["pattern": f.fill.pattern ?? NSNull(), "foreground": color(f.fill.foreground),
                          "background": color(f.fill.background)] as [String: Any],
                 "border": ["left": edge(f.border.left), "right": edge(f.border.right), "top": edge(f.border.top),
-                           "bottom": edge(f.border.bottom), "diagonal": edge(f.border.diagonal)] as [String: Any],
+                           "bottom": edge(f.border.bottom), "diagonal": edge(f.border.diagonal),
+                           "diagonalUp": f.border.diagonalUp, "diagonalDown": f.border.diagonalDown] as [String: Any],
+                "protection": ["locked": f.protection.locked, "formulaHidden": f.protection.formulaHidden] as [String: Any],
                 "alignment": ["horizontal": f.alignment.horizontal ?? NSNull(), "vertical": f.alignment.vertical ?? NSNull(),
                               "wrapText": f.alignment.wrapText, "indent": f.alignment.indent,
                               "rotation": f.alignment.rotation ?? NSNull(), "shrinkToFit": f.alignment.shrinkToFit] as [String: Any],
@@ -1424,16 +1471,22 @@ public final class OOXMLBridge {
     private func sheetReadRows(_ args: Args) throws -> [String: Any] {
         let (wb, reader, sheetName) = try rowReader(for: args)
         let cells: [Cell]
+        let windowRange: CellRange?
+        let windowRows: ClosedRange<Int>?
         var clippedAtColumn: Int?
         var styleRuns: [SheetRowReader.StyleRun] = []
         var styleThroughColumn: Int?
         if let r = args.optString("range") {
             guard let range = CellRange(r) else { throw SpreadsheetError.invalidReference(r) }
             cells = try reader.cells(in: range)
+            windowRange = range
+            windowRows = nil
         } else {
             let from = max(1, args.optInt("from") ?? 1)
             let count = max(1, args.optInt("count") ?? 200)
             let window = from...(from + count - 1)
+            windowRange = nil
+            windowRows = window
             // Cột nội dung cuối TRONG CỬA SỔ (không phải cả sheet): `contentBounds()` quét cả sheet, trên `lan14`
             // 56.401 hàng tốn 0,069 s cho một thứ không dùng tới ở đây. Cắt theo con số của cửa sổ vẫn không mất
             // dữ liệu — ô bị cắt luôn rỗng, định dạng của chúng đi theo `styleRuns`.
@@ -1453,7 +1506,18 @@ public final class OOXMLBridge {
         let styles = wb.styles
         let infoCache = StyleInfoCache(styles)
         let recalc = try recalcValues(args, sheetName: sheetName)
-        var out: [String: Any] = ["cells": cells.map { cellJSON($0, styles: infoCache, recalc: recalc) },
+        var cellDicts = cells.map { cellJSON($0, styles: infoCache, recalc: recalc) }
+        // M7 lát 128: phủ giá trị tràn khi gọi với `spill: true` (mặc định tắt — xem
+        // `overlaySpillCells`: dựng engine phải nạp DOM mọi sheet + tính lại toàn bộ).
+        if args.optBool("spill") ?? false,
+           let info = wb.sheets.first(where: { $0.name == sheetName }),
+           info.kind == .worksheet, let part = info.part {
+            let handle = try args.string("handle")
+            cellDicts = try overlaySpillCells(cellDicts, handle: handle, workbook: wb,
+                                               sheetName: info.name, part: part,
+                                               range: windowRange, rows: windowRows)
+        }
+        var out: [String: Any] = ["cells": cellDicts,
                                   "rowCount": reader.rowCount, "lastRow": reader.lastRowNumber]
         // Tới `clippedAtColumn` thì trả theo từng ô; từ đó tới `styleRunsThroughColumn` trả theo dải định dạng;
         // xa hơn nữa KHÔNG có thông tin trong lần gọi này — hỏi lại với `styleToColumn` lớn hơn.
@@ -1474,18 +1538,186 @@ public final class OOXMLBridge {
         return out
     }
 
-    private func sheetRead(_ args: Args) throws -> [String: Any] {
-        let ws = try worksheet(args)
-        let styles = ws.workbook.styles
-        let cells: [Cell]
-        if let r = args.optString("range"), let range = CellRange(r) {
-            cells = ws.cells.filter { range.contains($0.reference) }
+    /// Engine công thức dùng chung cho lớp phủ tràn (M7 lát 128/131/132): dựng từ
+    /// workbook rồi tính lại toàn bộ, giữ theo handle và tính lại khi sheet bị sửa
+    /// (cùng tín hiệu `package.isModified` như `rowReaders`).
+    private func spillEngine(handle: String, workbook: Workbook, part: PartName) throws -> FormulaEngine {
+        let engine: FormulaEngine
+        if workbook.package.isModified(part) {
+            spillEngines[handle] = nil
+            engine = try FormulaEngine(workbook: workbook)
+            engine.recalculate()
+            spillEngines[handle] = engine
+        } else if let cached = spillEngines[handle] {
+            engine = cached
         } else {
-            cells = ws.cells
+            engine = try FormulaEngine(workbook: workbook)
+            engine.recalculate()
+            spillEngines[handle] = engine
+        }
+        return engine
+    }
+
+    /// Phủ giá trị tràn lên kết quả `sheet.readRows` (M7 lát 128) và `sheet.read`
+    /// (M7 lát 131): ô tràn không lưu giá trị trong tệp nên bộ đọc trả rỗng (hoặc không có
+    /// ô); khi gọi với `spill: true`, dựng `FormulaEngine` từ workbook, tính lại rồi thêm
+    /// các ô tràn nằm trong cửa sổ (ô đã có trong kết quả mà giá trị lưu rỗng thì thay bằng
+    /// giá trị tràn; ô có giá trị lưu khác rỗng không đụng tới — tràn vào ô đó đã bị chặn
+    /// nên engine không ghi chỉ mục). Neo bị chặn cũng được phủ `#SPILL!` lên chính neo
+    /// (M7 lát 132; neo không bị chặn giữ nguyên giá trị lưu, không tính lại neo).
+    /// `sheet.read` không `range` thì phủ toàn sheet
+    /// (cả `range` và `rows` đều nil → mọi ô tràn đều trong cửa sổ).
+    /// Mặc định TẮT: dựng engine phải nạp DOM mọi sheet + tính lại toàn bộ, ngược với mục
+    /// tiêu màn hình đầu nhanh của đường lười (M-2: tệp 10 MB hiện màn hình đầu ~535 ms) —
+    /// giao diện chỉ bật khi cần hiện giá trị tràn và chấp nhận chi phí đó; phần nối vào UI
+    /// thuộc P1/P3 của #18. Engine được giữ theo handle và tính lại khi sheet bị sửa.
+    private func overlaySpillCells(_ dicts: [[String: Any]], handle: String, workbook: Workbook,
+                                   sheetName: String, part: PartName,
+                                   range: CellRange?, rows: ClosedRange<Int>?) throws -> [[String: Any]] {
+        let engine = try spillEngine(handle: handle, workbook: workbook, part: part)
+        let spill = engine.spillCells(sheet: sheetName)
+        // M7 lát 173: neo của từng ô tràn, để ô tổng hợp kế thừa định dạng số của neo.
+        let anchors = engine.spillAnchors(sheet: sheetName)
+        // M7 lát 132: tràn bị chặn thì `spill` rỗng nhưng vẫn phải phủ #SPILL!
+        // lên neo — chỉ về sớm khi cả hai đều rỗng.
+        let blocked = engine.spillBlockedAnchors(sheet: sheetName)
+        guard !spill.isEmpty || !blocked.isEmpty else { return dicts }
+        let inWindow: (CellReference) -> Bool = { ref in
+            if let range { return range.contains(ref) }
+            if let rows { return rows.contains(ref.row) }
+            return true // M7 lát 131: sheet.read không range → phủ toàn sheet.
+        }
+        var byRef: [String: [String: Any]] = [:]
+        for d in dicts { if let r = d["ref"] as? String { byRef[r] = d } }
+        for (ref, val) in spill where inWindow(ref) {
+            if var existing = byRef[ref.a1] {
+                let stored = existing["value"] as? [String: Any]
+                guard stored?["t"] as? String == "empty" else { continue }
+                existing["value"] = BridgeValue.json(val)
+                byRef[ref.a1] = existing
+            } else {
+                // M7 lát 173: ô tràn tổng hợp kế thừa định dạng số của neo
+                // (Excel áp định dạng của neo cho cả vùng tràn); neo ngoài
+                // cửa sổ đọc thì không có định dạng để chép → giữ style 0.
+                var d: [String: Any] = ["ref": ref.a1, "value": BridgeValue.json(val), "style": 0]
+                if let anchor = anchors[ref], let ad = byRef[anchor.a1] {
+                    if let s = ad["style"] { d["style"] = s }
+                    if let nf = ad["numberFormat"] { d["numberFormat"] = nf }
+                    if let dt = ad["isDate"] { d["isDate"] = dt }
+                }
+                byRef[ref.a1] = d
+            }
+        }
+        // M7 lát 132: neo bị chặn → phủ #SPILL! lên chính neo. Ô neo lưu giá trị
+        // rỗng trong tệp nên mặc định không thấy lỗi; Excel hiển thị #SPILL! tại
+        // neo. Ghi đè bất kể giá trị lưu (kể cả số đã lưu cũ — engine đã tính
+        // lại và khẳng định tràn bị chặn); neo không bị chặn giữ nguyên giá trị
+        // lưu (lát 131: không tính lại neo).
+        for (ref, val) in blocked where inWindow(ref) {
+            if var existing = byRef[ref.a1] {
+                existing["value"] = BridgeValue.json(val)
+                byRef[ref.a1] = existing
+            } else {
+                byRef[ref.a1] = ["ref": ref.a1, "value": BridgeValue.json(val), "style": 0]
+            }
+        }
+        // Giữ thứ tự hàng-cột như bộ đọc hàng trả (ô tràn tổng hợp chèn đúng vị trí).
+        return byRef.values.sorted {
+            let a = CellReference($0["ref"] as? String ?? "") ?? CellReference(column: 1, row: 1)
+            let b = CellReference($1["ref"] as? String ?? "") ?? CellReference(column: 1, row: 1)
+            return (a.row, a.column) < (b.row, b.column)
+        }
+    }
+
+    /// `sheet.read` qua `SheetRowReader` (M7 lát 301): không dựng DOM cả sheet.
+    ///
+    /// Trước lát này, `sheet.read` (cả có `range` lẫn toàn trang) đọc qua
+    /// `Worksheet.cells` nên lần chạm đầu dựng cây XML cho cả sheet rồi sinh một
+    /// dict JSON cho MỖI ô — tệp nhiều ô chỉ-có-định-dạng (lan01: 2,7 triệu ô)
+    /// mất 90–130 s. Nay:
+    /// - có `range`: `reader.cells(in: range)` — đúng như `sheet.readRows` cùng vùng;
+    /// - không `range`: đọc mọi hàng trong tệp (tới `lastRowNumber`, kể cả hàng
+    ///   chỉ có ô trống mang định dạng), cắt CỘT theo cột nội dung cuối
+    ///   (`contentBounds`) và trả định dạng vùng rỗng ngoài đó theo dải
+    ///   (`styleOnlyRuns`, như `sheet.readRows`; `fullWidth: true` quay về đọc đủ bề rộng).
+    /// `used` vẫn là hộp bao mức sheet của MỌI ô đã lưu (kể cả ô chỉ-có-định-dạng),
+    /// nay tính bằng `SheetRowReader.usedBounds()` thay vì `Worksheet.usedRange`.
+    private func sheetRead(_ args: Args) throws -> [String: Any] {
+        let handle = try args.string("handle")
+        let (wb, reader, sheetName) = try rowReader(for: args)
+        let styles = wb.styles
+        let cells: [Cell]
+        let range: CellRange?
+        var clippedAtColumn: Int?
+        var styleRuns: [SheetRowReader.StyleRun] = []
+        var styleThroughColumn: Int?
+        if let r = args.optString("range"), let parsed = CellRange(r) {
+            cells = try reader.cells(in: parsed)
+            range = parsed
+        } else {
+            range = nil
+            // Cửa sổ HÀNG là toàn bộ sheet (tới hàng cuối có `<row>` trong tệp,
+            // kể cả hàng chỉ có ô trống mang định dạng); chỉ CỘT mới cắt theo
+            // nội dung cuối — hàng sau hàng nội dung cuối vẫn có định dạng cần trả.
+            let lastRow = reader.lastRowNumber
+            let lastColumn = try reader.contentBounds().lastColumn
+            if args.optBool("fullWidth") == true {
+                cells = lastRow >= 1 ? try reader.cells(inRows: 1...lastRow) : []
+            } else {
+                let through = min(16384, max(0, args.optInt("styleToColumn") ?? (lastColumn + 64)))
+                if let runs = reader.styleOnlyRuns(inRows: 1...max(1, lastRow), beyondColumn: lastColumn, throughColumn: through) {
+                    cells = lastColumn >= 1 ? try reader.cells(inRows: 1...lastRow, inColumns: 1...lastColumn) : []
+                    clippedAtColumn = lastColumn
+                    styleRuns = runs
+                    styleThroughColumn = through
+                } else {
+                    cells = lastRow >= 1 ? try reader.cells(inRows: 1...lastRow) : []
+                }
+            }
         }
         let infoCache = StyleInfoCache(styles)
-        let recalc = try recalcValues(args, sheetName: ws.name)
-        return ["cells": cells.map { cellJSON($0, styles: infoCache, recalc: recalc) }, "used": ws.usedRange?.description ?? ""]
+        let recalc = try recalcValues(args, sheetName: sheetName)
+        var cellDicts = cells.map { cellJSON($0, styles: infoCache, recalc: recalc) }
+        var used: CellRange? = try reader.usedBounds().map {
+            CellRange(CellReference(column: $0.firstColumn, row: $0.firstRow),
+                      CellReference(column: $0.lastColumn, row: $0.lastRow))
+        }
+        // M7 lát 131: phủ giá trị tràn khi gọi với `spill: true` (mặc định tắt — xem
+        // `overlaySpillCells`); không `range` thì phủ toàn sheet.
+        if args.optBool("spill") ?? false,
+           let info = wb.sheets.first(where: { $0.name == sheetName }),
+           info.kind == .worksheet, let part = info.part {
+            cellDicts = try overlaySpillCells(cellDicts, handle: handle, workbook: wb,
+                                               sheetName: info.name, part: part,
+                                               range: range, rows: nil)
+            // M7 lát 133: `used` gồm cả ô tràn. Ô tràn không lưu giá trị trong tệp
+            // nên `usedRange` theo ô đã lưu không thấy chúng; hợp nhất toàn bộ ô
+            // tràn của sheet (mức sheet — không giới hạn theo `range` yêu cầu, vì
+            // `used` vốn là trường mức sheet). Tràn bị chặn không có ô tràn nào
+            // nên không mở rộng `used` (neo đã nằm trong vùng đã lưu); neo bị chặn
+            // hợp nhất cùng cho đủ (đã có trong vùng đã lưu).
+            let engine = try spillEngine(handle: handle, workbook: wb, part: part)
+            for ref in engine.spillCells(sheet: info.name).keys {
+                used = (used ?? CellRange(ref, ref)).union(CellRange(ref, ref))
+            }
+            for ref in engine.spillBlockedAnchors(sheet: info.name).keys {
+                used = (used ?? CellRange(ref, ref)).union(CellRange(ref, ref))
+            }
+        }
+        var out: [String: Any] = ["cells": cellDicts, "used": used?.description ?? ""]
+        if let clippedAtColumn { out["clippedAtColumn"] = clippedAtColumn }
+        if let styleThroughColumn { out["styleRunsThroughColumn"] = styleThroughColumn }
+        if !styleRuns.isEmpty {
+            out["styleRuns"] = styleRuns.map { r -> [String: Any] in
+                var o: [String: Any] = ["r": r.row, "c1": r.firstColumn, "c2": r.lastColumn, "style": r.style]
+                if let info = infoCache.info(r.style) {
+                    o["numberFormat"] = info.code
+                    if info.isDate { o["isDate"] = true }
+                }
+                return o
+            }
+        }
+        return out
     }
 
     /// Ghi nhiều giá trị một lượt. Thử đường vá (`SheetPatcher`, không dựng DOM cả sheet) trước; nếu sheet

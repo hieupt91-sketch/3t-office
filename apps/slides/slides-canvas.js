@@ -3978,6 +3978,7 @@ export class SlidesCanvasController {
     const shape = this.slides[this.currentSlideIndex]?.shapes?.find((item) => String(item.id) === String(shapeId));
     if (!shape || shape.type !== "chart") return false;
     const before = normalizeSlidesChart(shape);
+    delete shape.series;
     Object.assign(shape, normalizeSlidesChart(values));
     const after = normalizeSlidesChart(shape);
     if (recordHistory && JSON.stringify(before) !== JSON.stringify(after)) {
@@ -5063,12 +5064,26 @@ export class SlidesCanvasController {
     return overlay;
   }
 
+  /**
+   * Bộ chuẩn hóa gõ gọi lại ngay khi gắn vào khung chữ và khi rời khung, dù người dùng chưa gõ gì. Chưa đổi thì không
+   * được ghi: textContent nối liền các đoạn, ghi vào mô hình là mất chỗ ngắt đoạn của tệp.
+   */
+  _shapeTextCommitter(shapeId, textEl, rich = true) {
+    let seen = this._captureEditableHtml(textEl);
+    return () => {
+      const html = this._captureEditableHtml(textEl);
+      if (html === seen) return;
+      seen = html;
+      this.updateShapeText(shapeId, rich ? (textEl.innerText || textEl.textContent) : textEl.textContent, rich ? html : undefined);
+    };
+  }
+
   updateShapeText(shapeId, text, html) {
     const shape = this.slides[this.currentSlideIndex]?.shapes?.find(item => String(item.id) === String(shapeId));
     if (!shape || shape.type === "connector") return false;
-    // Hộp văn bản giữ nhiều đoạn (mỗi dòng = một đoạn khi lưu PPTX); các hình khác giữ 1 dòng.
+    // Mỗi dòng là một đoạn khi lưu PPTX, trong hộp văn bản lẫn trong hình; riêng WordArt giữ 1 dòng.
     const normalized = String(text || "").normalize("NFC");
-    shape.text = shape.type === "textbox"
+    shape.text = shape.type !== "wordart"
       ? normalized.replace(/\r\n?/g, "\n").replace(/\n+$/, "")
       : normalized.replace(/\r?\n/g, " ");
     if (html !== undefined) {
@@ -5619,7 +5634,7 @@ const startEditing = (initialText) => {
           }
         };
         textEl.addEventListener("input", () => this.updateShapeText(shape.id, textEl.textContent));
-        new InputNormalizer({ target: textEl, onWordCommit: (val) => this.updateShapeText(shape.id, val) }).attach(textEl);
+        new InputNormalizer({ target: textEl, onWordCommit: this._shapeTextCommitter(shape.id, textEl, false) }).attach(textEl);
         textEl.addEventListener("blur", () => {
           textEl.contentEditable = "false";
           const before = textEl.dataset.originalText ?? "";
@@ -5790,7 +5805,7 @@ const startEditing = (initialText) => {
           }
         };
         textEl.addEventListener("input", () => this.updateShapeText(shape.id, textEl.innerText || textEl.textContent, this._captureEditableHtml(textEl)));
-        new InputNormalizer({ target: textEl, onWordCommit: (val) => this.updateShapeText(shape.id, val, this._captureEditableHtml(textEl)) }).attach(textEl);
+        new InputNormalizer({ target: textEl, onWordCommit: this._shapeTextCommitter(shape.id, textEl) }).attach(textEl);
         textEl.addEventListener("blur", () => {
           textEl.contentEditable = "false";
           const before = textEl.dataset.originalText ?? "";
@@ -5942,7 +5957,7 @@ const startEditing = (initialText) => {
             }
           };
           textEl.addEventListener("input", () => this.updateShapeText(shape.id, textEl.innerText || textEl.textContent, this._captureEditableHtml(textEl)));
-          new InputNormalizer({ target: textEl, onWordCommit: (val) => this.updateShapeText(shape.id, val, this._captureEditableHtml(textEl)) }).attach(textEl);
+          new InputNormalizer({ target: textEl, onWordCommit: this._shapeTextCommitter(shape.id, textEl) }).attach(textEl);
           textEl.addEventListener("blur", () => {
             textEl.contentEditable = "false";
             const before = textEl.dataset.originalText ?? "";
@@ -9325,6 +9340,7 @@ const startEditing = (initialText) => {
     } else if (action.type === "chart-edit") {
       const shape = this.slides[action.slideIndex]?.shapes?.find(item => String(item.id) === String(action.shapeId));
       if (!shape) return false;
+      delete shape.series;
       Object.assign(shape, this._cloneShapes([action.before])[0]);
       this.redoStack.push(action); this.selectSlide(action.slideIndex); this._renderShapesLayer(); return true;
     } else if (action.type === "diagram-node-move") {
@@ -9726,6 +9742,7 @@ const startEditing = (initialText) => {
     } else if (action.type === "chart-edit") {
       const shape = this.slides[action.slideIndex]?.shapes?.find(item => String(item.id) === String(action.shapeId));
       if (!shape) return false;
+      delete shape.series;
       Object.assign(shape, this._cloneShapes([action.after])[0]);
       this.undoStack.push(action); this.selectSlide(action.slideIndex); this._renderShapesLayer(); return true;
     } else if (action.type === "diagram-node-move") {

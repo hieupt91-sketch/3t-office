@@ -132,6 +132,31 @@ export async function runWriterDocFontSpacingTests() {
     }
   });
 
+  test("Mixed-font paragraph: runs without their own font keep it when the block takes the first run's font", () => {
+    const adapter = new WriterAdapter(null);
+    const saved = [globalThis.window, globalThis.document, globalThis.NodeFilter];
+    const make = (own, parent) => ({ style: { ...own, setProperty() {} }, parentElement: parent, closest: () => null, childNodes: [] });
+    const block = make({}, null);
+    const first = make({ fontSize: "17.3333px", fontFamily: "Times New Roman" }, block);
+    const plain = make({}, block);
+    const space = make({}, block);
+    const texts = [["một", first], [" ", space], ["hai", plain]].map(([textContent, parentElement]) => ({ nodeType: 3, textContent, parentElement }));
+    const inherit = (el, prop, base) => { for (let e = el; e; e = e.parentElement) if (e.style[prop]) return e.style[prop]; return base; };
+    try {
+      globalThis.window = { getComputedStyle: el => ({
+        get fontSize() { const v = inherit(el, "fontSize", "14.6667px"); return v.endsWith("pt") ? `${Math.round(parseFloat(v) / 0.75 * 1e4) / 1e4}px` : v; },
+        get fontFamily() { return inherit(el, "fontFamily", "Cambria"); }
+      }) };
+      globalThis.NodeFilter = { SHOW_TEXT: 4 };
+      globalThis.document = { createTreeWalker() { let i = 0; return { nextNode: () => texts[i++] || null }; } };
+      adapter._normalizeImportedFontMetrics({ querySelectorAll: selector => selector === "*" ? [] : [block] });
+      check(block.style.fontSize === "13pt" && block.style.fontFamily === "Times New Roman", `block strut: ${block.style.fontSize}`);
+      for (const run of [plain, space]) check(run.style.fontSize === "11pt" && run.style.fontFamily === "Cambria", `run must stay Cambria 11pt: ${JSON.stringify(run.style)}`);
+    } finally {
+      [globalThis.window, globalThis.document, globalThis.NodeFilter] = saved;
+    }
+  });
+
   test("Anchor-only paragraph: LibreOffice's double <br> collapses to one line", () => {
     const adapter = new WriterAdapter(null);
     const html = '<p data-vno-float-anchor="" style="position:relative;margin-bottom: 0.9cm">\n<span data-vno-float="image" data-vno-float-id="3" style="position:absolute;left:0.24cm;top:6.33cm;"><img src="x">\n</span><span data-vno-float="image" data-vno-float-id="4" style="position:absolute;"><img src="y">\n</span><br>\n<br>\n\n</p><p style="line-height: 0.02cm"><br>\n<br>\n</p><p>text<br><br></p>';
