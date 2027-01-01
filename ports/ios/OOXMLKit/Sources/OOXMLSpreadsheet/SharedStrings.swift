@@ -24,18 +24,6 @@ public final class SharedStrings {
         }
     }
 
-    /// Tạo phần sharedStrings mới cho workbook chưa có.
-    static func create(in package: OPCPackage, workbookPart: PartName) throws -> SharedStrings {
-        let part = PartName(workbookPart.directory + "/sharedStrings.xml")
-        let root = XElement(name: "sst", attributes: [
-            XAttribute(name: "xmlns", value: NS.s.primaryURI),
-            XAttribute(name: "count", value: "0"), XAttribute(name: "uniqueCount", value: "0"),
-        ])
-        package.setXML(XDocument(root: root), for: part, contentType: ContentType.sharedStrings)
-        try package.relationships(of: workbookPart).add(.sharedStrings, to: part)
-        return try SharedStrings(package: package, part: part)
-    }
-
     public var count: Int { texts.count }
 
     public subscript(index: Int) -> String? {
@@ -52,10 +40,7 @@ public final class SharedStrings {
         if let i = plainIndex[text] { return i }
         let si = XElement(name: document.root.qualifiedName("si", in: NS.s).name)
         let t = XElement(name: document.root.qualifiedName("t", in: NS.s).name)
-        if text.first?.isWhitespace == true || text.last?.isWhitespace == true || text.contains("\n") {
-            t.setAttribute("xml:space", "preserve")
-        }
-        t.setText(SharedStrings.escape(text))
+        SharedStrings.setText(text, of: t)
         si.append(t)
         document.root.append(si)
         let i = texts.count
@@ -74,6 +59,14 @@ public final class SharedStrings {
             document.root.setAttribute("uniqueCount", String(texts.count))
         }
         package.markModified(part)
+    }
+
+    /// Ghi chuỗi thuần vào `<t>` của `<si>`/`<is>`.
+    static func setText(_ text: String, of t: XElement) {
+        if text.first?.isWhitespace == true || text.last?.isWhitespace == true || text.contains("\n") {
+            t.setAttribute("xml:space", "preserve")
+        }
+        t.setText(escape(text))
     }
 
     /// Văn bản của <si>/<is>: nối <t> trực tiếp và trong <r>; bỏ phiên âm <rPh>.

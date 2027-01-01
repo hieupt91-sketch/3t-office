@@ -1387,9 +1387,16 @@ public final class Worksheet {
             if formula != nil {
                 setAttributeAfterR(c, "t", "str")
                 newChildren.append(v(SharedStrings.escape(s)))
-            } else {
+            } else if let index = workbook.stringIndex(for: s) {
                 setAttributeAfterR(c, "t", "s")
-                newChildren.append(v(String(try workbook.stringIndex(for: s))))
+                newChildren.append(v(String(index)))
+            } else {
+                setAttributeAfterR(c, "t", "inlineStr")
+                let t = XElement(name: q("t"))
+                SharedStrings.setText(s, of: t)
+                let inline = XElement(name: q("is"))
+                inline.append(t)
+                newChildren.append(inline)
             }
         case .bool(let b):
             setAttributeAfterR(c, "t", "b")

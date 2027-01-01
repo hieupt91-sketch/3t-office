@@ -643,13 +643,6 @@ public final class Workbook {
 
     // MARK: Trạng thái tính toán
 
-    func sharedStringsCreatingIfNeeded() throws -> SharedStrings {
-        if let s = sharedStrings { return s }
-        let s = try SharedStrings.create(in: package, workbookPart: workbookPart)
-        sharedStrings = s
-        return s
-    }
-
     // MARK: Bảng chuỗi chia sẻ — chuyển tiếp eager/lười (M2b A2)
 
     /// Văn bản của chuỗi chia sẻ thứ `index` (`nil` ngoài phạm vi).
@@ -667,23 +660,10 @@ public final class Workbook {
 
     /// Chỉ số của chuỗi thuần (dùng lại nếu đã có, ngược lại thêm mới ở
     /// cuối). Đường lười: chuỗi mới vào đuôi chờ, ghi ra ở lần lưu sau.
-    func stringIndex(for text: String) throws -> Int {
-        if isLazyModel { return try lazySharedStringsCreatingIfNeeded().index(for: text) }
-        return try sharedStringsCreatingIfNeeded().index(for: text)
-    }
-
-    /// Tạo phần sharedStrings mới cho workbook chưa có (đường lười): ghi
-    /// trực tiếp byte `<sst>` rỗng, không parse DOM.
-    func lazySharedStringsCreatingIfNeeded() throws -> LazySharedStrings {
-        if let l = lazySharedStrings { return l }
-        let part = PartName(workbookPart.directory + "/sharedStrings.xml")
-        let data = Data("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><sst xmlns=\"\(NS.s.primaryURI)\" count=\"0\" uniqueCount=\"0\"></sst>".utf8)
-        package.setData(data, for: part, contentType: ContentType.sharedStrings)
-        _ = try package.relationships(of: workbookPart).add(.sharedStrings, to: part)
-        let l = try LazySharedStrings(data: data)
-        lazySharedStrings = l
-        lazySharedStringsPart = part
-        return l
+    /// `nil` khi sổ không có bảng chuỗi: ô ghi chuỗi tại chỗ (`inlineStr`), không thêm phần mới vào gói.
+    func stringIndex(for text: String) -> Int? {
+        if let lazy = lazySharedStrings { return lazy.index(for: text) }
+        return sharedStrings?.index(for: text)
     }
 
     /// Đẩy byte sharedStrings lười đã đổi vào gói trước khi lưu. Không bẩn

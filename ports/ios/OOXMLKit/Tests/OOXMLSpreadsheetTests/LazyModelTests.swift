@@ -272,9 +272,9 @@ final class LazyModelTests: XCTestCase {
         try RoundTrip.assertNoOpSaveIsLossless(original, saved: saved, name: "m2b-a2-lazy-noop.xlsx")
     }
 
-    func testLazyWorkbookWithoutSSTCreatesOnDemand() throws {
+    func testLazyWorkbookWithoutSSTWritesTextInline() throws {
         // Fixture không có phần sharedStrings và không ô nào dùng t="s":
-        // mở lười, ghi chuỗi mới phải tự tạo part sst.
+        // mở lười, ghi chuỗi mới vào thẳng ô, không thêm part vào gói (#73).
         let original = try Fixtures.data("xlsx/implicit-refs.xlsx")
         let wb = try Workbook(data: original, deferValidation: true, lazyModel: true)
         XCTAssertTrue(wb.isLazyModel)
@@ -283,14 +283,14 @@ final class LazyModelTests: XCTestCase {
         let ws = try wb.worksheet(at: 0)
         XCTAssertEqual(try ws.value("A1"), .number(1))
         try ws.setValue("Chuỗi mới hoàn toàn", at: "D1")
-        XCTAssertNotNil(wb.lazySharedStrings, "ghi chuỗi mới tạo bảng lười")
+        XCTAssertNil(wb.lazySharedStrings, "ghi chuỗi mới không tạo bảng")
         let saved = try wb.save()
         let re = try Workbook(data: saved)
         let ws2 = try re.worksheet(at: 0)
         XCTAssertEqual(try ws2.value("D1"), .string("Chuỗi mới hoàn toàn"))
         XCTAssertEqual(try ws2.value("A1"), .number(1), "ô số gốc còn nguyên")
         XCTAssertEqual(try ws2.value("C1"), .string("ba"), "inlineStr còn nguyên")
-        let sst = try RoundTrip.partString(saved, "xl/sharedStrings.xml")
-        XCTAssertTrue(sst.contains("Chuỗi mới hoàn toàn"))
+        try RoundTrip.verify(original: original, saved: saved,
+                             allowedChanges: ["xl/worksheets/sheet1.xml", "xl/workbook.xml"], name: "m2b-a2-lazy-inline.xlsx")
     }
 }
