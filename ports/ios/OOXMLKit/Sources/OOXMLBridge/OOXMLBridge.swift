@@ -1036,8 +1036,8 @@ public final class OOXMLBridge {
             // Vùng xóa: sau khi mở lại không ô nào trong vùng còn giá trị hay công thức.
             for c in clears {
                 let reader = try reopened.rowReader(forSheetNamed: c.sheet)
-                for cell in try reader.cells(in: c.range) where cell.value != .empty || cell.formula != nil {
-                    throw BridgeError("reopen", "ô \(cell.reference.a1) còn nội dung sau khi xóa")
+                if let left = try reader.firstContentCell(in: c.range) {
+                    throw BridgeError("reopen", "ô \(left.a1) còn nội dung sau khi xóa")
                 }
             }
             try verifyStyleOnly(cells, clearedCells, sourceURL: sourceURL, savedURL: targetURL)

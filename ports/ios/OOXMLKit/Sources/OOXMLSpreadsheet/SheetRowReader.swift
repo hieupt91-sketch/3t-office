@@ -153,6 +153,21 @@ public final class SheetRowReader {
         return try cells(inRows: lo...hi, columns: c0...c1)
     }
 
+    /// Ô đầu tiên trong `range` còn giá trị hoặc công thức (nil = vùng trống). Đọc từng cửa sổ hàng nên vùng cả trăm nghìn
+    /// hàng cũng không dựng DOM một lúc.
+    public func firstContentCell(in range: CellRange) throws -> CellReference? {
+        guard !rowStarts.isEmpty else { return nil }
+        let last = min(range.end.row, lastRowNumber)
+        var row = range.start.row
+        while row <= last {
+            let window = row...min(row + 999, last)
+            let cells = try cells(inRows: window, columns: range.start.column...range.end.column)
+            if let hit = cells.first(where: { $0.value != .empty || $0.formula != nil }) { return hit.reference }
+            row = window.upperBound + 1
+        }
+        return nil
+    }
+
     public func cell(_ ref: CellReference) throws -> Cell? {
         try cells(inRows: ref.row...ref.row, columns: ref.column...ref.column).first
     }
