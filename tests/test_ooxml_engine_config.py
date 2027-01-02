@@ -48,3 +48,17 @@ def test_released_builds_never_switch_the_engine_on():
     assert "OoxmlEngineDir" in release and "OoxmlEngineTrial" not in release
     build = (ROOT / "scripts/build-pilot.ps1").read_text(encoding="utf-8")
     assert re.search(r'if \(\$OoxmlEngineTrial\) \{ \$config\["ooxmlEngine"\]', build)
+
+
+def test_local_server_starts_without_looking_up_the_host_name(monkeypatch):
+    """Tra ngược 127.0.0.1 làm ứng dụng đứng 35 giây lúc khởi động trên máy macOS không có DNS ngược."""
+    import socket
+
+    def lookup(*_args):
+        raise AssertionError("không được tra tên máy")
+
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    server, port = main._start_static_server()
+    server.shutdown()
+    server.server_close()
+    assert server.server_port == port

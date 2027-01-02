@@ -4,22 +4,53 @@ on:
     branches: [claude/project-thread-phxkrj]
 permissions: { actions: read, contents: read }
 jobs:
-  diag:
+  package-windows:
     runs-on: windows-latest
-    timeout-minutes: 15
-    env: { PYTHONUTF8: "1", VNO_OOXML_ENGINE: "1", VNO_OOXML_ENGINE_OPEN: "1", VNOFFICE_SOFFICE_PATH: 'C:\Program Files\LibreOffice\program\soffice.exe' }
+    timeout-minutes: 60
+    env: { PYTHONUTF8: "1" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
       - uses: actions/download-artifact@v4
-        with: { name: ooxml-engine-windows-x64, path: bin/ooxml-engine, run-id: 53232979326, github-token: "${{ github.token }}" }
-      - shell: bash
+        with: { name: ooxml-engine-windows-x64, path: engine-artifact, run-id: 53232979326, github-token: "${{ github.token }}" }
+      - name: Cài LibreOffice, NSIS, thư viện Python của bản đóng gói
+        shell: pwsh
         run: |
-          choco install libreoffice-fresh -y --no-progress > /dev/null
-          python -m pip install -q -r requirements.txt openpyxl
+          choco install libreoffice-fresh nsis -y --no-progress
+          python -m pip install --quiet pywebview==6.2.1 pythonnet==3.1.0 -r requirements.txt openpyxl
+      - name: Dựng gói và bộ cài, có engine bật thử
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-pilot.ps1 -Version 0.9.99-ci1 -OutDir "$env:RUNNER_TEMP\dist" -PythonDir "$env:pythonLocation" -LibreOfficeDir "C:\Program Files\LibreOffice" -OoxmlEngineDir engine-artifact -OoxmlEngineTrial
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -PackageDir "$env:RUNNER_TEMP\dist\VNOffice-0.9.99-ci1"
+          exit $LASTEXITCODE
+      - name: Cài im lặng
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $setup = Start-Process "$env:RUNNER_TEMP\dist\VNOffice-Setup-0.9.99-ci1.exe" -ArgumentList "/S" -Wait -PassThru
+          Write-Host "Mã thoát bộ cài: $($setup.ExitCode)"
+          if ($setup.ExitCode) { exit 1 }
+          $app = "$env:LOCALAPPDATA\VNOffice\app-install\app"
+          Get-Content "$app\vnoffice-config.json"
+          Get-ChildItem "$app\bin\ooxml-engine" | Format-Table Name, Length
+          if (-not (Test-Path "$app\bin\ooxml-engine\ooxml-engine.exe")) { throw "Bản đã cài thiếu engine" }
+          if (Get-ChildItem "$app\bin\ooxml-engine" | Where-Object Name -match '^(msvcp|vcruntime|concrt|vcomp)140') { throw "Không được gói kèm CRT Visual C++" }
+      - name: Mở, sửa, lưu trong ứng dụng đã cài
+        timeout-minutes: 12
+        shell: bash
+        env: { PYTHON: python, E2E_CASES: "1", VNOFFICE_SOFFICE_PATH: 'C:\Program Files\LibreOffice\program\soffice.exe' }
+        run: |
           python scripts/ooxml-e2e/make_fixtures.py "$RUNNER_TEMP/e2e"
-          for py in python pythonw; do
-            echo "=== $py"; $py scripts/ooxml-e2e/diag_open.py "$(cygpath -w "$RUNNER_TEMP/e2e/base.xlsx")" out-$py.txt "$(cygpath -w "$PWD")" || true
-            sleep 2; cat out-$py.txt
-          done
+          SITE="$LOCALAPPDATA/VNOffice/app-install/python/Lib/site-packages"
+          mkdir -p /c/stk
+          echo "import faulthandler,os; faulthandler.dump_traceback_later(30, file=open('C:/stk/%d.txt' % os.getpid(), 'w'))" > "$SITE/diag.pth"
+          unset VNOFFICE_SOFFICE_PATH # bản cài phải tự tìm LibreOffice đi kèm
+          node scripts/ooxml-e2e/installed-app.mjs "$RUNNER_TEMP/e2e" "$LOCALAPPDATA/VNOffice/app-install/app/launchers/Sheet.exe" || true
+          for f in /c/stk/*; do echo "== $f"; cat "$f"; done
+

@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import socket
+import socketserver
 import sys
 import ctypes
 import base64
@@ -678,7 +679,10 @@ class _QuietTCPServer(http.server.ThreadingHTTPServer):
 
     def server_bind(self):
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
-        super().server_bind()
+        # HTTPServer.server_bind() còn gọi socket.getfqdn(): máy không tra ngược được 127.0.0.1 thì mỗi lần khởi động
+        # đứng chờ DNS (đo trên macOS: 35 giây). Tên máy không dùng tới nên chỉ gắn cổng.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def _start_static_server():
