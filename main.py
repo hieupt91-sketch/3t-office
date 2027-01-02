@@ -237,6 +237,27 @@ def _load_local_module(module_name: str, module_path: Path):
         return module
 
 
+def _apply_ooxml_engine_config(config_path: Path | None = None) -> None:
+    """Bật OOXMLKit theo khóa ``ooxmlEngine`` của vnoffice-config.json (bản cài thử bấm biểu tượng, không đặt được biến môi trường).
+
+    Chỉ giá trị ``true`` mới bật. Biến môi trường đã đặt sẵn, kể cả ``0``, luôn thắng; không có khóa này thì mọi thứ như cũ.
+    """
+    try:
+        path = config_path or Path(__file__).resolve().parent / "vnoffice-config.json"
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+        options = config.get("ooxmlEngine")
+    except (OSError, ValueError, AttributeError):
+        return
+    if not isinstance(options, dict):
+        return
+    for key, variable in (("open", "VNO_OOXML_ENGINE_OPEN"), ("save", "VNO_OOXML_ENGINE")):
+        if options.get(key) is True:
+            os.environ.setdefault(variable, "1")
+
+
+_apply_ooxml_engine_config()
+
+
 def _run_ooxml_shadow(kind: str, source_path: str | None, reference_path: str) -> None:
     """Run opt-in, local-only engine comparison when the save route has a delta."""
     if os.environ.get("VNO_OOXML_ENGINE") != "shadow":

@@ -75,7 +75,7 @@ export async function openFile(session, file, timeoutMs = 60000) {
     const started = performance.now();
     const ok = await adapter.open();
     await adapter._backgroundSheetOpen;
-    return { ok, ms: Math.round(performance.now() - started), engine: Boolean(adapter._enginePayload), path: adapter.sourceFilePath };
+    return { ok, ms: Math.round(performance.now() - started), engine: Boolean(adapter._openedThroughEngine), path: adapter.sourceFilePath };
   });
   return await withTimeout(session, opening, timeoutMs, `mở ${path.basename(file)}`, session.details);
 }

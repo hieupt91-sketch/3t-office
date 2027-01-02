@@ -8,10 +8,10 @@ name: Engine binaries (macOS, Windows)
 
 on:
   pull_request:
-    paths: ["ports/ios/**", "platform/ooxml/**", "ports/macos/scripts/install-ooxml-engine.sh", "scripts/ooxml-e2e/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+    paths: ["ports/ios/**", "platform/ooxml/**", "ports/macos/**", "scripts/build-*.ps1", "scripts/installer/**", "scripts/ooxml-e2e/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
   push:
     branches: [vn-main]
-    paths: ["ports/ios/**", "platform/ooxml/**", "ports/macos/scripts/install-ooxml-engine.sh", "scripts/ooxml-e2e/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
+    paths: ["ports/ios/**", "platform/ooxml/**", "ports/macos/**", "scripts/build-*.ps1", "scripts/installer/**", "scripts/ooxml-e2e/**", "scripts/ooxml_engine_smoke.py", ".github/workflows/engine-binaries.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -203,3 +203,82 @@ jobs:
       VNOFFICE_SOFFICE_PATH: C:\Program Files\LibreOffice\program\soffice.exe
       PYTHONUTF8: "1"
     steps: *app-steps
+
+  # Bản đóng gói thật có engine, bật thử: dựng bộ cài, cài, mở bằng biểu tượng ứng dụng, sửa và lưu trong cửa sổ thật.
+  # Không tải bộ cài lên artifact: kho mã công khai, còn bộ cài chưa ký số.
+  package-windows:
+    needs: engine-windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env: { PYTHONUTF8: "1" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/download-artifact@v4
+        with: { name: ooxml-engine-windows-x64, path: engine-artifact }
+      - name: Cài LibreOffice, NSIS, thư viện Python của bản đóng gói
+        shell: pwsh
+        run: |
+          choco install libreoffice-fresh nsis -y --no-progress
+          python -m pip install --quiet pywebview==6.2.1 pythonnet==3.1.0 -r requirements.txt openpyxl
+      - name: Dựng gói và bộ cài, có engine bật thử
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-pilot.ps1 -Version 0.9.99-ci1 -OutDir "$env:RUNNER_TEMP\dist" -PythonDir "$env:pythonLocation" -LibreOfficeDir "C:\Program Files\LibreOffice" -OoxmlEngineDir engine-artifact -OoxmlEngineTrial
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -PackageDir "$env:RUNNER_TEMP\dist\VNOffice-0.9.99-ci1"
+          exit $LASTEXITCODE
+      - name: Cài im lặng
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $setup = Start-Process "$env:RUNNER_TEMP\dist\VNOffice-Setup-0.9.99-ci1.exe" -ArgumentList "/S" -Wait -PassThru
+          Write-Host "Mã thoát bộ cài: $($setup.ExitCode)"
+          if ($setup.ExitCode) { exit 1 }
+          $app = "$env:LOCALAPPDATA\VNOffice\app-install\app"
+          Get-Content "$app\vnoffice-config.json"
+          Get-ChildItem "$app\bin\ooxml-engine" | Format-Table Name, Length
+          if (-not (Test-Path "$app\bin\ooxml-engine\ooxml-engine.exe")) { throw "Bản đã cài thiếu engine" }
+          if (Get-ChildItem "$app\bin\ooxml-engine" | Where-Object Name -match '^(msvcp|vcruntime|concrt|vcomp)140') { throw "Không được gói kèm CRT Visual C++" }
+      - name: Mở, sửa, lưu trong ứng dụng đã cài
+        timeout-minutes: 12
+        shell: bash
+        env: { PYTHON: python, VNOFFICE_SOFFICE_PATH: 'C:\Program Files\LibreOffice\program\soffice.exe' }
+        run: |
+          python scripts/ooxml-e2e/make_fixtures.py "$RUNNER_TEMP/e2e"
+          unset VNOFFICE_SOFFICE_PATH # bản cài phải tự tìm LibreOffice đi kèm
+          node scripts/ooxml-e2e/installed-app.mjs "$RUNNER_TEMP/e2e" "$LOCALAPPDATA/VNOffice/app-install/app/launchers/Sheet.exe"
+
+  package-macos:
+    needs: engine-macos
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/download-artifact@v4
+        with: { name: ooxml-engine-macos-universal, path: engine-artifact }
+      - name: Dựng Doc.app, Sheet.app, Slide.app
+        run: ports/macos/scripts/build-development.sh "$RUNNER_TEMP/3T Office"
+      - name: Đặt mã ứng dụng, runtime và engine đúng chỗ bản phát hành tìm
+        run: |
+          brew install --cask libreoffice
+          # QtWebEngine chỉ để điều khiển cửa sổ khi kiểm; gói phát hành dùng runtime riêng của team macOS.
+          python -m venv "$RUNNER_TEMP/3T Office/Runtime"
+          "$RUNNER_TEMP/3T Office/Runtime/bin/python3" -m pip install --quiet "pywebview[qt]==6.2.1" -r requirements.txt openpyxl
+          APP="$HOME/Library/Application Support/VNOffice/current/app"; mkdir -p "$APP"
+          cp -R main.py index.html apps platform adapters branding "$APP/"
+          ports/macos/scripts/install-ooxml-engine.sh --engine engine-artifact/ooxml-engine --app-root "$APP" --trial
+      - name: Mở, sửa, lưu bằng Sheet.app
+        timeout-minutes: 12
+        run: |
+          export PYTHON="$RUNNER_TEMP/3T Office/Runtime/bin/python3"
+          VNOFFICE_SOFFICE_PATH=/Applications/LibreOffice.app/Contents/MacOS/soffice "$PYTHON" scripts/ooxml-e2e/make_fixtures.py "$RUNNER_TEMP/e2e"
+          node scripts/ooxml-e2e/installed-app.mjs "$RUNNER_TEMP/e2e" "$RUNNER_TEMP/3T Office/Sheet.app/Contents/MacOS/Sheet"

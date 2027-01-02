@@ -6,6 +6,22 @@ App (`platform/ooxml/engine_client.py`) chạy engine như tiến trình con nó
 3. bản dựng cục bộ trong `ports/ios/OOXMLKit/.build/…`.
 Không có engine ⇒ app giữ đường LibreOffice cũ (cờ `VNO_OOXML_ENGINE*` mặc định tắt).
 
+## Bật engine cho một bản cài (02/01/2027)
+Ứng dụng đọc khóa `ooxmlEngine` trong `vnoffice-config.json` cạnh `main.py`:
+```json
+{ "ooxmlEngine": { "open": true, "save": true } }
+```
+- `open`: mở XLSX bằng engine. `save`: lưu XLSX bằng engine. Chỉ giá trị `true` mới bật; không có khóa này thì như cũ (tắt).
+- Biến môi trường `VNO_OOXML_ENGINE_OPEN` và `VNO_OOXML_ENGINE` đã đặt sẵn, kể cả `0`, luôn thắng tệp cấu hình.
+- Tắt lại: xóa khóa này rồi mở lại ứng dụng. Bản cập nhật giữ nguyên tệp cấu hình; cài lại bằng Setup.exe thì ghi đè.
+
+| | Gói có engine, tắt | Gói thử, bật sẵn |
+|---|---|---|
+| Windows | `build-pilot.ps1 -OoxmlEngineDir <thư mục artifact>` hoặc `release-pilot.ps1 ... -OoxmlEngineDir <thư mục>` | `build-pilot.ps1 -OoxmlEngineDir <thư mục> -OoxmlEngineTrial`, rồi `build-installer.ps1` |
+| macOS | `install-ooxml-engine.sh --engine <tệp> --app-root <.../app>` | thêm `--trial` |
+
+`release-pilot.ps1` cố ý không có tham số bật: bật cho mọi người dùng là quyết định của chủ dự án.
+
 ## Bản dựng sẵn từ CI (`.github/workflows/engine-binaries.yml`, không phải cổng bắt buộc)
 | Nền tảng | Artifact | Cách dựng | Ghi chú |
 |---|---|---|---|
