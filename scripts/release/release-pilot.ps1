@@ -11,6 +11,8 @@ param(
     [string]$MinVersion = "0.9.0",
     [string]$Channel = "pilot",
     [string]$MakensisPath = "",
+    # Optional: folder of the CI artifact "ooxml-engine-windows-x64". The engine ships switched off.
+    [string]$OoxmlEngineDir = "",
     [switch]$SkipSetup,
     [switch]$SyncVps
 )
@@ -26,7 +28,9 @@ $dirty = (& git -C $repo status --porcelain --untracked-files=no)
 if ($dirty) { throw "Working tree has uncommitted changes; release only committed code." }
 
 Step "1/6 Build package $Version"
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "scripts\build-pilot.ps1") -Version $Version -OutDir $OutDir -UpdateSource (Join-Path $Share "updates") -UpdateChannel $Channel
+$engineArgs = @()
+if ($OoxmlEngineDir) { $engineArgs = @("-OoxmlEngineDir", $OoxmlEngineDir) }
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "scripts\build-pilot.ps1") -Version $Version -OutDir $OutDir -UpdateSource (Join-Path $Share "updates") -UpdateChannel $Channel @engineArgs
 if ($LASTEXITCODE -ne 0) { throw "build-pilot.ps1 failed" }
 
 Step "2/6 Sign and stage patch"

@@ -18,6 +18,9 @@ c=BarChart(); c.add_data(Reference(a,min_col=2,min_row=1,max_row=10)); a.add_cha
 a.auto_filter.ref="A1:D40"; a.freeze_panes="B2"; a.column_dimensions["A"].width=20
 wb.save(OUT / "raw" / "base.xlsx")
 wb=openpyxl.Workbook(); a=wb.active; a["A1"]=1;a["A2"]=2; a["C1"]=ArrayFormula("C1:C2","=A1:A2*2"); a["D1"]="=A1+1"; wb.save(OUT / "raw" / "array.xlsx")
+wb=openpyxl.Workbook(); a=wb.active; a.title="Dữ liệu"
+for r in range(1,41): a.cell(r,1,f"Mã {r:02d}"); a.cell(r,2,r*10); a.cell(r,3,f"=B{r}*2").font=Font(bold=r%3==0)
+a["F1"]="=SUM(B1:B40)"; b=wb.create_sheet("Tổng hợp"); b["A1"]="='Dữ liệu'!F1+1"; wb.save(OUT / "raw" / "plain.xlsx")
 soffice = os.environ.get("VNOFFICE_SOFFICE_PATH") or "soffice"
 if os.name == "nt" and pathlib.Path(soffice).with_suffix(".com").is_file():
     soffice = str(pathlib.Path(soffice).with_suffix(".com"))  # soffice.exe là chương trình cửa sổ, chạy từ dòng lệnh dễ treo

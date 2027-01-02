@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -32,8 +33,8 @@ def _setup(tmp_path: Path, smoke_code: int = 0):
     return engine, app, python
 
 
-def _run(engine: Path, app: Path, python: Path):
-    return subprocess.run(["bash", str(SCRIPT), "--engine", str(engine), "--app-root", str(app), "--python", str(python)],
+def _run(engine: Path, app: Path, python: Path, *extra: str):
+    return subprocess.run(["bash", str(SCRIPT), "--engine", str(engine), "--app-root", str(app), "--python", str(python), *extra],
                           capture_output=True, text=True, encoding="utf-8")
 
 
@@ -70,3 +71,14 @@ def test_missing_checksum_is_refused(tmp_path):
     engine.with_name("ooxml-engine.sha256").unlink()
     assert _run(engine, app, python).returncode == 2
     assert not (app / "bin").exists()
+
+
+def test_trial_turns_the_engine_on_and_keeps_other_settings(tmp_path):
+    engine, app, python = _setup(tmp_path)
+    python.write_text(f'#!/bin/sh\ncase "$*" in *ooxml_engine_smoke.py*) exit 0;; esac\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    config = app / "vnoffice-config.json"
+    config.write_text('{"update": {"channel": "pilot"}}', encoding="utf-8")
+    assert _run(engine, app, python).returncode == 0
+    assert "ooxmlEngine" not in config.read_text(encoding="utf-8")
+    assert _run(engine, app, python, "--trial").returncode == 0
+    assert json.loads(config.read_text(encoding="utf-8")) == {"update": {"channel": "pilot"}, "ooxmlEngine": {"open": True, "save": True}}

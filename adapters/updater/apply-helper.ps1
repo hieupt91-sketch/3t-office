@@ -109,7 +109,8 @@ function Get-InstallProcesses {
     )
     $sofficeExecutables = @(
         (Normalize-ProcessPath (Join-Path $install 'app\tools\libreoffice\program\soffice.exe')),
-        (Normalize-ProcessPath (Join-Path $install 'app\tools\libreoffice\program\soffice.bin'))
+        (Normalize-ProcessPath (Join-Path $install 'app\tools\libreoffice\program\soffice.bin')),
+        (Normalize-ProcessPath (Join-Path $install 'app\bin\ooxml-engine\ooxml-engine.exe'))
     )
     $found = @()
     foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction Stop)) {

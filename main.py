@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import socket
+import socketserver
 import sys
 import ctypes
 import base64
@@ -125,6 +126,22 @@ if _early_forward_if_running(sys.argv[1:]):
     raise SystemExit(0)
 
 import webview
+
+
+def _make_console_output_safe() -> None:
+    """Ghi nhật ký không bao giờ được làm hỏng thao tác của người dùng.
+
+    Bản cài Windows chạy bằng pythonw, không có console; pywebview thay stdout/stderr bằng devnull mở theo bảng mã của
+    Windows (cp1252). Chữ Việt trong print() hay logging khi đó ném UnicodeEncodeError ra giữa việc mở tệp.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass  # None, hoặc luồng do bộ kiểm thử thay vào
+
+
+_make_console_output_safe()
 if os.environ.get("VNO_CDP_DEBUG_PORT"):
     # Test-only Chromium/CDP access; production launches leave this unset.
     webview.settings["REMOTE_DEBUGGING_PORT"] = int(os.environ["VNO_CDP_DEBUG_PORT"])
@@ -235,6 +252,27 @@ def _load_local_module(module_name: str, module_path: Path):
             sys.modules.pop(module_name, None)
             raise
         return module
+
+
+def _apply_ooxml_engine_config(config_path: Path | None = None) -> None:
+    """Bật OOXMLKit theo khóa ``ooxmlEngine`` của vnoffice-config.json (bản cài thử bấm biểu tượng, không đặt được biến môi trường).
+
+    Chỉ giá trị ``true`` mới bật. Biến môi trường đã đặt sẵn, kể cả ``0``, luôn thắng; không có khóa này thì mọi thứ như cũ.
+    """
+    try:
+        path = config_path or Path(__file__).resolve().parent / "vnoffice-config.json"
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+        options = config.get("ooxmlEngine")
+    except (OSError, ValueError, AttributeError):
+        return
+    if not isinstance(options, dict):
+        return
+    for key, variable in (("open", "VNO_OOXML_ENGINE_OPEN"), ("save", "VNO_OOXML_ENGINE")):
+        if options.get(key) is True:
+            os.environ.setdefault(variable, "1")
+
+
+_apply_ooxml_engine_config()
 
 
 def _run_ooxml_shadow(kind: str, source_path: str | None, reference_path: str) -> None:
@@ -657,7 +695,10 @@ class _QuietTCPServer(http.server.ThreadingHTTPServer):
 
     def server_bind(self):
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
-        super().server_bind()
+        # HTTPServer.server_bind() còn gọi socket.getfqdn(): máy không tra ngược được 127.0.0.1 thì mỗi lần khởi động
+        # đứng chờ DNS (đo trên macOS: 35 giây). Tên máy không dùng tới nên chỉ gắn cổng.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def _start_static_server():

@@ -7453,6 +7453,8 @@ ${pristineXlsxMarker}${docPropsMarker}
       }
       // Chụp trước khi áp các ô người dùng đã sửa trong bản xem nhanh: chúng là thay đổi, không phải nội dung tệp.
       this._engineSaveEnabled = result.engineSave === true;
+      // Tệp này mở bằng engine hay LibreOffice; `_enginePayload` không cho biết vì nạp đủ xong là buông phiên engine.
+      this._openedThroughEngine = Boolean(result.enginePayload);
       this._engineSaveBaseline = this._captureEngineSaveBaseline();
       const quickView = typeof window !== "undefined" ? window.__vnoSheetQuickViewController : null;
       quickView?.applyPendingEditsToGrid?.(this.grid);

@@ -19,6 +19,8 @@ param(
     # Optional: folder with ooxml-engine.exe and its DLLs (CI artifact "ooxml-engine-windows-x64").
     # Empty = the package keeps opening and saving with LibreOffice only.
     [string]$OoxmlEngineDir = "",
+    # Internal trial only: also turn the engine on for opening and saving XLSX (app\vnoffice-config.json, key "ooxmlEngine").
+    [switch]$OoxmlEngineTrial,
     [switch]$Zip
 )
 
@@ -43,6 +45,8 @@ $pyOut = Join-Path $dist "python"
 foreach ($required in @((Join-Path $PythonDir "pythonw.exe"), (Join-Path $LibreOfficeDir "program\soffice.exe"), (Join-Path $repo "main.py"))) {
     if (-not (Test-Path -LiteralPath $required)) { throw "Missing: $required" }
 }
+if ($OoxmlEngineTrial -and -not $OoxmlEngineDir) { throw "-OoxmlEngineTrial needs -OoxmlEngineDir." }
+if ($OoxmlEngineDir -and -not (Test-Path -LiteralPath (Join-Path $OoxmlEngineDir "ooxml-engine.exe"))) { throw "Missing: $OoxmlEngineDir\ooxml-engine.exe" }
 if (Test-Path -LiteralPath $dist) { throw "Output already exists, choose another -Version or remove it first: $dist" }
 New-Item -ItemType Directory -Force $appDir, $pyOut | Out-Null
 
@@ -72,13 +76,15 @@ foreach ($dir in @("apps", "platform", "adapters", "branding")) {
 }
 $example = Join-Path $repo "vnoffice-config.example.json"
 if (Test-Path -LiteralPath $example) { Copy-Item -LiteralPath $example -Destination $appDir }
+$config = [ordered]@{}
 if ($UpdateSource) {
     $updateSources = @($UpdateSource)
     if ($InternetUpdateSource -and $InternetUpdateSource -ne $UpdateSource) { $updateSources += $InternetUpdateSource }
-    $config = [ordered]@{
-        errorReporting = [ordered]@{ enabled = $true; endpoint = $ErrorReportEndpoint }
-        update = [ordered]@{ source = $UpdateSource; sources = $updateSources; channel = $UpdateChannel }
-    }
+    $config["errorReporting"] = [ordered]@{ enabled = $true; endpoint = $ErrorReportEndpoint }
+    $config["update"] = [ordered]@{ source = $UpdateSource; sources = $updateSources; channel = $UpdateChannel }
+}
+if ($OoxmlEngineTrial) { $config["ooxmlEngine"] = [ordered]@{ open = $true; save = $true } }
+if ($config.Count -gt 0) {
     $configJson = $config | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText((Join-Path $appDir "vnoffice-config.json"), $configJson, (New-Object System.Text.UTF8Encoding $false))
 }

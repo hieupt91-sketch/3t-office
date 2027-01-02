@@ -3,12 +3,14 @@ set -euo pipefail
 
 # Đưa ooxml-engine (artifact CI "ooxml-engine-macos-universal") vào gói ứng dụng tại <app-root>/bin/ooxml-engine, nơi
 # platform/ooxml/engine_client.py tìm. Các cờ VNO_OOXML_ENGINE* vẫn tắt: chép engine vào không đổi hành vi của ứng dụng.
+# --trial (thử nội bộ): bật thêm việc mở, lưu XLSX qua engine trong <app-root>/vnoffice-config.json, giữ các khóa khác.
 #
-#   install-ooxml-engine.sh --engine <tệp ooxml-engine> --app-root <thư mục có main.py> [--python <python3>] [--arch "arm64 x86_64"]
+#   install-ooxml-engine.sh --engine <tệp ooxml-engine> --app-root <thư mục có main.py> [--python <python3>] [--arch "arm64 x86_64"] [--trial]
 
-usage() { sed -n '4,7p' "$0" >&2; exit 2; }
-ENGINE="" APP_ROOT="" PYTHON="python3" ARCHES="arm64 x86_64"
+usage() { sed -n '4,8p' "$0" >&2; exit 2; }
+ENGINE="" APP_ROOT="" PYTHON="python3" ARCHES="arm64 x86_64" TRIAL=0
 while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--trial" ]]; then TRIAL=1; shift; continue; fi
   [[ $# -ge 2 ]] || usage
   case "$1" in
     --engine) ENGINE="$2" ;;
@@ -53,3 +55,19 @@ fi
 "$PYTHON" -s "$(cd "$(dirname "$0")/../../.." && pwd -P)/scripts/ooxml_engine_smoke.py" --engine "$STAGED"
 mv -f "$STAGED" "$DESTINATION"
 echo "Đã đặt engine: $DESTINATION"
+
+if [[ "$TRIAL" == 1 ]]; then
+  "$PYTHON" -s - "$APP_ROOT/vnoffice-config.json" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+config = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8-sig") as stream:
+        config = json.load(stream)
+config["ooxmlEngine"] = {"open": True, "save": True}
+with open(path + ".tmp", "w", encoding="utf-8") as stream:
+    json.dump(config, stream, ensure_ascii=False, indent=2)
+os.replace(path + ".tmp", path)
+PY
+  echo "Đã bật mở, lưu XLSX qua engine: $APP_ROOT/vnoffice-config.json"
+fi

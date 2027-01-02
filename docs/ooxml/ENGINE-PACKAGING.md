@@ -6,6 +6,22 @@ App (`platform/ooxml/engine_client.py`) chạy engine như tiến trình con nó
 3. bản dựng cục bộ trong `ports/ios/OOXMLKit/.build/…`.
 Không có engine ⇒ app giữ đường LibreOffice cũ (cờ `VNO_OOXML_ENGINE*` mặc định tắt).
 
+## Bật engine cho một bản cài (02/01/2027)
+Ứng dụng đọc khóa `ooxmlEngine` trong `vnoffice-config.json` cạnh `main.py`:
+```json
+{ "ooxmlEngine": { "open": true, "save": true } }
+```
+- `open`: mở XLSX bằng engine. `save`: lưu XLSX bằng engine. Chỉ giá trị `true` mới bật; không có khóa này thì như cũ (tắt).
+- Biến môi trường `VNO_OOXML_ENGINE_OPEN` và `VNO_OOXML_ENGINE` đã đặt sẵn, kể cả `0`, luôn thắng tệp cấu hình.
+- Tắt lại: xóa khóa này rồi mở lại ứng dụng. Bản cập nhật giữ nguyên tệp cấu hình; cài lại bằng Setup.exe thì ghi đè.
+
+| | Gói có engine, tắt | Gói thử, bật sẵn |
+|---|---|---|
+| Windows | `build-pilot.ps1 -OoxmlEngineDir <thư mục artifact>` hoặc `release-pilot.ps1 ... -OoxmlEngineDir <thư mục>` | `build-pilot.ps1 -OoxmlEngineDir <thư mục> -OoxmlEngineTrial`, rồi `build-installer.ps1` |
+| macOS | `install-ooxml-engine.sh --engine <tệp> --app-root <.../app>` | thêm `--trial` |
+
+`release-pilot.ps1` cố ý không có tham số bật: bật cho mọi người dùng là quyết định của chủ dự án.
+
 ## Bản dựng sẵn từ CI (`.github/workflows/engine-binaries.yml`, không phải cổng bắt buộc)
 | Nền tảng | Artifact | Cách dựng | Ghi chú |
 |---|---|---|---|
@@ -43,7 +59,7 @@ Smoke phát hiện nhanh: thiếu DLL/runtime, sai kiến trúc, lỗi mã hóa 
   macOS: tài khoản tổ chức cần mã D-U-N-S, tên pháp nhân phải khớp bản ghi D&B. Chủ dự án quyết, chưa mua.
 - **Windows (30/12/2026):** `scripts/build-pilot.ps1 -OoxmlEngineDir <thư mục artifact>` chép engine vào
   `app\bin\ooxml-engine`, tự loại ba DLL CRT nói trên rồi chạy smoke test trên bản đã chép. Bỏ trống tham số thì gói như
-  cũ, không có engine. Script chưa chạy thử trên Windows (**NOT RUN**). Engine khởi động ẩn cửa sổ console; thiếu DLL thì
+  cũ, không có engine. CI (`package-windows`) chạy script này, dựng bộ cài, cài và thử ở mỗi lượt. Engine khởi động ẩn cửa sổ console; thiếu DLL thì
   thoát êm và app dùng LibreOffice.
 - **macOS (31/12/2026):** `ports/macos/scripts/install-ooxml-engine.sh --engine <ooxml-engine từ artifact> --app-root
   <Versions/<phiên bản>/app>` kiểm mã băm, kiểm đủ hai kiến trúc, chạy smoke test rồi mới đặt vào `bin/ooxml-engine`. Engine hỏng
