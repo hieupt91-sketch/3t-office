@@ -41,7 +41,7 @@ async function run(item, index) {
   delete base.VNO_OOXML_ENGINE;
   delete base.VNO_OOXML_ENGINE_OPEN;
   const leftovers = processes().trim();
-  if (leftovers) console.log(`(còn tiến trình của lượt trước)\n${leftovers}`);
+  if (leftovers && !leftovers.startsWith("Error")) console.log(`(còn tiến trình của lượt trước)\n${leftovers}`);
   let output = "";
   const started = Date.now();
   const child = spawn(command, [...commandArgs, work], { env: { ...base, ...item.env }, stdio: ["ignore", "pipe", "pipe"] });
@@ -77,6 +77,8 @@ async function run(item, index) {
     if (read(work) !== wanted) problems.push(`tệp đã lưu có "${read(work)}", chờ "${wanted}"`);
     console.log(`${problems.length ? "FAIL" : "PASS"}  ${item.name} [mở ${openMs} ms kể cả khởi động, lưu ${result.ms} ms]`);
     for (const problem of problems) console.log("      ", problem);
+    const marks = fs.existsSync(base.VNO_STARTUP_TRACE_FILE) ? fs.readFileSync(base.VNO_STARTUP_TRACE_FILE, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+    console.log("       mốc (ms):", marks.map(mark => `${mark.stage} ${Math.round(mark.elapsed_ms)}`).join(", "));
     return !problems.length;
   } catch (error) {
     console.log(`--- lúc hỏng, sau ${Date.now() - started} ms\n${processes()}`);

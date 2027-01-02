@@ -247,7 +247,7 @@ jobs:
       - name: Mở, sửa, lưu trong ứng dụng đã cài
         timeout-minutes: 12
         shell: bash
-        env: { PYTHON: python, VNOFFICE_SOFFICE_PATH: 'C:\Program Files\LibreOffice\program\soffice.exe' }
+        env: { PYTHON: python, E2E_CASES: "0,1,2,1,0,1", VNOFFICE_SOFFICE_PATH: 'C:\Program Files\LibreOffice\program\soffice.exe' }
         run: |
           python scripts/ooxml-e2e/make_fixtures.py "$RUNNER_TEMP/e2e"
           unset VNOFFICE_SOFFICE_PATH # bản cài phải tự tìm LibreOffice đi kèm
