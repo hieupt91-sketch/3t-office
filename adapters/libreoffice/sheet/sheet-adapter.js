@@ -34,6 +34,34 @@ import {
 } from "../../../apps/sheet/document-properties.js";
 
 /**
+ * Lấy TỆP ảnh từ một ClipboardEvent.clipboardData (nếu có). Chỉ nhận mục kiểu
+ * file có MIME image/*; bản sao vùng ô nội bộ chỉ có text/html nên trả null.
+ */
+function extractClipboardImageFile(clipboardData) {
+  if (!clipboardData) return null;
+  const items = Array.from(clipboardData.items || []);
+  const fromItem = items.find(it => it?.kind === "file" && /^image\//i.test(it.type || ""));
+  if (fromItem?.getAsFile) {
+    const file = fromItem.getAsFile();
+    if (file) return file;
+  }
+  return Array.from(clipboardData.files || []).find(f => /^image\//i.test(f?.type || "")) || null;
+}
+
+/** Đọc một File/Blob ảnh thành data URL (chuỗi rỗng nếu lỗi). */
+function readFileAsDataURL(file) {
+  return new Promise(resolve => {
+    try {
+      if (typeof FileReader === "undefined") { resolve(""); return; }
+      const reader = new FileReader();
+      reader.onload = e => resolve(typeof e.target?.result === "string" ? e.target.result : "");
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    } catch { resolve(""); }
+  });
+}
+
+/**
  * LibreOffice giữ bộ đệm giá trị của tham chiếu sổ làm việc NGOÀI dưới dạng các bảng
  * "liên kết" tên `'file:///…/B.xlsx'#Sheet1` (ODF table:table-source). Excel không có các
  * trang này: chúng không được hiện thành tab, không vào hộp chọn trang/gợi ý công thức và
@@ -7847,6 +7875,18 @@ ${pristineXlsxMarker}${docPropsMarker}
     };
     const paste = async event => {
       if (!isGridClipboardTarget(event)) return;
+      // Ảnh dán từ clipboard được xử lý ở đường bàn phím/menu (common.edit.paste
+      // -> _pasteIntoSelectedCell -> cầu native _readClipboardData) vì đó là
+      // đường chạy thực tế cho cả Ctrl+V lẫn chuột phải "Dán".
+      const imageFromEvent = extractClipboardImageFile(event.clipboardData);
+      if (imageFromEvent && this.grid?.insertImage) {
+        event.preventDefault();
+        const dataUrl = await readFileAsDataURL(imageFromEvent);
+        if (dataUrl && dataUrl.startsWith("data:image/")) {
+          this.grid.insertImage(dataUrl, this.grid.selectedCoord);
+          return;
+        }
+      }
       const text = event.clipboardData?.getData("text/plain") || "";
       const html = event.clipboardData?.getData("text/html") || "";
       if (globalThis.window?.__vnoClipboardDiagnostics) console.info("__VNO_CLIPBOARD_DIAG__" + JSON.stringify({ phase: "sheet-paste-event", types: Array.from(event.clipboardData?.types || []), textLength: text.length, htmlLength: html.length, htmlHasStyle: /<style\b/i.test(html), htmlHasXNum: /x:num/i.test(html) }));
@@ -8004,6 +8044,21 @@ ${pristineXlsxMarker}${docPropsMarker}
     const coord = this.grid.selectedCoord;
     if (!coord || !this.grid.setCellValue) return false;
     const native = await this._readClipboardData();
+    // Clipboard chỉ chứa ẢNH (chụp màn hình / sao chép ảnh từ app khác): cầu
+    // native trả data URL ở native.image. Lưới không phải vùng contenteditable
+    // nên phải tự chèn ảnh. Bản sao vùng ô nội bộ không đặt ảnh lên clipboard
+    // nên không xung đột đường dán ô.
+    if (!plainTextOnly && native?.status === "ok" && typeof native.image === "string"
+        && native.image.startsWith("data:image/") && this.grid.insertImage) {
+      const internalCellCopy = Boolean(
+        this._clipboardModel?.cells?.length &&
+        String(native.text || "").replace(/\r\n/g, "\n").trim() === String(this._clipboardText || "").replace(/\r\n/g, "\n").trim()
+      );
+      if (!internalCellCopy) {
+        const image = this.grid.insertImage(native.image, coord);
+        if (image) return true;
+      }
+    }
     if (plainTextOnly) {
       const text = native?.status === "ok" ? (native.text || "") : (this._clipboardText || "");
       if (!text) return false;
