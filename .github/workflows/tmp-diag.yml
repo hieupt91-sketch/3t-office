@@ -1,0 +1,25 @@
+name: Tạm - dò kẹt Windows
+on:
+  push:
+    branches: [claude/project-thread-phxkrj]
+permissions: { actions: read, contents: read }
+jobs:
+  diag:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env: { PYTHONUTF8: "1", VNO_OOXML_ENGINE: "1", VNO_OOXML_ENGINE_OPEN: "1", VNOFFICE_SOFFICE_PATH: 'C:\Program Files\LibreOffice\program\soffice.exe' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { name: ooxml-engine-windows-x64, path: bin/ooxml-engine, run-id: 53232979326, github-token: "${{ github.token }}" }
+      - shell: bash
+        run: |
+          choco install libreoffice-fresh -y --no-progress > /dev/null
+          python -m pip install -q -r requirements.txt openpyxl
+          python scripts/ooxml-e2e/make_fixtures.py "$RUNNER_TEMP/e2e"
+          for py in python pythonw; do
+            echo "=== $py"; $py scripts/ooxml-e2e/diag_open.py "$(cygpath -w "$RUNNER_TEMP/e2e/base.xlsx")" out-$py.txt "$(cygpath -w "$PWD")" || true
+            sleep 2; cat out-$py.txt
+          done
