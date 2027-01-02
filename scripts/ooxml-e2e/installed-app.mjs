@@ -21,6 +21,14 @@ const cases = [
   { name: "ép tắt engine: đi đường LibreOffice như cũ", file: "plain.xlsx", open: false, save: false, sum: 9180, env: off },
 ];
 
+/** Tiến trình của ứng dụng và LibreOffice đang chạy, kèm tuổi: mở kẹt thì thấy kẹt ở tiến trình nào. */
+function processes() {
+  const [tool, args] = process.platform === "win32"
+    ? ["powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(python|soffice|ooxml)' } | ForEach-Object { '{0} cha {1}, {2:n0} giây: {3}' -f $_.ProcessId, $_.ParentProcessId, ((Get-Date) - $_.CreationDate).TotalSeconds, $_.CommandLine }"]]
+    : ["sh", ["-c", "ps -eo pid,ppid,etime,args | grep -E 'main.py|soffice|ooxml-engine' | grep -vE 'grep|installed-app|QtWebEngineProcess'"]];
+  try { return execFileSync(tool, args, { encoding: "utf8", timeout: 30000 }); } catch (error) { return String(error); }
+}
+
 async function run(item, index) {
   const source = path.join(dir, item.file);
   const work = path.join(dir, `đã cài ${index}.xlsx`);
@@ -29,8 +37,11 @@ async function run(item, index) {
   fs.mkdirSync(path.join(data, "home"), { recursive: true });
   const port = await findFreePort();
   const base = buildCdpEnvironment({ debugPort: port, localAppData: data });
+  base.VNO_STARTUP_TRACE_FILE = path.join(data, "trace.jsonl");
   delete base.VNO_OOXML_ENGINE;
   delete base.VNO_OOXML_ENGINE_OPEN;
+  const leftovers = processes().trim();
+  if (leftovers) console.log(`(còn tiến trình của lượt trước)\n${leftovers}`);
   let output = "";
   const started = Date.now();
   const child = spawn(command, [...commandArgs, work], { env: { ...base, ...item.env }, stdio: ["ignore", "pipe", "pipe"] });
@@ -68,7 +79,9 @@ async function run(item, index) {
     for (const problem of problems) console.log("      ", problem);
     return !problems.length;
   } catch (error) {
-    const screen = await cdp?.evaluate("document.body.innerText.slice(-400)").catch(() => "");
+    console.log(`--- lúc hỏng, sau ${Date.now() - started} ms\n${processes()}`);
+    if (fs.existsSync(base.VNO_STARTUP_TRACE_FILE)) console.log(fs.readFileSync(base.VNO_STARTUP_TRACE_FILE, "utf8"));
+    const screen = await cdp?.evaluate("document.body.innerText.slice(-150)").catch(() => "");
     console.log(`FAIL  ${item.name}: ${error.message}\n${screen || ""}\n${output}`);
     return false;
   } finally {
