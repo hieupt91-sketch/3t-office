@@ -126,6 +126,22 @@ if _early_forward_if_running(sys.argv[1:]):
     raise SystemExit(0)
 
 import webview
+
+
+def _make_console_output_safe() -> None:
+    """Ghi nhật ký không bao giờ được làm hỏng thao tác của người dùng.
+
+    Bản cài Windows chạy bằng pythonw, không có console; pywebview thay stdout/stderr bằng devnull mở theo bảng mã của
+    Windows (cp1252). Chữ Việt trong print() hay logging khi đó ném UnicodeEncodeError ra giữa việc mở tệp.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass  # None, hoặc luồng do bộ kiểm thử thay vào
+
+
+_make_console_output_safe()
 if os.environ.get("VNO_CDP_DEBUG_PORT"):
     # Test-only Chromium/CDP access; production launches leave this unset.
     webview.settings["REMOTE_DEBUGGING_PORT"] = int(os.environ["VNO_CDP_DEBUG_PORT"])

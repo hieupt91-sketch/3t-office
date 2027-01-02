@@ -62,3 +62,19 @@ def test_local_server_starts_without_looking_up_the_host_name(monkeypatch):
     server.shutdown()
     server.server_close()
     assert server.server_port == port
+
+
+def test_vietnamese_log_lines_never_break_an_operation(monkeypatch):
+    """Bản cài Windows: stderr là devnull cp1252; dòng cảnh báo có tên trang tính tiếng Việt từng làm việc mở tệp kẹt mãi."""
+    import io
+    import logging
+    import sys
+
+    for name in ("stdout", "stderr"):
+        monkeypatch.setattr(sys, name, io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
+    main._make_console_output_safe()
+    print("Dữ liệu")
+    handler = logging.StreamHandler(sys.stderr)
+    handler.handle(logging.LogRecord("vnoffice", logging.WARNING, "", 0, "drawing:Dữ liệu", None, None))
+    monkeypatch.setattr(sys, "stdout", None)
+    main._make_console_output_safe()

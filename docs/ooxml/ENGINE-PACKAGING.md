@@ -59,7 +59,7 @@ Smoke phát hiện nhanh: thiếu DLL/runtime, sai kiến trúc, lỗi mã hóa 
   macOS: tài khoản tổ chức cần mã D-U-N-S, tên pháp nhân phải khớp bản ghi D&B. Chủ dự án quyết, chưa mua.
 - **Windows (30/12/2026):** `scripts/build-pilot.ps1 -OoxmlEngineDir <thư mục artifact>` chép engine vào
   `app\bin\ooxml-engine`, tự loại ba DLL CRT nói trên rồi chạy smoke test trên bản đã chép. Bỏ trống tham số thì gói như
-  cũ, không có engine. Script chưa chạy thử trên Windows (**NOT RUN**). Engine khởi động ẩn cửa sổ console; thiếu DLL thì
+  cũ, không có engine. CI (`package-windows`) chạy script này, dựng bộ cài, cài và thử ở mỗi lượt. Engine khởi động ẩn cửa sổ console; thiếu DLL thì
   thoát êm và app dùng LibreOffice.
 - **macOS (31/12/2026):** `ports/macos/scripts/install-ooxml-engine.sh --engine <ooxml-engine từ artifact> --app-root
   <Versions/<phiên bản>/app>` kiểm mã băm, kiểm đủ hai kiến trúc, chạy smoke test rồi mới đặt vào `bin/ooxml-engine`. Engine hỏng
