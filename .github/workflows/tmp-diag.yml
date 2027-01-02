@@ -49,7 +49,7 @@ jobs:
           python scripts/ooxml-e2e/make_fixtures.py "$RUNNER_TEMP/e2e"
           SITE="$LOCALAPPDATA/VNOffice/app-install/python/Lib/site-packages"
           mkdir -p /c/stk
-          echo "import faulthandler,os; faulthandler.dump_traceback_later(30, file=open('C:/stk/%d.txt' % os.getpid(), 'w'))" > "$SITE/diag.pth"
+          cp .github/diag_trace.py "$SITE/diag_trace.py"; echo "import diag_trace" > "$SITE/diag.pth"
           unset VNOFFICE_SOFFICE_PATH # bản cài phải tự tìm LibreOffice đi kèm
           node scripts/ooxml-e2e/installed-app.mjs "$RUNNER_TEMP/e2e" "$LOCALAPPDATA/VNOffice/app-install/app/launchers/Sheet.exe" || true
           for f in /c/stk/*; do echo "== $f"; cat "$f"; done
